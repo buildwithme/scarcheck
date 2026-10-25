@@ -261,7 +261,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	}
 	start := time.Now()
 
-	cr := &checkRun{dir: r.Root, allowEnv: map[string]bool{}, commands: true, ci: ci, trusted: r.trustedCommands()}
+	cr := &checkRun{dir: r.Root, allowEnv: map[string]bool{}, commands: true, ci: f.has("ci"), trusted: r.trustedCommands()}
 	cr.timeout = time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond
 	if t := f.str("timeout", ""); t != "" {
 		n, err := strconv.Atoi(t)
@@ -270,7 +270,14 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		}
 		cr.timeout = time.Duration(n) * time.Millisecond
 	}
-	for _, id := range strings.Split(os.Getenv("HS_ALLOW"), ",") {
+	allowVar := os.Getenv("HS_ALLOW")
+	if allowVar != "" && inAgentShell() && !r.Cfg.Guards.AgentAllow {
+		// A script the agent wrote can set HS_ALLOW where the pre-tool-use hook cannot see it.
+		r.logEvent(Event{Type: "refused", Source: "check", Detail: "HS_ALLOW in an agent shell"})
+		g.ui.Warn("HS_ALLOW is ignored in an agent's shell", "Ask the user; they can reply: hs:allow <id> <reason>")
+		allowVar = ""
+	}
+	for _, id := range strings.Split(allowVar, ",") {
 		if id = strings.ToUpper(strings.TrimSpace(id)); id != "" {
 			cr.allowEnv[id] = true
 		}
@@ -624,4 +631,11 @@ func printFindings(u *UI, fs []Finding) {
 		}
 		u.Result("")
 	}
+}
+
+// inAgentShell is true under an agent's shell tool: Claude Code sets CLAUDE_CODE_CHILD_SESSION=1
+// (not in IDE terminals, so a person there keeps HS_ALLOW) and Codex sets CODEX_THREAD_ID.
+// shortcut: env markers an agent's script can clear (env -i); upgrade if agents start doing that.
+func inAgentShell() bool {
+	return os.Getenv("CLAUDE_CODE_CHILD_SESSION") == "1" || os.Getenv("CODEX_THREAD_ID") != ""
 }

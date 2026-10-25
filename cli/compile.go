@@ -67,12 +67,16 @@ func renderInner(repo string, ls []*Lesson) string {
 }
 
 func lessonLine(l *Lesson) string {
-	s := "- **" + l.ID + "** " + strings.TrimSpace(l.Rule)
-	if fix := l.Fix(); fix != "" {
+	s := "- **" + l.ID + "** " + oneLine(l.Rule)
+	if fix := oneLine(l.Fix()); fix != "" {
 		s += " Fix: " + fix
 	}
 	return s
 }
+
+// oneLine folds all whitespace, newlines included, so lesson text can never add a line
+// (a marker, or a payload) to a rules file.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func blockText(inner string) string {
 	return "<!-- hindsight:start v1 sha=" + blockSHA(inner) + " -->\n" + inner + endMark + "\n"
@@ -99,10 +103,11 @@ func splice(old string, inner string) (out string, handEdited bool, oldInner str
 		return old + block, false, ""
 	}
 	rest := old[loc[1]:]
-	end := strings.Index(rest, endMark)
-	if end < 0 {
+	e := endLine.FindStringIndex(rest)
+	if e == nil {
 		return old, true, ""
 	}
+	end := e[0]
 	oldInner = rest[:end]
 	if blockSHA(oldInner) != old[loc[2]:loc[3]] {
 		return old, true, oldInner
@@ -342,6 +347,9 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		if real, err := filepath.EvalSymlinks(path); err == nil {
 			key = real
 		}
+		if !insideRoot(r.Root, key) {
+			return outsideRepoErr(t.file, key)
+		}
 		if first, dup := seen[key]; dup {
 			rows = append(rows, row{file: t.file, sameAs: first})
 			continue
@@ -545,4 +553,11 @@ func cmdCompile(g *Global, args []string) (any, *HSError) {
 		}
 	}
 	return nil, runCompile(g, r, o)
+}
+
+// outsideRepoErr refuses a write through a link that leaves the repo: a committed link
+// must not let hs compile or hs hooks install change a file elsewhere on the machine.
+func outsideRepoErr(file, target string) *HSError {
+	return &HSError{Code: "HS020", Exit: 1, Message: file + " links outside this repo, so it was not changed",
+		Why: "It points to " + tilde(target) + ".", Fix: []string{"Replace the link with a file, or point it inside the repo"}}
 }

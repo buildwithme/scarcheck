@@ -89,7 +89,11 @@ func openRepo(dir string) (*Repo, *HSError) {
 			Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
 	}
 	r := &Repo{Root: root, Cfg: defaultConfig()}
+	agentAllow := false
 	for _, f := range []string{"config.toml", "config.local.toml"} {
+		if f == "config.local.toml" {
+			agentAllow = r.Cfg.Guards.AgentAllow
+		}
 		p := r.dir(f)
 		if _, err := os.Stat(p); err != nil {
 			continue
@@ -100,6 +104,9 @@ func openRepo(dir string) (*Repo, *HSError) {
 				Why: err.Error(), Fix: []string{"Fix that line, then run this again"}}
 		}
 	}
+	// agent_allow is a team decision: only the committed file, where a change shows in review, sets it.
+	// An untracked config.local.toml (which an agent could write) cannot turn it on.
+	r.Cfg.Guards.AgentAllow = agentAllow
 	return r, nil
 }
 
@@ -124,9 +131,24 @@ var umask = func() os.FileMode { m := syscall.Umask(0); syscall.Umask(m); return
 // writeAtomic writes via a temp file in the same folder, then renames.
 // A symlink is followed, so the file it points to is updated and the link stays.
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
-	path = followLink(path)
 	writeMu.Lock()
 	defer writeMu.Unlock()
+	return writeLocked(path, data, mode)
+}
+
+// moveAndWrite renames path to keep, then writes path, as one step for Ctrl-C.
+func moveAndWrite(path, keep string, data []byte, mode os.FileMode) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := os.Rename(path, keep); err != nil {
+		return err
+	}
+	wrote++
+	return writeLocked(path, data, mode)
+}
+
+func writeLocked(path string, data []byte, mode os.FileMode) error {
+	path = followLink(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -156,7 +178,9 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
-	wrote++
+	if !strings.Contains(filepath.ToSlash(path), "/.hindsight/state/") {
+		wrote++ // the local record is not a file the user asked for
+	}
 	return nil
 }
 
@@ -204,6 +228,7 @@ func appendJSONL(path string, v any) error {
 		return err
 	}
 	defer f.Close()
+	f.Chmod(0o600) // a file made before 0600 was the rule is tightened too
 	b, _ := json.Marshal(v)
 	_, err = f.Write(append(b, '\n'))
 	return err
@@ -432,6 +457,12 @@ func nextLessonNumber(r *Repo) int {
 
 // realPath resolves symlinks in p, also when p does not exist yet (a file about to be written):
 // the deepest existing parent is resolved and the rest joined back on.
+// insideRoot is true when p, links resolved, is root or under it.
+func insideRoot(root, p string) bool {
+	rel, err := filepath.Rel(realPath(root), realPath(p))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
 func realPath(p string) string {
 	rest := ""
 	for d := filepath.Clean(p); ; d = filepath.Dir(d) {

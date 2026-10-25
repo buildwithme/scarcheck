@@ -36,7 +36,7 @@ func newTestRepo(t *testing.T) *testRepo {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tr.home, ".cache"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tr.home, ".gitconfig"))
 	t.Setenv("NO_COLOR", "1")
-	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -342,19 +342,6 @@ func TestExit3Errors(t *testing.T) {
 	}
 }
 
-func TestSessionStartDigest(t *testing.T) {
-	tr := newTestRepo(t)
-	tr.init("claude-code")
-	tr.lesson("L-001", "rule: Use dayjs, not moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'from \"moment\"'\n")
-	var out, errb bytes.Buffer
-	in := `{"session_id":"s","cwd":"` + tr.root + `","hook_event_name":"SessionStart","source":"compact"}`
-	runHook("claude-code", "session-start", strings.NewReader(in), &out, &errb, false)
-	got := out.String()
-	if !strings.Contains(got, "1 verified lesson apply") || !strings.Contains(got, "L-001") || strings.Contains(got, "\n\n") {
-		t.Fatalf("digest:\n%q", got)
-	}
-}
-
 // --- S10: the fix commit must touch what the session edited ---
 
 func TestStopIgnoresUnrelatedCommit(t *testing.T) {
@@ -605,22 +592,18 @@ func TestGuardSegmentsReview(t *testing.T) {
 		"if true; then npm i x; fi", "bash -c 'npm i x'", `sh -c "npm install"`, "eval npm i x",
 		"/usr/local/bin/npm i x", "time npm i", "nohup npm i x &", "(npm i)", "{ npm i; }",
 		"echo a\nnpm i", "echo `npm i`", "cat <(npm i)", "true || npm   install", "! npm i",
+		"sleep 1 & npm i x", "for p in a; do npm i $p; done", "nice npm i", "if false; then :; else npm i; fi",
+		"cat <<< x\nnpm i", "bash <<EOF\nnpm i\nEOF", "cat <<EOF\nx\nEOF\nnpm i",
 	} {
 		if _, loc := matchSegment(re, c); loc == nil {
 			t.Errorf("missed %q", c)
 		}
 	}
-	for _, c := range []string{"echo 'bash -c npm i'", "pnpm i", "git commit -m 'npm i is banned'"} {
+	for _, c := range []string{"echo 'bash -c npm i'", "pnpm i", "git commit -m 'npm i is banned'",
+		"git commit -m \"$(cat <<'EOF'\nFix deps\n\nnpm install left a lock file\nEOF\n)\"",
+	} {
 		if _, loc := matchSegment(re, c); loc != nil {
 			t.Errorf("false block %q", c)
-		}
-	}
-	for c, want := range map[string]bool{
-		"HS_ALLOW=L-1 npm i": true, "FOO=1 HS_ALLOW=L-1 npm i": true, "cd x && HS_ALLOW=L-1 npm i": true,
-		"env HS_ALLOW=L-1 npm i": true, "echo $MY_HS_ALLOW=1": false,
-	} {
-		if got := agentAllowRe.MatchString(c); got != want {
-			t.Errorf("agentAllowRe(%q) = %v", c, got)
 		}
 	}
 }

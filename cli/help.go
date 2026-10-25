@@ -68,7 +68,7 @@ Flags
 Examples
   hs init
   hs init --yes --no-import
-  hs init --targets claude-code,codex --hooks claude-code,ci
+  hs init --targets claude-code,codex --hooks claude-code,pre-commit
 
 Exit codes: 0 ok · 2 usage · 3 not a git repository
 `,

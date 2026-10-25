@@ -96,6 +96,15 @@ func settingsPath(root, agent, scope string) (string, *HSError) {
 	return "", usageErr("Unknown scope "+scope+" for "+agent, "Scopes: claude-code project, user, local · codex user, project")
 }
 
+// linkOutErr refuses a repo settings file (project or local scope) that links outside the repo.
+// User-scope files live outside the repo by design and are not checked.
+func linkOutErr(r *Repo, p string) *HSError {
+	if strings.HasPrefix(p, r.Root+string(filepath.Separator)) && !insideRoot(r.Root, followLink(p)) {
+		return outsideRepoErr(displayPath(r.Root, p), followLink(p))
+	}
+	return nil
+}
+
 func readSettings(path string) (*node, []byte, *HSError) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) || (err == nil && strings.TrimSpace(string(data)) == "") {
@@ -212,11 +221,14 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	u := g.ui
 	if fileExists(filepath.Join(r.Root, ".husky")) {
 		p := filepath.Join(r.Root, ".husky", "pre-commit")
+		if !insideRoot(r.Root, followLink(p)) {
+			return outsideRepoErr(".husky/pre-commit", followLink(p))
+		}
 		old, err := os.ReadFile(p)
 		if err != nil && !os.IsNotExist(err) {
 			return &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: err.Error()}
 		}
-		if strings.Contains(string(old), "hs check --staged") {
+		if hasHuskyLine(string(old)) {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
 			return nil
 		}
@@ -268,15 +280,16 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 				Why: "Hindsight moves your hook to pre-commit.local, and that name is taken.",
 				Fix: []string{"Merge them into one hook, then run hs hooks install pre-commit again"}}
 		}
-		if err := os.Rename(p, p+".local"); err != nil {
-			return internalErr(err)
-		}
 		note = " · kept your hook as pre-commit.local"
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return internalErr(err)
 	}
-	if err := writeAtomic(p, []byte(preCommitScript), 0o755); err != nil {
+	write := func() error { return writeAtomic(p, []byte(preCommitScript), 0o755) }
+	if note != "" {
+		write = func() error { return moveAndWrite(p, p+".local", []byte(preCommitScript), 0o755) }
+	}
+	if err := write(); err != nil {
 		return internalErr(err)
 	}
 	os.Chmod(p, 0o755)
@@ -287,8 +300,23 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
 const huskyLine = "hs check --staged"
 
+// hasHuskyLine is true when a line (not a comment) runs hs check --staged, like
+// "npx hs check --staged"; a mention in a comment or an echo does not count.
+func hasHuskyLine(s string) bool {
+	for _, ln := range strings.Split(s, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == huskyLine || (strings.HasSuffix(ln, " "+huskyLine) && !strings.HasPrefix(ln, "#") && !strings.HasPrefix(ln, "echo ")) {
+			return true
+		}
+	}
+	return false
+}
+
 func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 	if p := filepath.Join(r.Root, ".husky", "pre-commit"); fileExists(p) {
+		if !insideRoot(r.Root, followLink(p)) {
+			return false, outsideRepoErr(".husky/pre-commit", followLink(p))
+		}
 		old, err := os.ReadFile(p)
 		if err != nil {
 			return false, &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: err.Error()}
@@ -452,6 +480,10 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 			}
 			for _, scope := range scopesOf(t) {
 				p, _ := settingsPath(r.Root, t, scope)
+				if herr := linkOutErr(r, p); herr != nil {
+					failed = herr
+					continue
+				}
 				root, data, herr := readSettings(p)
 				if herr != nil {
 					if herr.Code != "HS041" || strings.Contains(string(data), " hook "+t+" ") {
@@ -485,6 +517,9 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 			continue
 		}
 		p, herr := settingsPath(r.Root, t, f.str("scope", ""))
+		if herr == nil {
+			herr = linkOutErr(r, p)
+		}
 		if herr != nil {
 			return nil, herr
 		}
@@ -663,7 +698,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 		data[agent] = map[string]any{"on": true, "file": where, "hooks": n}
 	}
 	pc := ""
-	if b, err := os.ReadFile(filepath.Join(r.Root, ".husky", "pre-commit")); err == nil && strings.Contains(string(b), "hs check --staged") {
+	if b, err := os.ReadFile(filepath.Join(r.Root, ".husky", "pre-commit")); err == nil && hasHuskyLine(string(b)) {
 		pc = ".husky/pre-commit"
 	} else if d, err := gitHooksDir(r.Root); err == nil {
 		if b, err := os.ReadFile(filepath.Join(d, "pre-commit")); err == nil && strings.Contains(string(b), "hs check --staged") {
@@ -795,8 +830,11 @@ func allowKey() []byte {
 		os.Link(tmp, p) // fails if another hook created it first; then both use that one
 		os.Remove(tmp)
 	}
-	b, _ = os.ReadFile(p)
-	return b
+	// Fail closed: a short or unreadable key (an empty file, say) signs nothing and allows nothing.
+	if b, err := os.ReadFile(p); err == nil && len(b) == 32 {
+		return b
+	}
+	return nil
 }
 
 func (a allowance) sign(key []byte) string {
@@ -1008,7 +1046,7 @@ func (h *hookCtx) toolCommand() string {
 	return shellArgv(argv)
 }
 
-var patchFileRe = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update) File: (.+)$|^\*\*\* Move to: (.+)$`)
+var patchFileRe = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$`)
 
 // editedFiles lists repo-relative files a tool call writes.
 func (h *hookCtx) editedFiles(addedOnly bool) []string {
@@ -1048,6 +1086,9 @@ func (h *hookCtx) editedFiles(addedOnly bool) []string {
 // takeAllowance uses up the newest valid grant for lesson id in this session, if any.
 func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
 	key := allowKey()
+	if key == nil {
+		return "", false
+	}
 	h.r.withAllowances(func(add func(allowance), all []allowance) {
 		used := map[string]bool{}
 		for _, a := range all {
@@ -1119,9 +1160,12 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 	if loc := re.FindStringIndex(cmd); loc != nil {
 		return cmd, loc
 	}
-	for _, seg := range segSplit.Split(cmd, -1) {
+	for _, seg := range segSplit.Split(dropHeredocs(cmd), -1) {
 		seg = strings.TrimLeft(strings.Join(strings.Fields(seg), " "), "({ ")
 		seg = envPre.ReplaceAllString(seg, "")
+		if loc := re.FindStringIndex(seg); loc != nil { // a path guard, like ^\./scripts/release\.sh
+			return seg, loc
+		}
 		if w, rest, _ := strings.Cut(seg, " "); strings.Contains(w, "/") {
 			seg = strings.TrimSpace(path.Base(w) + " " + rest)
 		}
@@ -1137,12 +1181,66 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 	return "", nil
 }
 
-// agentAllowRe finds an agent trying to allow itself: HS_ALLOW=..., export HS_ALLOW=..., env HS_ALLOW=...
-var agentAllowRe = regexp.MustCompile(`(^|[\s;&|(` + "`" + `])HS_ALLOW=`)
-
-// touchesState is true for a command or path that reaches Hindsight's local record or the allow key.
+// touchesState is true for a command that reaches Hindsight's local record or the allow key.
+// Each word is cleaned first, so .hindsight//state and ./.hindsight/./state count, and
+// "cd .hindsight && cat state/x" or a glob like ~/.config/hindsight/*.key does too.
+// shortcut: catches the obvious spellings, not every path a shell can build; the key's
+// MAC (not this check) is what makes a grant unforgeable.
 func touchesState(s string) bool {
-	return strings.Contains(s, ".hindsight/state") || strings.Contains(s, "hindsight/allow.key")
+	inDir, stateWord := false, false
+	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
+		w = path.Clean(w)
+		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") ||
+			(strings.Contains(w, "hindsight/") && strings.ContainsAny(w, "*?[")) {
+			return true
+		}
+		inDir = inDir || w == ".hindsight" || strings.HasSuffix(w, "/.hindsight")
+		stateWord = stateWord || w == "state" || strings.HasPrefix(w, "state/")
+	}
+	return inDir && stateWord
+}
+
+var (
+	heredocRe = regexp.MustCompile(`(^|[^<])<<-?[ \t]*['"]?(\w+)['"]?`) // not <<<, a here-string
+	shellRe   = regexp.MustCompile(`^(?:\S*/)?(?:ba|z|da|k)?sh\b|^(?:source|eval|xargs|\.)\s|^(?:\S*/)?(?:python3?|node|perl|ruby)\b`)
+)
+
+// dropHeredocs removes heredoc bodies (a commit message that quotes "npm install", say),
+// which are data, not commands. A body fed to a shell or interpreter (bash <<EOF) is kept.
+// shortcut: the program is the first word after the last operator; upgrade with a shell parser.
+func dropHeredocs(cmd string) string {
+	from := 0
+	for {
+		m := heredocRe.FindStringSubmatchIndex(cmd[from:])
+		if m == nil {
+			return cmd
+		}
+		op, opEnd := from+m[3], from+m[1] // the << and the end of its word
+		word := cmd[from+m[4] : from+m[5]]
+		nl := strings.IndexByte(cmd[opEnd:], '\n')
+		if nl < 0 {
+			return cmd
+		}
+		start := opEnd + nl + 1
+		head := cmd[:op]
+		if k := strings.LastIndexAny(head, ";&|\n(`"); k >= 0 {
+			head = head[k+1:]
+		}
+		if shellRe.MatchString(envPre.ReplaceAllString(strings.TrimSpace(head), "")) {
+			from = start
+			continue
+		}
+		end, off := len(cmd), start
+		for _, ln := range strings.SplitAfter(cmd[start:], "\n") {
+			if strings.TrimSpace(ln) == word {
+				end = off + len(ln)
+				break
+			}
+			off += len(ln)
+		}
+		cmd = cmd[:start] + cmd[end:]
+		from = start
+	}
 }
 
 func (h *hookCtx) refuse(msg string) int {
@@ -1159,7 +1257,9 @@ func firstLine(s string) string {
 func (h *hookCtx) preToolUse() int {
 	cmd := h.toolCommand()
 	isShell := h.in.ToolName == "Bash" || (h.agent == "codex" && h.in.ToolName != "apply_patch")
-	if isShell && agentAllowRe.MatchString(cmd) && !h.r.Cfg.Guards.AgentAllow {
+	// Any mention of HS_ALLOW is refused, not only HS_ALLOW=: an agent has many spellings
+	// (HS_ALLOW+=, read HS_ALLOW <<< L-1, env "HS_ALLOW=..."). A script it wrote is caught in hs check.
+	if isShell && strings.Contains(cmd, "HS_ALLOW") && !h.r.Cfg.Guards.AgentAllow {
 		return h.refuse("Hindsight: agents cannot set HS_ALLOW. Ask the user; they can reply: hs:allow <id> <reason>")
 	}
 	stateMsg := "Hindsight: .hindsight/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
@@ -1269,8 +1369,13 @@ func (h *hookCtx) userPromptSubmit() int {
 			fmt.Fprintf(h.stdout, "Hindsight: hs:allow %s needs a reason, so nothing was allowed.\n", id)
 			return 0
 		}
+		key := allowKey()
+		if key == nil {
+			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
+			return 0
+		}
 		a := allowance{Lesson: id, Session: h.in.SessionID, At: time.Now().UTC(), Reason: reason}
-		a.MAC = a.sign(allowKey())
+		a.MAC = a.sign(key)
 		if err := h.r.withAllowances(func(add func(allowance), _ []allowance) { add(a) }); err != nil {
 			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (%v), so nothing was allowed.\n", id, err)
 			return 0
@@ -1352,7 +1457,7 @@ func (h *hookCtx) stop() int {
 		s.Turns = ch.turns[len(ch.turns)-1].N
 	}
 	if len(ch.calls) > 0 {
-		s.LastCmd = ch.calls[len(ch.calls)-1].Command
+		s.LastCmd = redact(ch.calls[len(ch.calls)-1].Command) // state holds no secrets in clear
 	}
 	defer func() { h.saveSession(s) }() // s changes below
 	if s.Suggested || h.r.Cfg.Hooks.Suggest == "off" || os.Getenv("HS_QUIET") == "1" {

@@ -33,8 +33,8 @@ func TestEndToEnd(t *testing.T) {
 	}
 	t.Setenv("HOME", home) // never touch the real ~/.claude or ~/.codex
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")) // the allow key
-	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")) // the allow key on Linux; on macOS HOME isolates it (~/Library/Application Support)
+	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}

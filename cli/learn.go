@@ -429,9 +429,27 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 		return lessonData(l), nil
 	}
+	// A guard needs the session's bad command to replay; without one it stays proposed
+	// and the other checks verify on their own (as hs lessons verify does).
+	var unproven []Check
+	if rp.bad == "" {
+		var code []Check
+		for _, c := range checks {
+			if c.Kind() == "block-command" {
+				unproven = append(unproven, c)
+			} else {
+				code = append(code, c)
+			}
+		}
+		if len(code) > 0 {
+			checks = code
+		} else {
+			unproven = nil // only guards: verify reports HS010
+		}
+	}
 	proof, herr := verify(g, r, l, checks, rp)
 	if herr != nil {
-		l.Status, l.ProposedChecks = "draft", checks
+		l.Status, l.ProposedChecks = "draft", append(checks, unproven...)
 		if err := r.saveLesson(l); err != nil {
 			return nil, internalErr(err)
 		}
@@ -439,7 +457,10 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			"Fix the check in "+relTo(r.Root, l.Path)+", then hs lessons verify "+l.ID)
 		return lessonData(l), herr
 	}
-	l.Checks, l.Proof = checks, proof
+	l.Checks, l.ProposedChecks, l.Proof = checks, unproven, proof
+	for _, c := range unproven {
+		u.Warn("Guard "+c.Arg()+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
+	}
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
 	}

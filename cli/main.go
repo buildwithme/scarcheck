@@ -348,7 +348,7 @@ func handleInterrupt(u *UI) func() {
 		if wrote == 0 {
 			fmt.Fprintln(u.err, "Cancelled. Nothing was written.")
 		} else {
-			fmt.Fprintf(u.err, "Cancelled after %s were written. Run the command again to finish.\n", plural(wrote, "file", "files"))
+			fmt.Fprintf(u.err, "Cancelled after %s. Run the command again to finish.\n", plural(wrote, "file was written", "files were written"))
 		}
 		os.Exit(130)
 	}()

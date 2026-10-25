@@ -183,7 +183,6 @@ func (u *UI) text(s string) string {
 	return strings.NewReplacer("·", "-", "→", "->", "│", "|", "…", "...").Replace(s)
 }
 
-// Out prints a result line on stdout (suppressed under --json).
 // Out prints a result line to stdout; -q drops it.
 func (u *UI) Out(format string, a ...any) {
 	if u.json || u.quiet {
@@ -217,11 +216,15 @@ func (u *UI) Hint(format string, a ...any) {
 	u.Line("%s %s", u.sym("›"), fmt.Sprintf(format, a...))
 }
 
+// Warn prints a ! line on stderr; -q keeps it (only --json drops it, which lists warnings).
 func (u *UI) Warn(headline, why string) {
 	u.warnings = append(u.warnings, headline)
-	u.Line("%s %s", u.sym("!"), headline)
+	if u.json {
+		return
+	}
+	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+headline))
 	if why != "" {
-		u.Line("  %s", why)
+		fmt.Fprintln(u.err, u.text("  "+why))
 	}
 }
 
