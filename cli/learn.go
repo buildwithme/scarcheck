@@ -1,0 +1,548 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const version = "0.1.0-dev"
+
+// --- verification replay ---
+
+// worktree checks out rev under $TMPDIR/hs-verify-* without touching the user's working tree.
+func worktree(root, rev string) (dir string, done func(), err error) {
+	dir, err = os.MkdirTemp("", "hs-verify-")
+	if err != nil {
+		return "", nil, err
+	}
+	os.Remove(dir) // git worktree add wants to create it
+	cmd := exec.Command("git", "worktree", "add", "--detach", "-q", dir, rev)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
+	}
+	done = func() {
+		exec.Command("git", "-C", root, "worktree", "remove", "--force", dir).Run()
+		os.RemoveAll(dir)
+	}
+	removeOnCancel(done)
+	return dir, done, nil
+}
+
+// evalAt runs code checks against a commit: blobs from the object database, commands in a worktree.
+func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, error) {
+	tree, err := commitTree(r.Root, rev)
+	if err != nil {
+		return nil, err
+	}
+	defer tree.Close()
+	files, _ := tree.Files()
+	cr := &checkRun{tree: tree, files: files, dir: r.Root, timeout: time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond}
+	var out []Finding
+	for _, c := range checks {
+		if c.Kind() == "block-command" {
+			continue
+		}
+		if c.Kind() == "command" {
+			dir, done, err := worktree(r.Root, rev)
+			if err != nil {
+				return nil, err
+			}
+			cr.dir = dir
+			fs, err := evalCheck(c, l, cr)
+			done()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, fs...)
+			continue
+		}
+		fs, err := evalCheck(c, l, cr)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fs...)
+	}
+	return out, nil
+}
+
+type replay struct {
+	before, after string // full shas
+	label         string // how "before" is shown: a41f9e2^ or a sha
+	bad, good     string // commands from the session, for guards
+}
+
+// verify replays a lesson's checks and guards. On success it returns the proof.
+// checks are the ones to prove (a draft's proposed checks, or the lesson's own).
+func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *HSError) {
+	u := g.ui
+	u.Line("  Verifying without touching your working tree")
+	var code, guards []Check
+	for _, c := range checks {
+		if c.Kind() == "block-command" {
+			guards = append(guards, c)
+		} else {
+			code = append(code, c)
+		}
+	}
+	tmp := *l
+	before, _ := git(r.Root, "rev-parse", "--short=7", rp.before) // "abc^" is shown as the parent sha
+	proof := &Proof{Before: ProofStep{Commit: before}, After: ProofStep{Commit: short(rp.after)},
+		VerifiedAt: time.Now().UTC().Format(time.RFC3339), HS: version}
+	if len(code) > 0 {
+		bf, err := evalAt(r, &tmp, code, rp.before)
+		if err != nil {
+			return nil, cantRunErr(l, err)
+		}
+		if len(bf) == 0 {
+			u.Line("  %s %-9s check passes, but it must fail here", u.sym("✗"), rp.label)
+			return nil, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the check does not catch the mistake",
+				Why: "Before the fix it finds nothing, so it would miss a repeat too."}
+		}
+		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, firstPlace(bf))
+		af, err := evalAt(r, &tmp, code, rp.after)
+		if err != nil {
+			return nil, cantRunErr(l, err)
+		}
+		if len(af) > 0 {
+			u.Line("  %s %-9s check fails, but it must pass here", u.sym("✗"), short(rp.after))
+			return nil, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
+				Why: fmt.Sprintf("It matches %s the fix kept, like %s.\nA check that fails on good code would block your team for nothing.",
+					plural(len(af), "place", "places"), firstPlace(af))}
+		}
+		u.Line("  %s %-9s check passes", u.sym("✓"), short(rp.after))
+		proof.Before.Result, proof.After.Result = "fail", "pass"
+	}
+	for _, gd := range guards {
+		re := regexp.MustCompile(gd.BlockCommand) // validated on parse
+		if rp.bad == "" || !re.MatchString(rp.bad) {
+			what := "there is no recorded command to block"
+			if rp.bad != "" {
+				what = fmt.Sprintf("it does not match %q, the command the agent ran", rp.bad)
+			}
+			u.Line("  %s %-9s %s", u.sym("✗"), "guard", what)
+			return nil, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the guard does not catch the mistake",
+				Why: "A guard must match the bad command recorded in the session (" + what + ")."}
+		}
+		if rp.good != "" && re.MatchString(rp.good) {
+			u.Line("  %s %-9s also blocks %q", u.sym("✗"), "guard", rp.good)
+			return nil, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the guard also blocks the fix",
+				Why: fmt.Sprintf("It matches %q, the command that replaced the mistake.", rp.good)}
+		}
+		allows := ""
+		if rp.good != "" {
+			allows = fmt.Sprintf(" · allows %q", rp.good)
+		}
+		u.Line("  %s %-9s blocks %q%s", u.sym("✓"), "guard", rp.bad, allows)
+	}
+	if len(code) > 0 && hasHead(r.Root) {
+		hf, err := evalAt(r, &tmp, code, "HEAD")
+		if err != nil {
+			return nil, cantRunErr(l, err)
+		}
+		if len(hf) == 0 {
+			u.Line("  %s %-9s check passes · 0 existing violations", u.sym("✓"), "HEAD")
+		} else {
+			// shortcut: no baseline.json yet; the lesson is held back as failing until HEAD is clean.
+			u.Line("  %s %-9s %s, like %s · held back from rules files until fixed", u.sym("!"), "HEAD",
+				plural(len(hf), "existing violation", "existing violations"), firstPlace(hf))
+		}
+	}
+	return proof, nil
+}
+
+func cantRunErr(l *Lesson, err error) *HSError {
+	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: err.Error(),
+		Fix: []string{"Install the tool or raise check.timeout_ms in .hindsight/config.toml"}}
+}
+
+// --- drafting, local and deterministic ---
+
+// draftFromCommit proposes checks from the fix diff: a deleted file becomes file-absent.
+// shortcut: removed calls are not turned into grep patterns yet; pass --check grep:<regex>.
+func draftFromCommit(r *Repo, sha string) []Check {
+	out, err := git(r.Root, "diff", "--name-only", "--diff-filter=D", "-z", sha+"^", sha)
+	if err != nil {
+		return nil
+	}
+	if files := zsplit(out); len(files) > 0 {
+		return []Check{{FileAbsent: files}}
+	}
+	return nil
+}
+
+// draftGuard turns the bad command into a guard on its first two words, if the good one differs.
+func draftGuard(bad, good string) *Check {
+	bw, gw := strings.Fields(bad), strings.Fields(good)
+	if len(bw) == 0 || (len(gw) > 0 && gw[0] == bw[0]) {
+		return nil
+	}
+	n := 2
+	if len(bw) < 2 || strings.HasPrefix(bw[1], "-") {
+		n = 1
+	}
+	c := Check{BlockCommand: "^" + regexp.QuoteMeta(strings.Join(bw[:n], " ")) + `\b`}
+	if len(gw) >= 2 {
+		c.Instead = strings.Join(gw[:2], " ") + " {args}"
+	}
+	return &c
+}
+
+func ruleFromText(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	s = regexp.MustCompile(`(?i)^(no|nope|wrong|stop)[.,!:]?\s+`).ReplaceAllString(s, "")
+	s = regexp.MustCompile(`^(fix|chore|feat|refactor|build|ci|docs|test)(\([^)]*\))?!?:\s*`).ReplaceAllString(s, "")
+	if s == "" {
+		return s
+	}
+	s = strings.ToUpper(s[:1]) + s[1:]
+	s = regexp.MustCompile(`([.!?] )([a-z])`).ReplaceAllStringFunc(s, strings.ToUpper)
+	if !strings.ContainsAny(s[len(s)-1:], ".!?") {
+		s += "."
+	}
+	return s
+}
+
+func parseCheckFlag(s string) (Check, *HSError) {
+	kind, arg, ok := strings.Cut(s, ":")
+	if !ok || arg == "" {
+		return Check{}, usageErr("--check needs <kind>:<arg>, like grep:moment\\(", "Kinds: file-absent, grep, command")
+	}
+	var c Check
+	switch kind {
+	case "file-absent":
+		for _, p := range strings.Split(arg, ",") {
+			c.FileAbsent = append(c.FileAbsent, strings.TrimSpace(p))
+		}
+	case "grep":
+		// grep:<regex> or grep:<regex>@<glob,glob>
+		if re, paths, ok := strings.Cut(arg, "@"); ok {
+			c.Grep, c.Paths = re, strings.Split(paths, ",")
+		} else {
+			c.Grep = arg
+		}
+	case "command":
+		c.Command = arg
+	case "ast-grep", "semgrep":
+		return c, notBuilt("--check " + kind)
+	default:
+		return c, usageErr("Unknown check kind "+kind, closest(kind, []string{"file-absent", "grep", "command"}))
+	}
+	if err := c.validate(); err != nil {
+		return c, usageErr("--check "+s+": "+err.Error(), "")
+	}
+	return c, nil
+}
+
+// --- hs learn ---
+
+func cmdLearn(g *Global, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, map[string]bool{"from-session": false, "from-commit": true, "from-pr": true, "test": true,
+		"rule": true, "check": true, "guard": true, "instead": true, "scope": true, "review-after": true, "draft": false,
+		"compile": false, "dismiss": false, "yes": false})
+	if perr != nil {
+		return nil, perr
+	}
+	if f.has("from-pr") {
+		return nil, notBuilt("hs learn --from-pr")
+	}
+	r, herr := openRepo(g.dir)
+	if herr != nil {
+		return nil, herr
+	}
+	u := g.ui
+	if f.has("dismiss") {
+		c := pickCandidate(r, f.pos)
+		if c == nil {
+			u.Out("No lesson candidate to dismiss")
+			return nil, nil
+		}
+		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: c.ID, Dismissed: true})
+		u.Out("%s Dismissed candidate %s · it is not suggested again", u.sym("✓"), c.ID)
+		return map[string]any{"dismissed": c.ID}, nil
+	}
+	scope := f.str("scope", "repo")
+	if scope != "repo" && scope != "org" && scope != "personal" {
+		return nil, usageErr("Unknown scope "+scope, "Scopes: repo, org, personal")
+	}
+	days := 90
+	if v := f.str("review-after", ""); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return nil, usageErr("--review-after needs a number of days, like 90", "")
+		}
+		days = n
+	}
+
+	var checks []Check
+	for _, s := range f.list("check") {
+		c, herr := parseCheckFlag(s)
+		if herr != nil {
+			return nil, herr
+		}
+		checks = append(checks, c)
+	}
+	for _, s := range f.list("guard") {
+		c := Check{BlockCommand: s, Instead: f.str("instead", "")}
+		if err := c.validate(); err != nil {
+			return nil, usageErr("--guard "+s+": "+err.Error(), "")
+		}
+		checks = append(checks, c)
+	}
+	if t := f.str("test", ""); t != "" {
+		checks = append(checks, Check{Command: t})
+	}
+
+	l := &Lesson{Scope: scope, Status: "verified", LearnedBy: gitUser(r.Root)}
+	var rp replay
+	var cand *Candidate
+	rule, fix := f.str("rule", ""), ""
+
+	fromSession := f.has("from-session") || (f.str("from-commit", "") == "" && f.str("test", "") == "")
+	if fromSession {
+		cand = pickCandidate(r, f.pos)
+		if cand == nil {
+			if f.has("from-session") || !u.interactive() {
+				return nil, &HSError{Code: "HS070", Exit: 2, Message: "No lesson candidate from your agent hooks",
+					Why: "Candidates come from corrections in Claude Code or Codex sessions (hs hooks install).",
+					Fix: []string{"Name the evidence: hs learn --from-commit <sha> --rule \"<text>\""}}
+			}
+			return nil, needInput("--from-commit <sha> --rule \"<text>\"")
+		}
+		u.Line("%s Correction  %s %s, turn %d: %q", u.sym("●"), agentName(cand.Agent), shortSession(cand.Session), cand.Turn, cand.Text)
+		sha := fixCommitAfter(r.Root, cand.At)
+		if sha == "" {
+			dirty, _ := git(r.Root, "status", "--porcelain")
+			why := "Verification compares the commit before the fix with the fix,\nand no commit was made after the correction."
+			if d := lines(dirty); len(d) > 0 {
+				why = "Verification compares the commit before the fix with the fix, and\n" + strings.TrimSpace(d[0][2:]) + " still has uncommitted changes."
+			}
+			return nil, &HSError{Code: "HS014", Exit: 1, Message: "The fix is not committed yet", Why: why,
+				Fix:  []string{"Commit the fix, then run hs learn --from-session " + shortSession(cand.Session) + " again"},
+				Note: "The candidate is kept for 14 days"}
+		}
+		full, herr := resolveCommit(r.Root, sha)
+		if herr != nil {
+			return nil, herr
+		}
+		rp = replay{before: full + "^", after: full, label: short(full) + "^", bad: cand.Bad, good: cand.Good}
+		l.Evidence = []Evidence{{Commit: short(full), Correction: fmt.Sprintf("%s session %s, turn %d", agentName(cand.Agent), shortSession(cand.Session), cand.Turn)}}
+		if rule == "" {
+			rule = ruleFromText(cand.Text)
+		}
+		if len(checks) == 0 {
+			if gd := draftGuard(cand.Bad, cand.Good); gd != nil {
+				checks = append(checks, *gd)
+			}
+			checks = append(draftFromCommit(r, full), checks...)
+		}
+		fix = cand.Good
+	} else {
+		ref := f.str("from-commit", "HEAD")
+		full, herr := resolveCommit(r.Root, ref)
+		if herr != nil {
+			return nil, herr
+		}
+		if _, err := git(r.Root, "rev-parse", "--verify", "-q", full+"^"); err != nil {
+			return nil, &HSError{Code: "HS012", Exit: 2, Message: short(full) + " has no parent to compare with",
+				Why: "Verification needs the commit before the fix.", Fix: []string{"Pick the commit that fixed the mistake"}}
+		}
+		rp = replay{before: full + "^", after: full, label: short(full) + "^"}
+		l.Evidence = []Evidence{{Commit: short(full)}}
+		if len(checks) == 0 {
+			checks = draftFromCommit(r, full)
+		}
+	}
+	subject, _ := git(r.Root, "log", "-1", "--format=%s", rp.after)
+	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), subject)
+	l.Evidence[0].Commit += " " + subject
+	if rule == "" {
+		rule = ruleFromText(subject)
+	}
+	if fix == "" {
+		fix = subject
+	}
+	l.Rule = rule
+	l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\nFix: " + fix
+	u.Line("%s Rule        %s", u.sym("✓"), l.Rule)
+	for _, c := range checks {
+		label := "Check"
+		if c.Kind() == "block-command" {
+			label = "Guard"
+		}
+		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), c.Arg())
+	}
+	if !f.has("yes") {
+		if !u.interactive() {
+			return nil, needInput("--yes")
+		}
+		if !u.Ask(fmt.Sprintf("Save as a %s lesson for %s?", scope, r.Cfg.Repo)) {
+			u.Line("Nothing was written.")
+			return nil, nil
+		}
+	}
+
+	l.ID = fmt.Sprintf("L-%03d", nextLessonNumber(r))
+	l.ReviewAfter = time.Now().AddDate(0, 0, days).Format("2006-01-02")
+	if len(checks) == 0 || f.has("draft") {
+		l.Status, l.ProposedChecks = "draft", checks
+		if err := r.saveLesson(l); err != nil {
+			return nil, internalErr(err)
+		}
+		why := "Saved without verifying (--draft)."
+		if len(checks) == 0 {
+			why = "Hindsight could not draft a check from this evidence."
+		}
+		u.Line("%s Saved as draft %s · %s", u.sym("○"), l.ID, relTo(r.Root, l.Path))
+		if len(checks) == 0 {
+			return lessonData(l), &HSError{Code: "HS010", Exit: 1, Message: "Not verified: there is no check", Why: why,
+				Fix: []string{"Add one, like --check grep:<regex> or --check file-absent:<path>, then hs lessons verify " + l.ID}}
+		}
+		return lessonData(l), nil
+	}
+	proof, herr := verify(g, r, l, checks, rp)
+	if herr != nil {
+		l.Status, l.ProposedChecks = "draft", checks
+		if err := r.saveLesson(l); err != nil {
+			return nil, internalErr(err)
+		}
+		herr.Fix = append([]string{"Saved as draft " + l.ID + ". Drafts stay out of rules files and never block."},
+			"Fix the check in "+relTo(r.Root, l.Path)+", then hs lessons verify "+l.ID)
+		return lessonData(l), herr
+	}
+	l.Checks, l.Proof = checks, proof
+	if err := r.saveLesson(l); err != nil {
+		return nil, internalErr(err)
+	}
+	if cand != nil {
+		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
+	}
+	u.Out("%s %s verified · %s", u.sym("✓"), l.ID, relTo(r.Root, l.Path))
+	if f.has("compile") {
+		return lessonData(l), runCompile(g, r, compileOpts{budget: r.Cfg.Compile.Budget})
+	}
+	u.Hint("hs compile to write it into %s", plural(len(r.Cfg.Compile.Targets), "rules file", "rules files"))
+	return lessonData(l), nil
+}
+
+func lessonData(l *Lesson) map[string]any {
+	return map[string]any{"id": l.ID, "status": l.Status, "rule": l.Rule, "file": l.Path}
+}
+
+func agentName(a string) string {
+	switch a {
+	case "claude-code":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	}
+	return a
+}
+
+func gitUser(root string) string {
+	s, _ := git(root, "config", "user.email")
+	return s
+}
+
+// pickCandidate finds an open candidate by id or session prefix, or the newest one.
+func pickCandidate(r *Repo, pos []string) *Candidate {
+	var open []*Candidate
+	for _, c := range r.loadCandidates() {
+		if !c.Dismissed {
+			open = append(open, c)
+		}
+	}
+	for i := len(open) - 1; i >= 0; i-- {
+		c := open[i]
+		if len(pos) == 0 || c.ID == pos[0] || strings.HasPrefix(c.Session, pos[0]) {
+			return c
+		}
+	}
+	return nil
+}
+
+// --- hs lessons verify ---
+
+func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, map[string]bool{"commit": true, "search-history": false})
+	if perr != nil {
+		return nil, perr
+	}
+	if f.has("search-history") {
+		return nil, notBuilt("hs lessons verify --search-history")
+	}
+	if len(f.pos) != 1 {
+		return nil, usageErr("hs lessons verify needs a lesson id", "hs lessons verify L-142")
+	}
+	l, herr := findLesson(ls, f.pos[0], r)
+	if herr != nil {
+		return nil, herr
+	}
+	checks := l.Checks
+	if l.Status == "draft" {
+		checks = append(append([]Check{}, l.Checks...), l.ProposedChecks...)
+	}
+	sha := f.str("commit", "")
+	if sha == "" && l.Proof != nil {
+		sha = l.Proof.After.Commit
+	}
+	if sha == "" && len(l.Evidence) > 0 {
+		sha, _, _ = strings.Cut(l.Evidence[0].Commit, " ")
+	}
+	if sha == "" {
+		return nil, usageErr(l.ID+" has no fix commit to replay", "hs lessons verify "+l.ID+" --commit <sha>")
+	}
+	full, herr := resolveCommit(r.Root, sha)
+	if herr != nil {
+		return nil, herr
+	}
+	subject, _ := git(r.Root, "log", "-1", "--format=%s", full)
+	u := g.ui
+	u.Line("%s Fix         %s %s", u.sym("●"), short(full), subject)
+	for _, c := range checks {
+		u.Line("%s %-11s %s %s", u.sym("✓"), map[bool]string{true: "Guard", false: "Check"}[c.Kind() == "block-command"], c.Kind(), c.Arg())
+	}
+	rp := replay{before: full + "^", after: full, label: short(full) + "^"}
+	// Guards replay against the session commands that drafted them, when there was a session.
+	for _, c := range r.loadCandidates() {
+		if len(l.Evidence) > 0 && strings.Contains(l.Evidence[0].Correction, "session "+shortSession(c.Session)+", turn "+strconv.Itoa(c.Turn)) {
+			rp.bad, rp.good = c.Bad, c.Good
+		}
+	}
+	// Without the recorded session commands, guards keep the proof they got when learned.
+	toVerify := checks
+	if rp.bad == "" {
+		var code []Check
+		for _, c := range checks {
+			if c.Kind() != "block-command" {
+				code = append(code, c)
+			}
+		}
+		if len(code) > 0 {
+			toVerify = code
+		}
+	}
+	proof, herr := verify(g, r, l, toVerify, rp)
+	if herr != nil {
+		if l.Status == "draft" {
+			herr.Fix = []string{"Some rules have no reliable check. " + l.ID + " stays a draft: out of rules files, never blocks. Or archive it: hs lessons archive " + l.ID}
+		}
+		return lessonData(l), herr
+	}
+	if l.Status == "draft" {
+		l.Checks, l.ProposedChecks = append(l.Checks, l.ProposedChecks...), nil
+	}
+	l.Status, l.Proof = "verified", proof
+	l.ReviewAfter = time.Now().AddDate(0, 0, 90).Format("2006-01-02")
+	if err := r.saveLesson(l); err != nil {
+		return nil, internalErr(err)
+	}
+	u.Out("%s %s verified · review after %s", u.sym("✓"), l.ID, l.ReviewAfter)
+	return lessonData(l), nil
+}

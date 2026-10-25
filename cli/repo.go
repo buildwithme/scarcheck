@@ -1,0 +1,370 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+type Config struct {
+	Version int    `toml:"version"`
+	Repo    string `toml:"repo"`
+	Compile struct {
+		Targets []string `toml:"targets"`
+		Budget  int      `toml:"budget"`
+	} `toml:"compile"`
+	Check struct {
+		TimeoutMS         int  `toml:"timeout_ms"`
+		PrecommitCommands bool `toml:"precommit_commands"`
+	} `toml:"check"`
+	Hooks struct {
+		Suggest string `toml:"suggest"`
+	} `toml:"hooks"`
+	Guards struct {
+		Fail       string `toml:"fail"`
+		AgentAllow bool   `toml:"agent_allow"`
+	} `toml:"guards"`
+}
+
+func defaultConfig() Config {
+	var c Config
+	c.Version = 1
+	c.Compile.Budget = 1500
+	c.Check.TimeoutMS = 3000
+	c.Hooks.Suggest = "on"
+	c.Guards.Fail = "open"
+	return c
+}
+
+// Repo is a git work tree with a .hindsight folder.
+type Repo struct {
+	Root string
+	Cfg  Config
+}
+
+func (r *Repo) dir(parts ...string) string {
+	return filepath.Join(append([]string{r.Root, ".hindsight"}, parts...)...)
+}
+
+func git(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+func gitRoot(dir string) (string, error) { return git(dir, "rev-parse", "--show-toplevel") }
+
+func errNotGit(dir string) *HSError {
+	return &HSError{Code: "HS002", Exit: 3, Message: tilde(dir) + " is not inside a git repository",
+		Why: "Hindsight keeps lessons next to your code and checks them against\ngit history, so it needs a repository.",
+		Fix: []string{"git init first, or run it inside a repo, or pass -C <dir>"}}
+}
+
+// openRepo finds the git root and its .hindsight folder and loads config.
+func openRepo(dir string) (*Repo, *HSError) {
+	root, err := gitRoot(dir)
+	if err != nil {
+		return nil, errNotGit(dir)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".hindsight", "config.toml")); err != nil {
+		return nil, &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
+			Why: "There is no .hindsight/ in " + tilde(root) + ".",
+			Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
+	}
+	r := &Repo{Root: root, Cfg: defaultConfig()}
+	for _, f := range []string{"config.toml", "config.local.toml"} {
+		p := r.dir(f)
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		// Decoding the local file over the shared one overrides only the keys it sets.
+		if _, err := toml.DecodeFile(p, &r.Cfg); err != nil {
+			return nil, &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " does not parse",
+				Why: err.Error(), Fix: []string{"Fix that line, then run this again"}}
+		}
+	}
+	return r, nil
+}
+
+func tilde(p string) string {
+	if h, err := os.UserHomeDir(); err == nil && h != "" && strings.HasPrefix(p, h) {
+		return "~" + strings.TrimPrefix(p, h)
+	}
+	return p
+}
+
+// writeAtomic writes via a temp file in the same folder, then renames.
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".hs-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(mode)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
+}
+
+// --- state: .hindsight/state is gitignored and never leaves the machine ---
+
+type Event struct {
+	At      time.Time `json:"at"`
+	Type    string    `json:"type"` // caught, allowed, hook_error
+	Lesson  string    `json:"lesson,omitempty"`
+	Source  string    `json:"source,omitempty"`
+	Session string    `json:"session,omitempty"`
+	Detail  string    `json:"detail,omitempty"`
+}
+
+func (r *Repo) logEvent(e Event) {
+	e.At = time.Now().UTC()
+	appendJSONL(r.dir("state", "events.jsonl"), e)
+}
+
+func appendJSONL(path string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b, _ := json.Marshal(v)
+	_, err = f.Write(append(b, '\n'))
+	return err
+}
+
+// readJSONL calls fn for each line that decodes; bad lines are skipped.
+func readJSONL[T any](path string, fn func(T)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for sc.Scan() {
+		var v T
+		if json.Unmarshal(sc.Bytes(), &v) == nil {
+			fn(v)
+		}
+	}
+}
+
+func (r *Repo) events() []Event {
+	var out []Event
+	readJSONL(r.dir("state", "events.jsonl"), func(e Event) { out = append(out, e) })
+	return out
+}
+
+// --- tree sources: the same checks read a commit, the index or the working tree ---
+
+type Tree interface {
+	Files() ([]string, error)
+	Read(path string) ([]byte, error)
+}
+
+type workTree struct {
+	root  string
+	files []string
+}
+
+func (w workTree) Files() ([]string, error) { return w.files, nil }
+func (w workTree) Read(p string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(w.root, filepath.FromSlash(p)))
+}
+
+// objTree reads blobs from the object database, for a commit or the index.
+type objTree struct {
+	root  string
+	files []string
+	blobs map[string]string // path -> object name
+	cmd   *exec.Cmd
+	in    io.WriteCloser
+	out   *bufio.Reader
+}
+
+func (o *objTree) Files() ([]string, error) { return o.files, nil }
+
+// Read streams blobs through one long-lived `git cat-file --batch`.
+func (o *objTree) Read(p string) ([]byte, error) {
+	obj, ok := o.blobs[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if o.cmd == nil {
+		o.cmd = exec.Command("git", "-C", o.root, "cat-file", "--batch")
+		var err error
+		if o.in, err = o.cmd.StdinPipe(); err != nil {
+			return nil, err
+		}
+		stdout, err := o.cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		o.out = bufio.NewReader(stdout)
+		if err := o.cmd.Start(); err != nil {
+			o.cmd = nil
+			return nil, err
+		}
+	}
+	if _, err := fmt.Fprintln(o.in, obj); err != nil {
+		return nil, err
+	}
+	header, err := o.out.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Fields(header)
+	if len(f) != 3 {
+		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
+	}
+	size, err := strconv.Atoi(f[2])
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, size+1) // content plus the trailing newline
+	if _, err := io.ReadFull(o.out, buf); err != nil {
+		return nil, err
+	}
+	return buf[:size], nil
+}
+
+func (o *objTree) Close() {
+	if o.cmd != nil {
+		o.in.Close()
+		o.cmd.Wait()
+		o.cmd = nil
+	}
+}
+
+func commitTree(root, rev string) (*objTree, error) {
+	out, err := git(root, "ls-tree", "-r", "-z", "--full-tree", rev)
+	if err != nil {
+		return nil, err
+	}
+	t := &objTree{root: root, blobs: map[string]string{}}
+	for _, rec := range strings.Split(out, "\x00") {
+		// "<mode> blob <sha>\t<path>"
+		meta, path, ok := strings.Cut(rec, "\t")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(meta)
+		if len(f) == 3 && f[1] == "blob" {
+			t.files = append(t.files, path)
+			t.blobs[path] = f[2]
+		}
+	}
+	return t, nil
+}
+
+// indexTree is the staged content, as it will be committed.
+func indexTree(root string, only map[string]bool) (*objTree, error) {
+	out, err := git(root, "ls-files", "-s", "-z")
+	if err != nil {
+		return nil, err
+	}
+	t := &objTree{root: root, blobs: map[string]string{}}
+	for _, rec := range strings.Split(out, "\x00") {
+		meta, path, ok := strings.Cut(rec, "\t")
+		if !ok || (only != nil && !only[path]) {
+			continue
+		}
+		if f := strings.Fields(meta); len(f) == 3 {
+			t.files = append(t.files, path)
+			t.blobs[path] = f[1]
+		}
+	}
+	return t, nil
+}
+
+func lines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func zsplit(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\x00") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func hasHead(root string) bool {
+	_, err := git(root, "rev-parse", "--verify", "-q", "HEAD")
+	return err == nil
+}
+
+// resolveCommit returns the full sha, or HS012.
+func resolveCommit(root, ref string) (string, *HSError) {
+	sha, err := git(root, "rev-parse", "--verify", "-q", ref+"^{commit}")
+	if err != nil || sha == "" {
+		why := "It is not a commit in this clone."
+		if s, _ := git(root, "rev-parse", "--is-shallow-repository"); s == "true" {
+			why = "The checkout is shallow, so older commits are missing."
+		}
+		return "", &HSError{Code: "HS012", Exit: 2, Message: "Cannot find " + ref + " in this clone", Why: why,
+			Fix: []string{"git fetch, or check the sha; in CI set fetch-depth: 0"}}
+	}
+	return sha, nil
+}
+
+func short(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+func nextLessonNumber(r *Repo) int {
+	n := 0
+	ents, _ := os.ReadDir(r.dir("lessons"))
+	for _, e := range ents {
+		name := strings.TrimSuffix(e.Name(), ".md")
+		if v, err := strconv.Atoi(strings.TrimPrefix(name, "L-")); err == nil && v > n {
+			n = v
+		}
+	}
+	return n + 1
+}

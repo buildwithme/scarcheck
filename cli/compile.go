@@ -1,0 +1,501 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+type target struct {
+	name, file string
+	whole      bool   // Hindsight owns the whole file
+	header     string // written above the block in whole files
+}
+
+var allTargets = []target{
+	{name: "claude-code", file: "CLAUDE.md"},
+	{name: "codex", file: "AGENTS.md"},
+	{name: "cursor", file: ".cursor/rules/hindsight.mdc", whole: true,
+		header: "---\ndescription: Hindsight lessons for this repo. Managed by hs compile.\nalwaysApply: true\n---\n"},
+	{name: "cline", file: ".clinerules/hindsight.md", whole: true},
+	{name: "copilot", file: ".github/copilot-instructions.md"},
+}
+
+var targetNames = []string{"claude-code", "codex", "cursor", "cline", "copilot"}
+
+func targetByName(n string) (target, bool) {
+	for _, t := range allTargets {
+		if t.name == n {
+			return t, true
+		}
+	}
+	return target{}, false
+}
+
+var (
+	startRe = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=([0-9a-f]{12}) -->\n`)
+	anyMark = regexp.MustCompile(`(?m)^<!-- hindsight:(start|end)\b.*$`)
+	endMark = "<!-- hindsight:end -->"
+	lineID  = regexp.MustCompile(`(?m)^- \*\*(L-\d+)\*\* (.*)$`)
+)
+
+func blockSHA(inner string) string {
+	h := sha256.Sum256([]byte(inner))
+	return hex.EncodeToString(h[:])[:12]
+}
+
+// renderInner is the text between the markers.
+func renderInner(repo string, ls []*Lesson) string {
+	var b strings.Builder
+	b.WriteString("<!-- Managed by hs compile. Edit .hindsight/lessons/, not this block. -->\n")
+	b.WriteString("## Hindsight lessons\n\n")
+	b.WriteString("Verified lessons for " + repo + ". Each one has a check that runs in pre-commit and CI.\n\n")
+	for _, l := range ls {
+		b.WriteString(lessonLine(l) + "\n")
+	}
+	return b.String()
+}
+
+func lessonLine(l *Lesson) string {
+	s := "- **" + l.ID + "** " + strings.TrimSpace(l.Rule)
+	if fix := l.Fix(); fix != "" {
+		s += " Fix: " + fix
+	}
+	return s
+}
+
+func blockText(inner string) string {
+	return "<!-- hindsight:start v1 sha=" + blockSHA(inner) + " -->\n" + inner + endMark + "\n"
+}
+
+// splice returns the file with a fresh block. handEdited is true when the block's text
+// no longer matches the sha it was written with, or its markers are broken.
+func splice(old string, inner string) (out string, handEdited bool, oldInner string) {
+	block := blockText(inner)
+	loc := startRe.FindStringSubmatchIndex(old)
+	if loc == nil {
+		if anyMark.MatchString(old) {
+			return old, true, "" // a marker is there but not one we wrote
+		}
+		if old != "" && !strings.HasSuffix(old, "\n") {
+			old += "\n"
+		}
+		if old != "" {
+			old += "\n"
+		}
+		return old + block, false, ""
+	}
+	rest := old[loc[1]:]
+	end := strings.Index(rest, endMark)
+	if end < 0 {
+		return old, true, ""
+	}
+	oldInner = rest[:end]
+	if blockSHA(oldInner) != old[loc[2]:loc[3]] {
+		return old, true, oldInner
+	}
+	after := strings.TrimPrefix(rest[end+len(endMark):], "\n")
+	return old[:loc[0]] + block + after, false, oldInner
+}
+
+// forceSplice replaces whatever is between the first start and end markers.
+func forceSplice(old, inner string) string {
+	block := blockText(inner)
+	s := strings.Index(old, "<!-- hindsight:start")
+	if s < 0 {
+		out, _, _ := splice(old, inner)
+		return out
+	}
+	e := strings.Index(old[s:], endMark)
+	if e < 0 {
+		return old[:s] + block
+	}
+	after := strings.TrimPrefix(old[s+e+len(endMark):], "\n")
+	return old[:s] + block + after
+}
+
+// handEditedLines names the lines of a block that changed, for the HS020 message.
+func handEditedLines(file string) string {
+	m := startRe.FindStringIndex(file)
+	if m == nil {
+		return "The hindsight markers were changed or removed."
+	}
+	first := strings.Count(file[:m[1]], "\n") + 1
+	return fmt.Sprintf("The block starting at line %d changed after the last compile.", first)
+}
+
+func changes(oldInner string, ls []*Lesson) (add, mod, del []string) {
+	old := map[string]string{}
+	for _, m := range lineID.FindAllStringSubmatch(oldInner, -1) {
+		old[m[1]] = m[0]
+	}
+	seen := map[string]bool{}
+	for _, l := range ls {
+		seen[l.ID] = true
+		prev, ok := old[l.ID]
+		switch {
+		case !ok:
+			add = append(add, l.ID)
+		case prev != lessonLine(l):
+			mod = append(mod, l.ID)
+		}
+	}
+	for id := range old {
+		if !seen[id] {
+			del = append(del, id)
+		}
+	}
+	sort.Strings(del)
+	return
+}
+
+func changeWord(add, mod, del []string) string {
+	var p []string
+	if len(add) > 0 {
+		p = append(p, fmt.Sprintf("+%d", len(add)))
+	}
+	if len(mod) > 0 {
+		p = append(p, fmt.Sprintf("~%d", len(mod)))
+	}
+	if len(del) > 0 {
+		p = append(p, fmt.Sprintf("-%d", len(del)))
+	}
+	if len(p) == 0 {
+		return "none"
+	}
+	return strings.Join(p, " ")
+}
+
+// shortcut: tokens are estimated as chars/4; upgrade to a real BPE tokenizer if budgets prove off by more than 10%.
+func tokens(s string) int { return (len(s) + 3) / 4 }
+
+type compileOpts struct {
+	targets []string
+	budget  int
+	dryRun  bool
+	check   bool
+	force   bool
+}
+
+// markFailing holds back verified lessons whose code checks flag HEAD.
+func markFailing(r *Repo, ls []*Lesson) {
+	if !hasHead(r.Root) {
+		return
+	}
+	var tree *objTree
+	for _, l := range ls {
+		if l.State != "verified" || len(l.codeChecks()) == 0 {
+			continue
+		}
+		if tree == nil {
+			t, err := commitTree(r.Root, "HEAD")
+			if err != nil {
+				return
+			}
+			tree = t
+			defer tree.Close()
+		}
+		files, _ := tree.Files()
+		cr := &checkRun{tree: tree, files: files, dir: r.Root}
+		for _, c := range l.codeChecks() {
+			if c.Kind() == "command" {
+				continue // shortcut: command checks only run in check and verify; compile stays fast.
+			}
+			if fs, err := evalCheck(c, l, cr); err == nil && len(fs) > 0 {
+				l.State = "failing"
+				l.Note = fmt.Sprintf("its %s check flags HEAD (%s)", c.Kind(), firstPlace(fs))
+				break
+			}
+		}
+	}
+}
+
+func firstPlace(fs []Finding) string {
+	f := fs[0]
+	if f.Line > 0 {
+		return fmt.Sprintf("%s:%d", f.File, f.Line)
+	}
+	if f.File != "" {
+		return f.File + " exists"
+	}
+	return f.Message
+}
+
+// rank orders lessons for the budget: repeats caught in 90 days, then scope, then age.
+func rank(r *Repo, ls []*Lesson) map[string]int {
+	caught := map[string]int{}
+	cut := time.Now().AddDate(0, 0, -90)
+	for _, e := range r.events() {
+		if e.Type == "caught" && e.At.After(cut) {
+			caught[e.Lesson]++
+		}
+	}
+	scope := map[string]int{"repo": 0, "org": 1, "personal": 2}
+	sort.SliceStable(ls, func(i, j int) bool {
+		a, b := ls[i], ls[j]
+		if caught[a.ID] != caught[b.ID] {
+			return caught[a.ID] > caught[b.ID]
+		}
+		if scope[a.Scope] != scope[b.Scope] {
+			return scope[a.Scope] < scope[b.Scope]
+		}
+		return a.Num() < b.Num()
+	})
+	return caught
+}
+
+func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
+	start := time.Now()
+	u := g.ui
+	lessons, err := r.loadLessons()
+	if err != nil {
+		return lessonErr(err)
+	}
+	markFailing(r, lessons)
+	var in, held []*Lesson
+	for _, l := range lessons {
+		switch l.State {
+		case "verified":
+			in = append(in, l)
+		case "conflict", "failing", "stale":
+			held = append(held, l)
+		}
+	}
+	caught := rank(r, in)
+	budget := o.budget
+	if budget <= 0 {
+		budget = r.Cfg.Compile.Budget
+	}
+	kept := in
+	need := tokens(renderInner(r.Cfg.Repo, in))
+	for len(kept) > 0 && tokens(renderInner(r.Cfg.Repo, kept)) > budget {
+		kept = kept[:len(kept)-1]
+	}
+	dropped := in[len(kept):]
+	sort.Slice(kept, func(i, j int) bool { return kept[i].Num() < kept[j].Num() })
+	inner := renderInner(r.Cfg.Repo, kept)
+	used := tokens(inner)
+
+	names := o.targets
+	if len(names) == 0 {
+		names = r.Cfg.Compile.Targets
+	}
+	type row struct {
+		file, change, sameAs string
+		tokens               int
+		edited               bool
+		why                  string
+		changed              bool
+		add, mod, del        []string
+	}
+	var rows []row
+	seen := map[string]string{}
+	writes := map[string]string{}
+	for _, n := range names {
+		t, ok := targetByName(n)
+		if !ok {
+			return unknownTarget(n)
+		}
+		path := filepath.Join(r.Root, t.file)
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			if first, dup := seen[real]; dup {
+				rows = append(rows, row{file: t.file, sameAs: first})
+				continue
+			}
+			seen[real] = t.file
+		}
+		oldB, _ := os.ReadFile(path)
+		old := string(oldB)
+		var out, oldInner string
+		var edited bool
+		switch {
+		case t.whole && old == "":
+			out = t.header + blockText(inner)
+		case t.whole:
+			// A whole file we own: our header, then our block. Anything else is a hand edit.
+			body, ok := strings.CutPrefix(old, t.header)
+			out, edited, oldInner = splice(body, inner)
+			out = t.header + out
+			edited = edited || !ok || !startRe.MatchString(body)
+		default:
+			out, edited, oldInner = splice(old, inner)
+		}
+		if edited && o.force {
+			edited = false
+			if t.whole {
+				out = t.header + blockText(inner)
+			} else {
+				out = forceSplice(old, inner)
+			}
+		}
+		rw := row{file: t.file, tokens: used, edited: edited}
+		if edited {
+			rw.why = handEditedLines(old)
+		} else {
+			rw.add, rw.mod, rw.del = changes(oldInner, kept)
+			rw.change = changeWord(rw.add, rw.mod, rw.del)
+			rw.changed = out != old
+			if rw.changed {
+				writes[path] = out
+			}
+		}
+		rows = append(rows, rw)
+	}
+
+	overBudget := func() {
+		if len(dropped) == 0 {
+			return
+		}
+		u.Warn(fmt.Sprintf("Over budget: %d lessons need %s tokens, the budget is %s", len(in), thousands(need), thousands(budget)), "")
+		u.Line("  Kept %d by rank. These leave the text and keep their checks:", len(kept))
+		shown := 0
+		for _, l := range dropped {
+			if caught[l.ID] == 0 && !g.verbose {
+				continue
+			}
+			u.Line("  %s  %s  %d caught · %s", l.ID, l.Rule, caught[l.ID], l.Scope)
+			shown++
+		}
+		if rest := len(dropped) - shown; rest > 0 {
+			u.Line("  +%d with no repeats in 90 days (-v lists them)", rest)
+		}
+	}
+	heldLine := func(l *Lesson, sym string) string {
+		return fmt.Sprintf("%s Held back %s %s · hs lessons show %s", sym, l.ID, l.Note, l.ID)
+	}
+
+	if o.dryRun {
+		byID := map[string][3]int{}
+		for _, rw := range rows {
+			for i, ids := range [][]string{rw.add, rw.mod, rw.del} {
+				for _, id := range ids {
+					c := byID[id]
+					c[i]++
+					byID[id] = c
+				}
+			}
+		}
+		ids := make([]string, 0, len(byID))
+		for id := range byID {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			c := byID[id]
+			sym, n := "+", c[0]
+			if c[1] > 0 {
+				sym, n = "~", c[1]
+			} else if c[2] > 0 {
+				sym, n = "-", c[2]
+			}
+			u.Out("%s %s  in %s", sym, id, plural(n, "file", "files"))
+		}
+		for _, l := range held {
+			u.Out("%s %s  held back    %s · hs lessons show %s", u.sym("⇄"), l.ID, l.Note, l.ID)
+		}
+		overBudget()
+		nfiles := len(writes)
+		for _, rw := range rows {
+			if rw.edited {
+				u.Out("%s %s: the Hindsight block was edited by hand, it would be skipped", u.sym("✗"), rw.file)
+			}
+		}
+		u.Out("Nothing written (dry run) · %s would change · %s / %s tokens", plural(nfiles, "file", "files"), thousands(used), thousands(budget))
+		return nil
+	}
+
+	if o.check {
+		stale := 0
+		for _, rw := range rows {
+			switch {
+			case rw.edited:
+				stale++
+				u.Out("%s %s: the Hindsight block was edited by hand", u.sym("✗"), rw.file)
+			case rw.changed:
+				stale++
+				u.Out("%s %s is out of date · %s", u.sym("✗"), rw.file, rw.change)
+			case rw.sameAs == "":
+				u.Out("%s %s is up to date", u.sym("✓"), rw.file)
+			}
+		}
+		if stale > 0 {
+			u.Hint("Run hs compile and commit the rules files")
+			return &HSError{Exit: 1}
+		}
+		return nil
+	}
+
+	for path, out := range writes {
+		if err := writeAtomic(path, []byte(out), 0o644); err != nil {
+			return internalErr(err)
+		}
+	}
+	u.Out("  %-33s%-9s%-9s%6s", "target", "lessons", "change", "tokens")
+	var editedRows []row
+	for _, rw := range rows {
+		switch {
+		case rw.sameAs != "":
+			u.Out("%s %-33s%s", u.sym("✓"), rw.file, "same file as "+rw.sameAs)
+		case rw.edited:
+			editedRows = append(editedRows, rw)
+		default:
+			u.Out("%s %-33s%-9d%-9s%6s", u.sym("✓"), rw.file, len(kept), rw.change, thousands(rw.tokens))
+		}
+	}
+	for _, l := range held {
+		sym := u.sym("!")
+		u.warnings = append(u.warnings, "Held back "+l.ID)
+		u.Line("%s", heldLine(l, sym))
+	}
+	overBudget()
+	if len(editedRows) > 0 {
+		rw := editedRows[0]
+		files := []string{}
+		for _, e := range editedRows {
+			files = append(files, e.file)
+		}
+		return &HSError{Code: "HS020", Exit: 1, Message: rw.file + ": the Hindsight block was edited by hand",
+			Why: rw.why + " Compiling\nwould overwrite that edit, so " + strings.Join(files, ", ") + " was skipped.",
+			Fix: []string{"Move your text above the hindsight:start line, then hs compile",
+				"Make it a lesson: hs learn --rule \"...\" · drop it: hs compile --force"}}
+	}
+	u.Out("%s written · budget %s / %s · %s", plural(len(writes), "file", "files"), thousands(used), thousands(budget), ms(time.Since(start)))
+	return nil
+}
+
+func unknownTarget(n string) *HSError {
+	return &HSError{Code: "HS001", Exit: 2, Message: "Unknown target " + n,
+		Why: "Targets: " + strings.Join(targetNames, ", ") + ".", Fix: []string{closest(n, targetNames)}}
+}
+
+func cmdCompile(g *Global, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, map[string]bool{"target": true, "dry-run": false, "budget": true, "check": false, "force": false})
+	if perr != nil {
+		return nil, perr
+	}
+	if len(f.pos) > 0 {
+		return nil, usageErr("hs compile takes no arguments", "Pick files with --target <name>")
+	}
+	r, herr := openRepo(g.dir)
+	if herr != nil {
+		return nil, herr
+	}
+	o := compileOpts{targets: f.list("target"), dryRun: f.has("dry-run"), check: f.has("check"), force: f.has("force")}
+	for _, t := range o.targets {
+		if _, ok := targetByName(t); !ok {
+			return nil, unknownTarget(t)
+		}
+	}
+	if b := f.str("budget", ""); b != "" {
+		if _, err := fmt.Sscan(b, &o.budget); err != nil || o.budget <= 0 {
+			return nil, usageErr("--budget needs a number of tokens, like 1500", "")
+		}
+	}
+	return nil, runCompile(g, r, o)
+}

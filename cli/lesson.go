@@ -1,0 +1,460 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Check is one entry of a lesson's checks list. Exactly one kind is set.
+type Check struct {
+	FileAbsent   []string `yaml:"file-absent,flow,omitempty"`
+	Grep         string   `yaml:"grep,omitempty"`
+	Paths        []string `yaml:"paths,flow,omitempty"` // grep only; empty means every file
+	Command      string   `yaml:"command,omitempty"`
+	BlockCommand string   `yaml:"block-command,omitempty"`
+	Instead      string   `yaml:"instead,omitempty"`
+}
+
+func (c Check) Kind() string {
+	switch {
+	case len(c.FileAbsent) > 0:
+		return "file-absent"
+	case c.Grep != "":
+		return "grep"
+	case c.Command != "":
+		return "command"
+	case c.BlockCommand != "":
+		return "block-command"
+	}
+	return ""
+}
+
+func (c Check) Arg() string {
+	switch c.Kind() {
+	case "file-absent":
+		return strings.Join(c.FileAbsent, ", ")
+	case "grep":
+		if len(c.Paths) > 0 {
+			return c.Grep + " in " + strings.Join(c.Paths, ",")
+		}
+		return c.Grep
+	case "command":
+		return c.Command
+	}
+	return c.BlockCommand
+}
+
+type ProofStep struct {
+	Commit string `yaml:"commit"`
+	Result string `yaml:"result"`
+}
+
+type Proof struct {
+	Before     ProofStep `yaml:"before,flow"`
+	After      ProofStep `yaml:"after,flow"`
+	VerifiedAt string    `yaml:"verified_at"`
+	HS         string    `yaml:"hs,omitempty"`
+}
+
+type Evidence struct {
+	Commit     string `yaml:"commit,omitempty"`
+	Correction string `yaml:"correction,omitempty"`
+}
+
+type Lesson struct {
+	ID             string     `yaml:"id"`
+	Rule           string     `yaml:"rule"`
+	Scope          string     `yaml:"scope"`
+	Trigger        []string   `yaml:"trigger,flow,omitempty"`
+	Status         string     `yaml:"status"` // verified, draft, archived
+	Evidence       []Evidence `yaml:"evidence,omitempty"`
+	Checks         []Check    `yaml:"checks,omitempty"`
+	ProposedChecks []Check    `yaml:"proposed_checks,omitempty"`
+	Proof          *Proof     `yaml:"proof,omitempty"`
+	LearnedBy      string     `yaml:"learned_by,omitempty"`
+	ReviewAfter    string     `yaml:"review_after,omitempty"`
+	ArchivedReason string     `yaml:"archived_reason,omitempty"`
+
+	Body string `yaml:"-"` // the why, then a "Fix:" line
+	Path string `yaml:"-"`
+
+	// Derived, never written.
+	State string `yaml:"-"` // verified, draft, archived, stale, conflict, failing
+	Note  string `yaml:"-"` // why it is held back
+}
+
+func (l *Lesson) Num() int {
+	n, _ := strconv.Atoi(strings.TrimPrefix(l.ID, "L-"))
+	return n
+}
+
+// Fix is the body's "Fix:" line; Why is the rest.
+func (l *Lesson) Fix() string {
+	for _, ln := range strings.Split(l.Body, "\n") {
+		if strings.HasPrefix(ln, "Fix:") {
+			return strings.TrimSpace(strings.TrimPrefix(ln, "Fix:"))
+		}
+	}
+	return ""
+}
+
+func (l *Lesson) Why() string {
+	var out []string
+	for _, ln := range strings.Split(l.Body, "\n") {
+		if !strings.HasPrefix(ln, "Fix:") {
+			out = append(out, ln)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+func (l *Lesson) codeChecks() []Check {
+	var out []Check
+	for _, c := range l.Checks {
+		if c.Kind() != "block-command" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (l *Lesson) guards() []Check {
+	var out []Check
+	for _, c := range l.Checks {
+		if c.Kind() == "block-command" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+var idRe = regexp.MustCompile(`^L-\d+$`)
+
+func parseLesson(path string, data []byte) (*Lesson, error) {
+	s := string(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")))
+	if !strings.HasPrefix(s, "---\n") {
+		return nil, fmt.Errorf("%s: missing front matter", path)
+	}
+	fm, body, ok := strings.Cut(s[4:], "\n---\n")
+	if !ok {
+		fm, ok = strings.CutSuffix(s[4:], "\n---")
+		if !ok {
+			return nil, fmt.Errorf("%s: front matter is not closed with ---", path)
+		}
+	}
+	var l Lesson
+	dec := yaml.NewDecoder(strings.NewReader(fm))
+	dec.KnownFields(true)
+	if err := dec.Decode(&l); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	if !idRe.MatchString(l.ID) {
+		return nil, fmt.Errorf("%s: id %q is not like L-142", path, l.ID)
+	}
+	if strings.TrimSpace(l.Rule) == "" {
+		return nil, fmt.Errorf("%s: rule is empty", path)
+	}
+	switch l.Status {
+	case "verified", "draft", "archived":
+	default:
+		return nil, fmt.Errorf("%s: status %q must be verified, draft or archived", path, l.Status)
+	}
+	for i, c := range append(append([]Check{}, l.Checks...), l.ProposedChecks...) {
+		if err := c.validate(); err != nil {
+			return nil, fmt.Errorf("%s: check %d: %v", path, i+1, err)
+		}
+	}
+	if l.Scope == "" {
+		l.Scope = "repo"
+	}
+	l.Body = strings.TrimSpace(body)
+	l.Path = path
+	l.State = l.Status
+	return &l, nil
+}
+
+func (c Check) validate() error {
+	n := 0
+	for _, set := range []bool{len(c.FileAbsent) > 0, c.Grep != "", c.Command != "", c.BlockCommand != ""} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		return fmt.Errorf("needs exactly one of file-absent, grep, command, block-command")
+	}
+	for _, re := range []string{c.Grep, c.BlockCommand} {
+		if re != "" {
+			if _, err := regexp.Compile(re); err != nil {
+				return fmt.Errorf("bad regex %q: %v", re, err)
+			}
+		}
+	}
+	if c.Instead != "" && c.BlockCommand == "" {
+		return fmt.Errorf("instead only goes with block-command")
+	}
+	if len(c.Paths) > 0 && c.Grep == "" {
+		return fmt.Errorf("paths only goes with grep")
+	}
+	return nil
+}
+
+func (l *Lesson) Marshal() []byte {
+	var b bytes.Buffer
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	enc.Encode(l)
+	enc.Close()
+	return []byte("---\n" + b.String() + "---\n" + l.Body + "\n")
+}
+
+func (r *Repo) saveLesson(l *Lesson) error {
+	if l.Path == "" {
+		l.Path = r.dir("lessons", l.ID+".md")
+	}
+	return writeAtomic(l.Path, l.Marshal(), 0o644)
+}
+
+// loadLessons reads every lesson file and derives states. Unreadable files are errors:
+// a typo in one lesson must not silently switch off its checks.
+func (r *Repo) loadLessons() ([]*Lesson, error) {
+	paths, _ := filepath.Glob(r.dir("lessons", "L-*.md"))
+	var out []*Lesson
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		l, err := parseLesson(filepath.ToSlash(relTo(r.Root, p)), data)
+		if err != nil {
+			return nil, err
+		}
+		l.Path = p
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Num() < out[j].Num() })
+	deriveStates(out, time.Now())
+	return out, nil
+}
+
+func relTo(root, p string) string {
+	if rel, err := filepath.Rel(root, p); err == nil {
+		return rel
+	}
+	return p
+}
+
+func lessonErr(err error) *HSError {
+	return &HSError{Code: "HS030", Exit: 2, Message: "A lesson file does not parse", Why: err.Error(),
+		Fix: []string{"Fix the front matter in that file, then run this again"}}
+}
+
+// deriveStates marks expired lessons stale and the newer side of each conflict.
+func deriveStates(ls []*Lesson, now time.Time) {
+	today := now.Format("2006-01-02")
+	for _, l := range ls {
+		if l.Status == "verified" && l.ReviewAfter != "" && l.ReviewAfter < today {
+			l.State, l.Note = "stale", "review date "+l.ReviewAfter+" passed"
+		}
+	}
+	for _, c := range findConflicts(ls) {
+		if c.newer.State == "verified" {
+			c.newer.State, c.newer.Note = "conflict", "conflicts with "+c.older.ID
+		}
+	}
+}
+
+// --- conflicts ---
+
+type conflict struct {
+	older, newer *Lesson
+	word         string
+}
+
+var (
+	// shortcut: verbs are matched in English rule text only; upgrade to a drafted structured "requires/forbids" field when non-English rules appear.
+	forbidRe  = regexp.MustCompile(`\b(?:never|don't|do not|dont|avoid|no)\s+(?:use\s+|run\s+|add\s+|call\s+)?([a-z0-9][\w.@/-]*)(?:\s+or\s+([a-z0-9][\w.@/-]*))?`)
+	insteadRe = regexp.MustCompile(`\b([a-z0-9][\w.@/-]*)\s+(?:not|instead of)\s+([a-z0-9][\w.@/-]*)`)
+	requireRe = regexp.MustCompile(`\b(?:use|always use|prefer|run|with)\s+([a-z0-9][\w.@/-]*)`)
+	stopWords = map[string]bool{"the": true, "a": true, "an": true, "it": true, "this": true, "that": true, "them": true, "any": true, "new": true, "one": true, "more": true}
+)
+
+func ruleTerms(l *Lesson) (req, forbid map[string]bool) {
+	req, forbid = map[string]bool{}, map[string]bool{}
+	text := strings.ToLower(l.Rule)
+	for _, m := range forbidRe.FindAllStringSubmatch(text, -1) {
+		forbid[m[1]], forbid[m[2]] = true, m[2] != ""
+	}
+	for _, m := range insteadRe.FindAllStringSubmatch(text, -1) {
+		forbid[m[2]] = true
+	}
+	for _, m := range requireRe.FindAllStringSubmatch(text, -1) {
+		if !forbid[m[1]] {
+			req[m[1]] = true
+		}
+	}
+	// What a check forbids counts too: file-absent yarn.lock forbids yarn.
+	for _, c := range l.Checks {
+		for _, f := range c.FileAbsent {
+			base := strings.ToLower(filepath.Base(f))
+			for _, tool := range []string{"yarn", "npm", "pnpm", "bun", "pip", "poetry", "pipenv", "uv"} {
+				if strings.HasPrefix(base, tool+".") || strings.HasPrefix(base, tool+"-") || (tool == "npm" && base == "package-lock.json") {
+					forbid[tool] = true
+				}
+			}
+		}
+	}
+	for w := range req {
+		if stopWords[w] || len(w) < 2 {
+			delete(req, w)
+		}
+	}
+	for w, ok := range forbid {
+		if !ok || stopWords[w] || len(w) < 2 {
+			delete(forbid, w)
+		}
+	}
+	return req, forbid
+}
+
+// findConflicts pairs verified lessons where one requires what the other forbids.
+// shortcut: every repo-scoped lesson covers the whole repo, so paths always overlap; compare trigger globs once lessons carry path scopes.
+func findConflicts(ls []*Lesson) []conflict {
+	type terms struct{ req, forbid map[string]bool }
+	t := map[*Lesson]terms{}
+	var active []*Lesson
+	for _, l := range ls {
+		if l.Status == "verified" {
+			r, f := ruleTerms(l)
+			t[l] = terms{r, f}
+			active = append(active, l)
+		}
+	}
+	clash := func(a, b *Lesson) string {
+		for w := range t[a].req {
+			if t[b].forbid[w] {
+				return w
+			}
+		}
+		return ""
+	}
+	var out []conflict
+	for i, a := range active {
+		for _, b := range active[i+1:] {
+			w := clash(a, b)
+			if w == "" {
+				w = clash(b, a)
+			}
+			if w == "" {
+				continue
+			}
+			older, newer := a, b
+			if b.Num() < a.Num() {
+				older, newer = b, a
+			}
+			out = append(out, conflict{older, newer, w})
+		}
+	}
+	return out
+}
+
+// --- globs ---
+
+// globMatch matches gitignore-style patterns: ** spans folders, a pattern without / matches at any depth.
+func globMatch(pattern, path string) bool {
+	pattern = strings.TrimPrefix(pattern, "./")
+	if !strings.Contains(strings.TrimSuffix(pattern, "/"), "/") {
+		pattern = "**/" + pattern
+	}
+	re, err := regexp.Compile("^" + globRegex(pattern) + "$")
+	return err == nil && re.MatchString(path)
+}
+
+func globRegex(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; c {
+		case '*':
+			if i+1 < len(p) && p[i+1] == '*' {
+				i++
+				if i+1 < len(p) && p[i+1] == '/' {
+					i++
+					b.WriteString(`(?:.*/)?`)
+				} else {
+					b.WriteString(`.*`)
+				}
+			} else {
+				b.WriteString(`[^/]*`)
+			}
+		case '?':
+			b.WriteString(`[^/]`)
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	return b.String()
+}
+
+func matchAny(patterns []string, path string) bool {
+	for _, p := range patterns {
+		if globMatch(p, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// fileTriggers are the trigger entries that are path globs (not tool:Bash and friends).
+func (l *Lesson) fileTriggers() []string {
+	var out []string
+	for _, t := range l.Trigger {
+		if !strings.HasPrefix(t, "tool:") {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func findLesson(ls []*Lesson, id string, r *Repo) (*Lesson, *HSError) {
+	id = strings.ToUpper(id)
+	if !strings.HasPrefix(id, "L-") {
+		id = "L-" + id
+	}
+	for _, l := range ls {
+		if l.ID == id {
+			return l, nil
+		}
+	}
+	e := &HSError{Code: "HS013", Exit: 2, Message: "No lesson " + id + " in " + r.Cfg.Repo}
+	if len(ls) == 0 {
+		e.Why = "This repo has no lessons yet."
+		e.Fix = []string{"hs learn --from-commit <sha> records the first one"}
+		return nil, e
+	}
+	e.Why = "The highest id is " + ls[len(ls)-1].ID + "."
+	want, _ := strconv.Atoi(strings.TrimPrefix(id, "L-"))
+	best := ls[0]
+	for _, l := range ls {
+		if abs(l.Num()-want) < abs(best.Num()-want) {
+			best = l
+		}
+	}
+	e.Fix = []string{"Did you mean " + best.ID + "? hs lessons show " + best.ID}
+	return nil, e
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}

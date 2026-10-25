@@ -1,0 +1,338 @@
+// Command hs is the Hindsight CLI: lessons, not memories, for AI coding agents.
+// Spec: design/cli/cli.md. Everything here runs locally; nothing is sent anywhere.
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Global struct {
+	ui      *UI
+	dir     string
+	verbose bool
+	offline bool
+}
+
+type command func(g *Global, args []string) (any, *HSError)
+
+var commands = map[string]command{
+	"init": cmdInit, "learn": cmdLearn, "check": cmdCheck, "compile": cmdCompile,
+	"lessons": cmdLessons, "hooks": cmdHooks, "hook": cmdHook,
+}
+
+var later = []string{"review", "sync", "login", "logout", "whoami", "status", "doctor", "config", "upgrade"}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) (exit int) {
+	u := &UI{out: stdout, err: stderr, ascii: asciiOnly(), noInput: isCI(), ci: isCI(),
+		errTTY: isTTY(os.Stderr), inTTY: isTTY(os.Stdin)}
+	g := &Global{ui: u, dir: "."}
+	colorFlag := "auto"
+	var rest []string
+	// Global flags may come before or after the command.
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			rest = append(rest, args[i:]...)
+			i = len(args)
+		case a == "-C" || a == "--color":
+			if i+1 >= len(args) {
+				return finish(u, "", nil, usageErr(a+" needs a value", "hs --help"))
+			}
+			if a == "-C" {
+				g.dir = args[i+1]
+			} else {
+				colorFlag = args[i+1]
+			}
+			i++
+		case strings.HasPrefix(a, "--color="):
+			colorFlag = strings.TrimPrefix(a, "--color=")
+		case a == "--json":
+			u.json = true
+		case a == "--no-input":
+			u.noInput = true
+		case a == "--offline":
+			g.offline = true
+		case a == "-q" || a == "--quiet":
+			u.quiet = true
+		case a == "-v" || a == "--verbose":
+			u.verbose++
+		case a == "-vv":
+			u.verbose += 2
+		case a == "-V" || a == "--version":
+			fmt.Fprintf(stdout, "hindsight %s\n", version)
+			return 0
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if colorFlag != "auto" && colorFlag != "always" && colorFlag != "never" {
+		return finish(u, "", nil, usageErr("Unknown --color value "+colorFlag, "--color takes auto, always or never"))
+	}
+	u.level = detectColor(colorFlag, isTTY(os.Stdout) && stdout == io.Writer(os.Stdout))
+	g.verbose = u.verbose > 0
+	if os.Getenv("HS_OFFLINE") == "1" {
+		g.offline = true
+	}
+	if abs, err := filepath.Abs(g.dir); err == nil {
+		g.dir = abs
+	}
+
+	help := len(rest) == 0
+	var name string
+	var cmdArgs []string
+	for _, a := range rest {
+		if a == "-h" || a == "--help" {
+			help = true
+		} else if name == "" && !strings.HasPrefix(a, "-") {
+			name = a
+		} else {
+			cmdArgs = append(cmdArgs, a)
+		}
+	}
+	if help {
+		key := name
+		if key == "" {
+			key = "root"
+		}
+		if t, ok := helpTexts[key]; ok {
+			fmt.Fprint(stdout, strings.ReplaceAll(t, "%VERSION%", version))
+			return 0
+		}
+	}
+	cmd, ok := commands[name]
+	if !ok {
+		for _, l := range later {
+			if l == name {
+				return finish(u, name, nil, notBuilt("hs "+name))
+			}
+		}
+		names := append([]string{}, later...)
+		for n := range commands {
+			if n != "hook" {
+				names = append(names, n)
+			}
+		}
+		sort.Strings(names)
+		return finish(u, name, nil, usageErr("Unknown command "+name, closest(name, names), "Every command: hs --help"))
+	}
+
+	defer func() {
+		if p := recover(); p != nil {
+			exit = finish(u, name, nil, crash(name, fmt.Sprint(p), debug.Stack()))
+		}
+	}()
+	stopSig := handleInterrupt(u)
+	defer stopSig()
+	data, herr := cmd(g, cmdArgs)
+	if name == "hook" {
+		// Hooks own their stdout and exit code; nothing else is printed.
+		if herr != nil {
+			return herr.Exit
+		}
+		return 0
+	}
+	return finish(u, name, data, herr)
+}
+
+func finish(u *UI, name string, data any, herr *HSError) int {
+	exit := 0
+	if herr != nil {
+		exit = herr.Exit
+	}
+	if u.json {
+		if herr != nil && herr.Message == "" {
+			herr = nil // a failing result (exit 1) that is not an error
+		}
+		u.PrintJSON(name, exit, data, herr)
+	} else if herr != nil && herr.Message != "" {
+		u.PrintError(herr)
+	}
+	return exit
+}
+
+// --- flags ---
+
+type flags struct {
+	vals map[string][]string
+	pos  []string
+}
+
+func (f *flags) has(n string) bool { _, ok := f.vals[n]; return ok }
+func (f *flags) str(n, def string) string {
+	if v := f.vals[n]; len(v) > 0 && v[len(v)-1] != "" {
+		return v[len(v)-1]
+	}
+	return def
+}
+func (f *flags) list(n string) []string {
+	var out []string
+	for _, v := range f.vals[n] {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// parseFlags reads --name, --name value and --name=value anywhere in args.
+// spec maps each known flag to whether it takes a value. -y is --yes.
+func parseFlags(args []string, spec map[string]bool) (*flags, *HSError) {
+	f := &flags{vals: map[string][]string{}}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			f.pos = append(f.pos, args[i+1:]...)
+			break
+		}
+		if a == "-y" {
+			a = "--yes"
+		}
+		if !strings.HasPrefix(a, "--") || a == "--" {
+			f.pos = append(f.pos, a)
+			continue
+		}
+		name, val, hasVal := strings.Cut(a[2:], "=")
+		takes, known := spec[name]
+		if !known {
+			var names []string
+			for n := range spec {
+				names = append(names, "--"+n)
+			}
+			sort.Strings(names)
+			return nil, usageErr("Unknown flag --"+name, closest("--"+name, names))
+		}
+		switch {
+		case takes && !hasVal:
+			if i+1 >= len(args) {
+				return nil, usageErr("--"+name+" needs a value", "")
+			}
+			val = args[i+1]
+			i++
+		case !takes && hasVal:
+			return nil, usageErr("--"+name+" takes no value", "")
+		}
+		f.vals[name] = append(f.vals[name], val)
+	}
+	return f, nil
+}
+
+// --- errors ---
+
+func usageErr(msg string, fix ...string) *HSError {
+	var fx []string
+	for _, s := range fix {
+		if s != "" {
+			fx = append(fx, s)
+		}
+	}
+	return &HSError{Code: "HS001", Exit: 2, Message: msg, Fix: fx}
+}
+
+func notBuilt(what string) *HSError {
+	return &HSError{Code: "HS001", Exit: 2, Message: what + " is not built yet",
+		Why: "This version (" + version + ") ships init, learn, check, compile, lessons and hooks.",
+		Fix: []string{"See what works: hs --help"}}
+}
+
+func internalErr(err error) *HSError { return crash("", err.Error(), debug.Stack()) }
+
+// crash writes a local report and returns HS099. Nothing is sent.
+func crash(where, msg string, stack []byte) *HSError {
+	dir := filepath.Join(os.Getenv("HOME"), ".cache", "hindsight")
+	if d, err := os.UserCacheDir(); err == nil {
+		dir = filepath.Join(d, "hindsight")
+	}
+	path := filepath.Join(dir, "crash-"+time.Now().Format("2006-01-02T150405")+".txt")
+	os.MkdirAll(dir, 0o755)
+	report := fmt.Sprintf("hindsight %s\ncommand: %s\nerror: %s\n\n%s", version, where, msg, stack)
+	why := msg
+	if where != "" {
+		why = where + ": " + msg
+	}
+	if os.WriteFile(path, []byte(report), 0o644) == nil {
+		why += "\nA report is at " + tilde(path) + ". Nothing was sent."
+	}
+	return &HSError{Code: "HS099", Exit: 10, Message: "Something broke inside hs. This is a bug, not something you did.",
+		Why: why, Fix: []string{"Attach it to an issue: github.com/hindsight-dev/hindsight/issues/new"}}
+}
+
+// closest returns "Did you mean X?" for a near match, else "".
+func closest(s string, cands []string) string {
+	best, bestD := "", 3
+	for _, c := range cands {
+		if d := editDistance(s, c); d < bestD || (d == bestD && best == "" && strings.HasPrefix(c, s)) {
+			best, bestD = c, d
+		}
+	}
+	if best == "" {
+		return ""
+	}
+	return "Did you mean " + best + "?"
+}
+
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
+}
+
+// --- Ctrl-C ---
+
+var (
+	cancelMu  sync.Mutex
+	cancelFns []func()
+)
+
+// removeOnCancel registers cleanup (a temp worktree) for Ctrl-C.
+func removeOnCancel(fn func()) {
+	cancelMu.Lock()
+	cancelFns = append(cancelFns, fn)
+	cancelMu.Unlock()
+}
+
+func handleInterrupt(u *UI) func() {
+	ch := make(chan os.Signal, 2)
+	signal.Notify(ch, os.Interrupt)
+	go func() {
+		if _, ok := <-ch; !ok {
+			return
+		}
+		go func() { <-ch; os.Exit(130) }() // twice: quit at once
+		cancelMu.Lock()
+		for _, fn := range cancelFns {
+			fn()
+		}
+		cancelMu.Unlock()
+		fmt.Fprintln(u.err, "Cancelled. Nothing was written.")
+		os.Exit(130)
+	}()
+	return func() { signal.Stop(ch) }
+}

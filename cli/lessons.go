@@ -1,0 +1,501 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+var stateSym = map[string]string{"verified": "✓", "draft": "○", "conflict": "⇄", "stale": "!", "failing": "✗", "archived": "-"}
+var attention = map[string]int{"conflict": 0, "failing": 1, "stale": 2, "draft": 3, "verified": 4, "archived": 5}
+
+func cmdLessons(g *Global, args []string) (any, *HSError) {
+	if len(args) == 0 {
+		args = []string{"ls"}
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "ls", "list", "show", "verify", "archive", "restore":
+	case "edit", "export", "import":
+		return nil, notBuilt("hs lessons " + sub)
+	default:
+		return nil, usageErr("Unknown subcommand lessons "+sub, closest(sub, []string{"ls", "show", "edit", "verify", "archive", "restore", "export", "import"}))
+	}
+	r, herr := openRepo(g.dir)
+	if herr != nil {
+		return nil, herr
+	}
+	ls, err := r.loadLessons()
+	if err != nil {
+		return nil, lessonErr(err)
+	}
+	switch sub {
+	case "show":
+		return lessonsShow(g, r, ls, rest)
+	case "verify":
+		return lessonsVerify(g, r, ls, rest)
+	case "archive", "restore":
+		return lessonsArchive(g, r, ls, sub, rest)
+	}
+	return lessonsList(g, r, ls, rest)
+}
+
+func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, map[string]bool{"state": true, "scope": true, "repo": true, "by": true, "sort": true, "all": false})
+	if perr != nil {
+		return nil, perr
+	}
+	if f.has("repo") || f.has("all") {
+		return nil, notBuilt("hs lessons ls --repo/--all (needs sync)")
+	}
+	markFailing(r, ls)
+	states := map[string]bool{}
+	for _, s := range f.list("state") {
+		if _, ok := stateSym[s]; !ok {
+			return nil, usageErr("Unknown state "+s, "States: verified, draft, stale, conflict, failing, archived")
+		}
+		states[s] = true
+	}
+	caught := map[string]int{}
+	last := map[string]time.Time{}
+	for _, e := range r.events() {
+		if e.Type == "caught" {
+			caught[e.Lesson]++
+			last[e.Lesson] = e.At
+		}
+	}
+	var out []*Lesson
+	for _, l := range ls {
+		if len(states) > 0 && !states[l.State] {
+			continue
+		}
+		if len(states) == 0 && l.State == "archived" {
+			continue
+		}
+		if s := f.str("scope", ""); s != "" && l.Scope != s {
+			continue
+		}
+		if b := f.str("by", ""); b != "" && l.LearnedBy != b {
+			continue
+		}
+		out = append(out, l)
+	}
+	switch key := f.str("sort", "caught"); key {
+	case "caught":
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i], out[j]
+			if attention[a.State] != attention[b.State] {
+				return attention[a.State] < attention[b.State]
+			}
+			return caught[a.ID] > caught[b.ID]
+		})
+	case "recent":
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Num() > out[j].Num() })
+	case "id":
+	default:
+		return nil, usageErr("Unknown sort key "+key, "Keys: caught, recent, id")
+	}
+	u := g.ui
+	var rows []map[string]any
+	counts := map[string]int{}
+	if len(out) == 0 {
+		u.Out("No lessons yet")
+		u.Hint("hs learn --from-commit <sha> records the first one")
+		return []map[string]any{}, nil
+	}
+	u.Out("%-6s %-11s %-9s %6s  %s", "ID", "STATE", "SCOPE", "CAUGHT", "RULE")
+	for _, l := range out {
+		counts[l.State]++
+		c := fmt.Sprint(caught[l.ID])
+		if l.State == "draft" {
+			c = "-"
+		}
+		scope := l.Scope
+		if scope == "repo" {
+			scope = r.Cfg.Repo
+		}
+		rule := l.Rule
+		if rr := []rune(rule); len(rr) > 44 {
+			rule = string(rr[:43]) + "…"
+		}
+		u.Out("%-6s %s %-9s %-9s %6s  %s", l.ID, u.sym(stateSym[l.State]), l.State, trunc(scope, 9), c, rule)
+		rows = append(rows, map[string]any{"id": l.ID, "state": l.State, "scope": l.Scope, "caught": caught[l.ID], "rule": l.Rule, "note": l.Note})
+	}
+	parts := []string{fmt.Sprintf("%d apply here", len(out))}
+	for _, s := range []string{"verified", "conflict", "failing", "stale", "draft", "archived"} {
+		if counts[s] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
+		}
+	}
+	u.Out("%s", strings.Join(parts, " · "))
+	return rows, nil
+}
+
+func trunc(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
+}
+
+func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, nil)
+	if perr != nil {
+		return nil, perr
+	}
+	if len(f.pos) != 1 {
+		return nil, usageErr("hs lessons show needs a lesson id", "hs lessons show L-142")
+	}
+	l, herr := findLesson(ls, f.pos[0], r)
+	if herr != nil {
+		return nil, herr
+	}
+	markFailing(r, []*Lesson{l})
+	u := g.ui
+	scope := l.Scope
+	if scope == "repo" {
+		scope = "repo " + r.Cfg.Repo
+	}
+	u.Out("%s · %s %s · %s", l.ID, u.sym(stateSym[l.State]), l.State, scope)
+	u.Out("%s", l.Rule)
+	if l.Note != "" {
+		u.Out("%s held back: %s", u.sym("!"), l.Note)
+	}
+	u.Out("")
+	field := func(k, v string) {
+		for i, ln := range strings.Split(v, "\n") {
+			if i == 0 {
+				u.Out("%-9s %s", k, ln)
+			} else {
+				u.Out("%-9s %s", "", ln)
+			}
+		}
+	}
+	if w := l.Why(); w != "" {
+		field("why", w)
+	}
+	if fx := l.Fix(); fx != "" {
+		field("fix", fx)
+	}
+	for i, c := range l.Checks {
+		k, where := "checks", "pre-commit, CI"
+		if c.Kind() == "block-command" {
+			k, where = "guard", "Claude Code, Codex"
+		} else if c.Kind() == "command" {
+			where = "CI"
+		}
+		if i > 0 && k == "checks" {
+			k = ""
+		}
+		field(k, fmt.Sprintf("%-14s %s  %s", c.Kind(), c.Arg(), where))
+	}
+	for i, c := range l.ProposedChecks {
+		k := "proposed"
+		if i > 0 {
+			k = ""
+		}
+		field(k, fmt.Sprintf("%-14s %s  never runs until verified", c.Kind(), c.Arg()))
+	}
+	if p := l.Proof; p != nil {
+		when := p.VerifiedAt
+		if t, err := time.Parse(time.RFC3339, p.VerifiedAt); err == nil {
+			when = t.Local().Format("Jan 2")
+		}
+		field("proof", fmt.Sprintf("%s %s^ fails · %s %s passes · verified %s", u.sym("✗"), p.After.Commit, u.sym("✓"), p.After.Commit, when))
+	}
+	var ev []string
+	for _, e := range l.Evidence {
+		if e.Commit != "" {
+			ev = append(ev, "commit "+e.Commit)
+		}
+		if e.Correction != "" {
+			ev = append(ev, e.Correction)
+		}
+	}
+	if len(ev) > 0 {
+		field("evidence", strings.Join(ev, "\n"))
+	}
+	n, last := 0, Event{}
+	for _, e := range r.events() {
+		if e.Type == "caught" && e.Lesson == l.ID {
+			n++
+			last = e
+		}
+	}
+	if n > 0 {
+		field("caught", fmt.Sprintf("%s · last %s, %s", plural(n, "repeat", "repeats"), ago(last.At), agentName(last.Source)))
+	}
+	by := l.LearnedBy
+	if by == "" {
+		by = "unknown"
+	}
+	if l.ReviewAfter != "" {
+		by += " · review after " + l.ReviewAfter
+	}
+	field("by", by)
+	if l.ArchivedReason != "" {
+		field("archived", l.ArchivedReason)
+	}
+	field("file", relTo(r.Root, l.Path))
+	return map[string]any{"id": l.ID, "state": l.State, "rule": l.Rule, "scope": l.Scope, "checks": l.Checks,
+		"proposed_checks": nonNil(l.ProposedChecks), "proof": l.Proof, "evidence": nonNil(l.Evidence), "caught": n,
+		"review_after": l.ReviewAfter, "file": relTo(r.Root, l.Path)}, nil
+}
+
+func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, map[string]bool{"reason": true})
+	if perr != nil {
+		return nil, perr
+	}
+	if len(f.pos) != 1 {
+		return nil, usageErr("hs lessons "+sub+" needs a lesson id", "hs lessons "+sub+" L-142")
+	}
+	l, herr := findLesson(ls, f.pos[0], r)
+	if herr != nil {
+		return nil, herr
+	}
+	u := g.ui
+	if sub == "archive" {
+		reason := f.str("reason", "")
+		if reason == "" {
+			return nil, usageErr("hs lessons archive needs a reason", "hs lessons archive "+l.ID+" --reason \"<text>\"")
+		}
+		l.Status, l.ArchivedReason = "archived", reason
+		if err := r.saveLesson(l); err != nil {
+			return nil, internalErr(err)
+		}
+		u.Out("%s Archived %s %s", u.sym("✓"), l.ID, l.Rule)
+		u.Out("  Leaves rules files at the next compile, checks stop.")
+		u.Hint("Undo: hs lessons restore %s", l.ID)
+		return lessonData(l), nil
+	}
+	if l.Status != "archived" {
+		u.Out("%s %s is not archived, nothing changed", u.sym("✓"), l.ID)
+		return lessonData(l), nil
+	}
+	l.ArchivedReason = ""
+	l.Status = "verified"
+	if l.Proof == nil {
+		l.Status = "draft"
+	}
+	if err := r.saveLesson(l); err != nil {
+		return nil, internalErr(err)
+	}
+	u.Out("%s Restored %s as %s", u.sym("✓"), l.ID, l.Status)
+	u.Hint("hs compile to put it back in rules files")
+	return lessonData(l), nil
+}
+
+// --- hs init ---
+
+var agentFiles = []struct {
+	target, name string
+	paths        []string
+}{
+	{"claude-code", "Claude Code", []string{".claude", "CLAUDE.md"}},
+	{"codex", "Codex", []string{"AGENTS.md", "~/.codex"}},
+	{"cursor", "Cursor", []string{".cursor"}},
+	{"cline", "Cline", []string{".clinerules"}},
+	{"copilot", "Copilot", []string{".github/copilot-instructions.md"}},
+}
+
+func cmdInit(g *Global, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, map[string]bool{"targets": true, "hooks": true, "no-hooks": false, "import": false,
+		"no-import": false, "link": false, "yes": false})
+	if perr != nil {
+		return nil, perr
+	}
+	if f.has("link") {
+		return nil, notBuilt("hs init --link (needs sign-in)")
+	}
+	u := g.ui
+	root, err := gitRoot(g.dir)
+	if err != nil {
+		return nil, errNotGit(g.dir)
+	}
+	if fileExists(filepath.Join(root, ".hindsight", "config.toml")) {
+		r, herr := openRepo(root)
+		if herr != nil {
+			return nil, herr
+		}
+		n, _ := filepath.Glob(r.dir("lessons", "L-*.md"))
+		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), tilde(root), plural(len(n), "lesson", "lessons"))
+		u.Hint("Missing a hook? hs hooks status")
+		return map[string]any{"created": false}, nil
+	}
+	branch, _ := git(root, "branch", "--show-current")
+	u.Out("%s %-12s %s · %s", u.sym("✓"), "Git repo", tilde(root), branch)
+
+	home, _ := os.UserHomeDir()
+	var targets, names []string
+	if t := f.str("targets", ""); t != "" {
+		for _, n := range strings.Split(t, ",") {
+			n = strings.TrimSpace(n)
+			if _, ok := targetByName(n); !ok {
+				return nil, unknownTarget(n)
+			}
+			targets = append(targets, n)
+		}
+	} else {
+		for _, a := range agentFiles {
+			for _, p := range a.paths {
+				full := filepath.Join(root, p)
+				if strings.HasPrefix(p, "~/") {
+					full = filepath.Join(home, p[2:])
+				}
+				if fileExists(full) {
+					targets, names = append(targets, a.target), append(names, a.name)
+					break
+				}
+			}
+		}
+		if len(targets) == 0 {
+			targets, names = []string{"claude-code", "codex"}, []string{"none found, using Claude Code and Codex"}
+		}
+	}
+	if names == nil {
+		names = targets
+	}
+	u.Out("%s %-12s %s", u.sym("✓"), "Agents", strings.Join(names, ", "))
+
+	repoName := filepath.Base(root)
+	if url, err := git(root, "config", "--get", "remote.origin.url"); err == nil {
+		repoName = repoFromURL(url, repoName)
+	}
+	quoted := make([]string, len(targets))
+	for i, t := range targets {
+		quoted[i] = fmt.Sprintf("%q", t)
+	}
+	cfg := fmt.Sprintf(`# Hindsight config. Docs: hs config --help
+version = 1
+repo = %q
+
+[compile]
+targets = [%s]
+budget = 1500          # tokens for the lessons block in each rules file
+
+[check]
+timeout_ms = 3000      # per command check
+precommit_commands = false
+
+[hooks]
+suggest = "on"         # "off" stops lesson suggestions at the end of agent turns
+
+[guards]
+fail = "open"          # "closed" blocks agent commands when hs cannot check them
+agent_allow = false
+`, repoName, strings.Join(quoted, ", "))
+	if err := os.MkdirAll(filepath.Join(root, ".hindsight", "lessons"), 0o755); err != nil {
+		return nil, internalErr(err)
+	}
+	writeAtomic(filepath.Join(root, ".hindsight", "lessons", ".gitkeep"), nil, 0o644)
+	if err := writeAtomic(filepath.Join(root, ".hindsight", "config.toml"), []byte(cfg), 0o644); err != nil {
+		return nil, internalErr(err)
+	}
+	writeAtomic(filepath.Join(root, ".hindsight", ".gitignore"), []byte("state/\ncache/\nconfig.local.toml\n"), 0o644)
+	u.Out("%s %-12s .hindsight/config.toml, .hindsight/lessons/", u.sym("✓"), "Created")
+	r, herr := openRepo(root)
+	if herr != nil {
+		return nil, herr
+	}
+
+	// Import bullets you already wrote as drafts. Your files are not changed.
+	if !f.has("no-import") {
+		found := existingRules(root)
+		if len(found) > 0 {
+			ok := f.has("import") || f.has("yes")
+			if !ok && u.interactive() {
+				ok = u.Ask(fmt.Sprintf("Import %s from your rules files as drafts?", plural(len(found), "rule", "rules")))
+			}
+			if ok {
+				n := nextLessonNumber(r)
+				for i, fr := range found {
+					l := &Lesson{ID: fmt.Sprintf("L-%03d", n+i), Rule: fr.rule, Scope: "repo", Status: "draft", LearnedBy: gitUser(root),
+						Body: "Imported from " + fr.where + "."}
+					if err := r.saveLesson(l); err != nil {
+						return nil, internalErr(err)
+					}
+				}
+				u.Out("%s %-12s %s · they stay out of rules files until verified", u.sym("✓"), "Imported", plural(len(found), "draft", "drafts"))
+			}
+		}
+	}
+
+	if !f.has("no-hooks") {
+		hooks := []string{}
+		if h := f.str("hooks", ""); h != "" {
+			hooks = strings.Split(h, ",")
+		} else {
+			for _, t := range targets {
+				if t == "claude-code" || t == "codex" {
+					hooks = append(hooks, t)
+				}
+			}
+			hooks = append(hooks, "pre-commit")
+		}
+		ok := f.has("yes") || f.str("hooks", "") != ""
+		if !ok && u.interactive() {
+			ok = u.Ask("Install hooks for " + strings.Join(hooks, ", ") + "?")
+		}
+		if ok {
+			if _, herr := cmdHooks(g, append([]string{"install"}, hooks...)); herr != nil {
+				return nil, herr
+			}
+		} else {
+			u.Hint("Install hooks later: hs hooks install %s", strings.Join(hooks, " "))
+		}
+	}
+	u.Line("")
+	u.Hint("Commit .hindsight/ so your team gets the same lessons")
+	return map[string]any{"created": true, "targets": targets, "repo": repoName}, nil
+}
+
+func repoFromURL(url, fallback string) string {
+	url = strings.TrimSuffix(strings.TrimSpace(url), ".git")
+	url = strings.ReplaceAll(url, ":", "/")
+	parts := strings.Split(url, "/")
+	if len(parts) >= 2 {
+		return parts[len(parts)-2] + "/" + parts[len(parts)-1]
+	}
+	return fallback
+}
+
+type foundRule struct{ rule, where string }
+
+// existingRules finds bullet lines in rules files, outside the Hindsight block.
+// shortcut: bullets only; upgrade to headings and paragraphs if imports miss real rules.
+func existingRules(root string) []foundRule {
+	var out []foundRule
+	seen := map[string]bool{}
+	for _, file := range []string{"CLAUDE.md", "AGENTS.md", ".github/copilot-instructions.md"} {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		if err != nil {
+			continue
+		}
+		in := false
+		for i, ln := range strings.Split(string(data), "\n") {
+			switch {
+			case strings.HasPrefix(strings.TrimSpace(ln), "<!-- hindsight:start"):
+				in = true
+				continue
+			case strings.HasPrefix(strings.TrimSpace(ln), endMark):
+				in = false
+				continue
+			}
+			t := strings.TrimSpace(ln)
+			if in || !(strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ")) {
+				continue
+			}
+			rule := ruleFromText(strings.TrimSpace(t[2:]))
+			if len(rule) < 12 || seen[rule] {
+				continue
+			}
+			seen[rule] = true
+			out = append(out, foundRule{rule, fmt.Sprintf("%s:%d", file, i+1)})
+		}
+	}
+	return out
+}

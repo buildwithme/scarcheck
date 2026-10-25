@@ -1,0 +1,551 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type Finding struct {
+	Lesson    string   `json:"lesson"`
+	Rule      string   `json:"rule"`
+	Check     string   `json:"check"`
+	File      string   `json:"file,omitempty"`
+	Line      int      `json:"line,omitempty"`
+	Column    int      `json:"column,omitempty"`
+	EndLine   int      `json:"end_line,omitempty"`
+	EndColumn int      `json:"end_column,omitempty"`
+	Match     string   `json:"match,omitempty"`
+	Message   string   `json:"message,omitempty"`
+	Fix       string   `json:"fix,omitempty"`
+	frame     []string // source lines around the match: line-1, line, line+1
+}
+
+type Skipped struct {
+	Lesson string `json:"lesson"`
+	Check  string `json:"check"`
+	Reason string `json:"reason"`
+}
+
+type Allowed struct {
+	Lesson string `json:"lesson"`
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line,omitempty"`
+	Reason string `json:"reason"`
+}
+
+type checkRun struct {
+	tree      Tree
+	files     []string
+	staged    bool
+	dir       string        // where command checks run
+	timeout   time.Duration // per command check
+	commands  bool          // run command checks at all
+	allowEnv  map[string]bool
+	findings  []Finding
+	skipped   []Skipped
+	allowed   []Allowed
+	cantRun   []Skipped // a check that could not run (missing tool, timeout)
+	lessonsOK int
+}
+
+var allowRe = regexp.MustCompile(`hs:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
+
+// managedFiles hold lesson text, so content checks skip them (they would match their own rules).
+var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".cursor/rules/hindsight.mdc": true,
+	".clinerules/hindsight.md": true, ".github/copilot-instructions.md": true}
+
+func skipPath(p string) bool { return strings.HasPrefix(p, ".hindsight/") }
+
+// run applies every code check of a lesson to the run's files.
+func (cr *checkRun) run(l *Lesson) {
+	if cr.allowEnv[l.ID] {
+		cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, Reason: "HS_ALLOW"})
+		return
+	}
+	cr.lessonsOK++
+	for _, c := range l.codeChecks() {
+		if c.Kind() == "command" && !cr.commands {
+			cr.skipped = append(cr.skipped, Skipped{l.ID, "command", "pre-commit skips command checks (check.precommit_commands)"})
+			continue
+		}
+		fs, err := evalCheck(c, l, cr)
+		if err != nil {
+			cr.cantRun = append(cr.cantRun, Skipped{l.ID, c.Kind(), err.Error()})
+			continue
+		}
+		cr.findings = append(cr.findings, fs...)
+	}
+}
+
+func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
+	base := Finding{Lesson: l.ID, Rule: l.Rule, Check: c.Kind(), Fix: l.Fix()}
+	var out []Finding
+	switch c.Kind() {
+	case "file-absent":
+		for _, f := range cr.files {
+			if !skipPath(f) && matchAny(c.FileAbsent, f) {
+				fd := base
+				fd.File = f
+				if cr.staged {
+					fd.Message = f + " is staged, and this repo must not have it"
+				} else {
+					fd.Message = f + " is in the repo, and this repo must not have it"
+				}
+				out = append(out, fd)
+			}
+		}
+	case "grep":
+		re, err := regexp.Compile(c.Grep)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range cr.files {
+			if skipPath(f) || managedFiles[f] || (len(c.Paths) > 0 && !matchAny(c.Paths, f)) {
+				continue
+			}
+			data, err := cr.tree.Read(f)
+			if err != nil || bytes.IndexByte(data, 0) >= 0 {
+				continue // deleted or binary
+			}
+			out = append(out, grepFile(re, l, base, f, data, cr)...)
+		}
+	case "command":
+		ok, msg, err := runCommand(c.Command, cr.dir, cr.timeout)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			fd := base
+			fd.Message = msg
+			out = append(out, fd)
+		}
+	}
+	return out, nil
+}
+
+func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte, cr *checkRun) []Finding {
+	var out []Finding
+	src := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	for i, ln := range src {
+		locs := re.FindAllStringIndex(ln, -1)
+		if len(locs) == 0 {
+			continue
+		}
+		if reason, found := allowedAt(src, i, l.ID); found {
+			if reason != "" {
+				cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, File: f, Line: i + 1, Reason: reason})
+				continue
+			}
+			fd := base
+			fd.File, fd.Line = f, i+1
+			fd.Message = "hs:allow " + l.ID + " needs a reason"
+			out = append(out, fd)
+			continue
+		}
+		for _, loc := range locs {
+			fd := base
+			fd.File, fd.Line, fd.EndLine = f, i+1, i+1
+			fd.Column = len([]rune(ln[:loc[0]])) + 1
+			fd.EndColumn = len([]rune(ln[:loc[1]])) + 1
+			fd.Match = ln[loc[0]:loc[1]]
+			for j := i - 1; j <= i+1; j++ {
+				if j >= 0 && j < len(src) {
+					fd.frame = append(fd.frame, src[j])
+				} else {
+					fd.frame = append(fd.frame, "\x00")
+				}
+			}
+			out = append(out, fd)
+		}
+	}
+	return out
+}
+
+// allowedAt finds "hs:allow <id> <reason>" on line i or the line above.
+func allowedAt(src []string, i int, id string) (reason string, found bool) {
+	for _, j := range []int{i, i - 1} {
+		if j < 0 {
+			continue
+		}
+		for _, m := range allowRe.FindAllStringSubmatch(src[j], -1) {
+			if m[1] == id {
+				r := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(m[2]), "*/->#"))
+				return r, true
+			}
+		}
+	}
+	return "", false
+}
+
+// errCantRun marks a command that could not run at all, as opposed to one that failed.
+var errCantRun = errors.New("could not run")
+
+func runCommand(command, dir string, timeout time.Duration) (ok bool, msg string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Dir = dir
+	// Kill the whole process group on timeout, so a test runner's children die too.
+	// shortcut: unix only (Setpgid, Kill); add a windows build file when we ship windows binaries.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return false, "", fmt.Errorf("%w: %q ran past its %s timeout", errCantRun, command, ms(timeout))
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ee.ExitCode() == 127 {
+			return false, "", fmt.Errorf("%w: %q: command not found", errCantRun, command)
+		}
+		return false, fmt.Sprintf("%s exited %d", command, ee.ExitCode()), nil
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("%w: %v", errCantRun, err)
+	}
+	return true, "", nil
+}
+
+// --- hs check ---
+
+func cmdCheck(g *Global, args []string) (any, *HSError) {
+	f, perr := parseFlags(args, map[string]bool{"staged": false, "all": false, "base": true, "lesson": true,
+		"ci": false, "format": true, "timeout": true, "fix": false, "allow-skip": false})
+	if perr != nil {
+		return nil, perr
+	}
+	if f.has("fix") {
+		return nil, notBuilt("hs check --fix")
+	}
+	format := f.str("format", "text")
+	switch format {
+	case "text", "json", "github":
+	case "sarif", "junit":
+		return nil, notBuilt("hs check --format " + format)
+	default:
+		return nil, usageErr("Unknown format "+format, "Formats: text, json, github")
+	}
+	if format == "json" {
+		g.ui.json = true
+	}
+	ci := f.has("ci") || g.ui.ci
+	r, herr := openRepo(g.dir)
+	if herr != nil {
+		return nil, herr
+	}
+	lessons, err := r.loadLessons()
+	if err != nil {
+		return nil, lessonErr(err)
+	}
+	start := time.Now()
+
+	cr := &checkRun{dir: r.Root, allowEnv: map[string]bool{}, commands: true}
+	cr.timeout = time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond
+	if t := f.str("timeout", ""); t != "" {
+		var n int
+		if _, err := fmt.Sscan(t, &n); err != nil || n <= 0 {
+			return nil, usageErr("--timeout needs milliseconds, like 3000", "")
+		}
+		cr.timeout = time.Duration(n) * time.Millisecond
+	}
+	for _, id := range strings.Split(os.Getenv("HS_ALLOW"), ",") {
+		if id = strings.ToUpper(strings.TrimSpace(id)); id != "" {
+			cr.allowEnv[id] = true
+		}
+	}
+
+	scope, scopeWord := "changed", "changed files"
+	var files []string
+	switch {
+	case f.has("staged"):
+		scope, scopeWord = "staged", "staged files"
+		cr.staged = true
+		cr.commands = r.Cfg.Check.PrecommitCommands || ci
+		var out string
+		if hasHead(r.Root) {
+			out, err = git(r.Root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")
+		} else {
+			out, err = git(r.Root, "ls-files", "-z")
+		}
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		files = zsplit(out)
+		only := map[string]bool{}
+		for _, p := range files {
+			only[p] = true
+		}
+		t, err := indexTree(r.Root, only)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		defer t.Close()
+		cr.tree = t
+	case f.has("all"):
+		scope, scopeWord = "all", "files"
+		out, err := git(r.Root, "ls-files", "-z")
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		files = zsplit(out)
+	case f.str("base", "") != "":
+		ref := f.str("base", "")
+		scope, scopeWord = "base", "changed files"
+		if _, herr := resolveCommit(r.Root, ref); herr != nil {
+			herr.Message = "Cannot find " + ref + " in this clone"
+			if s, _ := git(r.Root, "rev-parse", "--is-shallow-repository"); s == "true" {
+				herr.Why = "The checkout is shallow, so Hindsight cannot work out\nwhich files this change touched."
+				herr.Fix = []string{"Set fetch-depth: 0 on actions/checkout, or run hs check --ci --all"}
+			}
+			return nil, herr
+		}
+		mb, err := git(r.Root, "merge-base", ref, "HEAD")
+		if err != nil {
+			return nil, &HSError{Code: "HS012", Exit: 2, Message: "No merge base with " + ref, Why: err.Error(),
+				Fix: []string{"git fetch, or run hs check --all"}}
+		}
+		out, err := git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", mb)
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		files = zsplit(out)
+	default:
+		var out string
+		if len(f.pos) > 0 || !hasHead(r.Root) {
+			out, err = git(r.Root, "ls-files", "-z")
+		} else {
+			out, err = git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", "HEAD")
+		}
+		if err != nil {
+			return nil, internalErr(err)
+		}
+		files = zsplit(out)
+		untracked, _ := git(r.Root, "ls-files", "-z", "--others", "--exclude-standard")
+		files = append(files, zsplit(untracked)...)
+		if len(f.pos) > 0 {
+			scope, scopeWord = "paths", "files"
+		}
+	}
+	if len(f.pos) > 0 {
+		files = underPaths(r.Root, g.dir, files, f.pos)
+	}
+	if cr.tree == nil {
+		cr.tree = workTree{root: r.Root}
+	}
+	cr.files = files
+
+	only := map[string]bool{}
+	for _, id := range f.list("lesson") {
+		l, herr := findLesson(lessons, id, r)
+		if herr != nil {
+			return nil, herr
+		}
+		only[l.ID] = true
+	}
+	stop := func() {}
+	if scope == "all" && len(files) > 200 {
+		stop = g.ui.Spinner(fmt.Sprintf("Checking %s files against %s lessons", thousands(len(files)), thousands(len(lessons))))
+	}
+	for _, l := range lessons {
+		if len(only) > 0 && !only[l.ID] {
+			continue
+		}
+		if l.State != "verified" && l.State != "stale" {
+			continue
+		}
+		if trig := l.fileTriggers(); scope != "all" && len(trig) > 0 && !anyMatch(trig, files) {
+			continue
+		}
+		cr.run(l)
+	}
+	stop()
+	elapsed := time.Since(start)
+	if cr.staged {
+		for _, fd := range cr.findings {
+			r.logEvent(Event{Type: "caught", Lesson: fd.Lesson, Source: "pre-commit", Detail: fd.File})
+		}
+	}
+	for _, a := range cr.allowed {
+		if a.Reason == "HS_ALLOW" {
+			r.logEvent(Event{Type: "allowed", Lesson: a.Lesson, Source: "check", Detail: "HS_ALLOW"})
+		}
+	}
+
+	data := map[string]any{"scope": scope, "lessons_checked": cr.lessonsOK, "files_checked": len(files),
+		"duration_ms": elapsed.Milliseconds(), "repeats": nonNil(cr.findings), "skipped": nonNil(append(cr.skipped, cr.cantRun...)),
+		"allowed": nonNil(cr.allowed)}
+
+	github := format == "github" || (ci && os.Getenv("GITHUB_ACTIONS") == "true")
+	if github {
+		for _, fd := range cr.findings {
+			fmt.Fprintln(g.ui.out, annotation(fd))
+		}
+	}
+	if format != "github" {
+		printFindings(g.ui, cr.findings)
+	}
+
+	var herr2 *HSError
+	if len(cr.cantRun) > 0 {
+		c := cr.cantRun[0]
+		e := &HSError{Code: "HS015", Exit: 1, Message: c.Lesson + " could not run its " + c.Check + " check",
+			Why: strings.TrimPrefix(c.Reason, errCantRun.Error()+": "),
+			Fix: []string{"Install the tool or raise check.timeout_ms in .hindsight/config.toml"}}
+		if ci && !f.has("allow-skip") {
+			e.Why += "\nIn CI a check that cannot run counts as a failure."
+			e.Fix = append(e.Fix, "or allow skips: --allow-skip")
+			herr2 = e
+		} else {
+			g.ui.Warn(e.Message, e.Why)
+		}
+	}
+	stats := fmt.Sprintf("%s · %s · %s", plural(cr.lessonsOK, "lesson", "lessons"), plural(len(files), strings.TrimSuffix(scopeWord, "s"), scopeWord), ms(elapsed))
+	if len(cr.findings) > 0 {
+		nfiles := map[string]bool{}
+		grep := false
+		for _, fd := range cr.findings {
+			nfiles[fd.File] = true
+			grep = grep || fd.Check == "grep"
+		}
+		where := " in " + plural(len(nfiles), "file", "files")
+		if cr.staged && os.Getenv("GIT_INDEX_FILE") != "" {
+			where = " · commit stopped" // running inside git commit
+		}
+		g.ui.Out("%s%s · %s", plural(len(cr.findings), "repeat", "repeats"), where, stats)
+		if grep && os.Getenv("GIT_INDEX_FILE") != "" {
+			g.ui.Hint("Fix it and commit again, or allow this line: // hs:allow %s <reason>", firstGrep(cr.findings))
+		} else if grep {
+			g.ui.Hint("Meant it? Put // hs:allow %s <reason> on the line above", firstGrep(cr.findings))
+		}
+		return data, &HSError{Exit: 1, Code: "", Message: ""}
+	}
+	if herr2 != nil {
+		return data, herr2
+	}
+	if !g.ui.quiet {
+		g.ui.Out("%s No repeats · %s", g.ui.sym("✓"), stats)
+	}
+	return data, nil
+}
+
+func firstGrep(fs []Finding) string {
+	for _, f := range fs {
+		if f.Check == "grep" {
+			return f.Lesson
+		}
+	}
+	return ""
+}
+
+func anyMatch(globs, files []string) bool {
+	for _, f := range files {
+		if matchAny(globs, f) {
+			return true
+		}
+	}
+	return false
+}
+
+// underPaths keeps files inside the given paths (relative to where hs was started).
+func underPaths(root, cwd string, files, paths []string) []string {
+	var prefixes []string
+	for _, p := range paths {
+		abs := p
+		if !filepath.IsAbs(p) {
+			abs = filepath.Join(cwd, p)
+		}
+		rel := filepath.ToSlash(relTo(root, abs))
+		prefixes = append(prefixes, strings.TrimSuffix(rel, "/"))
+	}
+	var out []string
+	for _, f := range files {
+		for _, p := range prefixes {
+			if p == "." || f == p || strings.HasPrefix(f, p+"/") {
+				out = append(out, f)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func annotation(fd Finding) string {
+	esc := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
+	escProp := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C")
+	props := []string{}
+	if fd.File != "" {
+		props = append(props, "file="+escProp.Replace(fd.File))
+	}
+	if fd.Line > 0 {
+		props = append(props, fmt.Sprintf("line=%d", fd.Line))
+	}
+	if fd.Column > 0 {
+		props = append(props, fmt.Sprintf("col=%d,endColumn=%d", fd.Column, fd.EndColumn))
+	}
+	props = append(props, "title="+escProp.Replace("Hindsight "+fd.Lesson))
+	msg := fd.Rule
+	if fd.Fix != "" {
+		msg += " Fix: " + fd.Fix
+	}
+	return "::error " + strings.Join(props, ",") + "::" + esc.Replace(msg)
+}
+
+// printFindings writes repeats grouped by lesson, on stdout.
+func printFindings(u *UI, fs []Finding) {
+	var order []string
+	by := map[string][]Finding{}
+	for _, f := range fs {
+		if _, ok := by[f.Lesson]; !ok {
+			order = append(order, f.Lesson)
+		}
+		by[f.Lesson] = append(by[f.Lesson], f)
+	}
+	for _, id := range order {
+		group := by[id]
+		u.Out("%s %s  %s", u.sym("✗"), u.bold(id), group[0].Rule)
+		for _, f := range group {
+			if f.Line > 0 {
+				loc := fmt.Sprintf("%s:%d", f.File, f.Line)
+				if f.Column > 0 {
+					loc += fmt.Sprintf(":%d", f.Column)
+				}
+				u.Out("  %s", loc)
+			}
+			if f.Message != "" {
+				u.Out("  %s", f.Message)
+			}
+			for k, src := range f.frame {
+				if src == "\x00" {
+					continue
+				}
+				u.Out("  %5d │ %s", f.Line-1+k, src)
+				if k == 1 {
+					u.Out("        │ %s%s", strings.Repeat(" ", f.Column-1), u.paint(roleFail, strings.Repeat("^", max(1, f.EndColumn-f.Column))))
+				}
+			}
+		}
+		if group[0].Fix != "" {
+			u.Out("  %s   %s", u.dim("fix"), u.code(group[0].Fix))
+		}
+		u.Out("")
+	}
+}
