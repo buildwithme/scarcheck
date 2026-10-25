@@ -374,7 +374,9 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 
 	repoName := filepath.Base(root)
 	if url, err := git(root, "config", "--get", "remote.origin.url"); err == nil {
-		repoName = repoFromURL(url, repoName)
+		if s := hostedSlug(url); s != "" { // the slug hs sync uses; a private host's name stays out of it
+			repoName = s
+		}
 	}
 	quoted := make([]string, len(targets))
 	for i, t := range targets {
@@ -475,16 +477,6 @@ agent_allow = false
 	u.Line("")
 	u.Hint("Commit .hindsight/ so your team gets the same lessons")
 	return map[string]any{"created": true, "targets": targets, "repo": repoName}, nil
-}
-
-func repoFromURL(url, fallback string) string {
-	url = strings.TrimSuffix(strings.TrimSpace(url), ".git")
-	url = strings.ReplaceAll(url, ":", "/")
-	parts := strings.Split(url, "/")
-	if len(parts) >= 2 {
-		return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-	}
-	return fallback
 }
 
 type foundRule struct{ rule, where string }

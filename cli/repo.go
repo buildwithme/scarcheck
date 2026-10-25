@@ -191,7 +191,7 @@ func writeLocked(path string, data []byte, mode os.FileMode) error {
 // errStateLink: a link committed at .hindsight/state, a subfolder or a file in it.
 var errStateLink = errors.New("is a link; .hindsight/state holds only local files")
 
-// stateLink refuses a link anywhere from .hindsight/state down to path: that folder holds
+// stateLink refuses a link anywhere from .hindsight down to path: that folder holds
 // only local files, and a committed state, sessions/ or hook-backups/ link (or one at the
 // file) could point a write at ~/.zshrc or a tracked folder.
 func stateLink(path string) error {
@@ -200,7 +200,7 @@ func stateLink(path string) error {
 	if i < 0 {
 		return nil
 	}
-	for q := p; len(q) >= i+len("/.hindsight/state"); q = filepath.ToSlash(filepath.Dir(q)) {
+	for q := p; len(q) >= i+len("/.hindsight"); q = filepath.ToSlash(filepath.Dir(q)) { // .hindsight itself too
 		if fi, err := os.Lstat(filepath.FromSlash(q)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s %w", q, errStateLink)
 		}

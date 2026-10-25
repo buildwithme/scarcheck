@@ -254,8 +254,9 @@ Examples
   hs sync --dry-run
   hs sync --prefer local L-142
 
-Exit codes: 0 ok · 2 usage · 3 not initialized
-            4 sign in or plan needed · 5 network or sync conflict
+Exit codes: 0 ok · 1 local state is a link (HS020)
+            2 usage, or a lesson was not pushed · 3 not initialized
+            4 sign in or plan needed · 5 network, rate limit or sync conflict
 `,
 	"hooks": `hs hooks - install agent, pre-commit and CI hooks
 

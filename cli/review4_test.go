@@ -31,7 +31,7 @@ func TestSecondRepoFirstSyncDoesNotOverwrite(t *testing.T) {
 		return true
 	}
 	_, errb := tr.hs(2, "sync", "--prefer", "local", "L-001")
-	if fc.lessons["L-001"]["rule"] != "Api's own lesson" || fc.lessons["L-001"]["rev"] != 1 || !strings.Contains(errb, "Renumber yours") {
+	if fc.lessons["L-001"]["rule"] != "Api's own lesson" || fc.lessons["L-001"]["rev"] != 1 || !strings.Contains(errb, "enumber yours") {
 		t.Fatalf("another repo's lesson was overwritten: %v\n%s", fc.lessons["L-001"], errb)
 	}
 }
@@ -45,7 +45,7 @@ func TestSyncIdTakenIsAClash(t *testing.T) {
 		return true
 	}
 	out, errb := tr.hs(2, "sync")
-	if len(fc.puts) != 1 || !strings.Contains(errb, "belongs to another repo") || !strings.Contains(errb, "Renumber yours") || strings.Contains(out, "Up to date") {
+	if len(fc.puts) != 1 || !strings.Contains(errb, "belongs to another repo") || !strings.Contains(errb, "enumber yours") || strings.Contains(out, "Up to date") {
 		t.Fatalf("id_taken: %d puts\n%s%s", len(fc.puts), out, errb)
 	}
 }
@@ -121,7 +121,7 @@ func TestNewLessonSkipsPersonalId(t *testing.T) {
 	// A local L-003 made before that (or by hand) is not sent with the personal lesson's rev.
 	tr.lesson("L-003", "rule: Repo lesson\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [y.lock]\n")
 	_, errb := tr.hs(2, "sync")
-	if fc.lessons["L-003"]["rule"] != "Mine only" || !strings.Contains(errb, "Renumber yours") {
+	if fc.lessons["L-003"]["rule"] != "Mine only" || !strings.Contains(errb, "enumber yours") {
 		t.Fatalf("the personal lesson was overwritten: %v\n%s", fc.lessons["L-003"], errb)
 	}
 }

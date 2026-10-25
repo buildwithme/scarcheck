@@ -512,10 +512,15 @@ func writeStepSummary(fs []Finding, stats string) {
 
 // warnTrust says when a trust record could not be written, so the next check's
 // "has not run before" is not a surprise.
-func warnTrust(u *UI, err error) {
-	if err != nil {
-		u.Warn("This machine could not record that you trust the command", err.Error()+"\nDelete the link, then run hs lessons verify <id>")
+func warnTrust(u *UI, id string, err error) {
+	if err == nil {
+		return
 	}
+	fix := "Then run hs lessons verify " + id
+	if errors.Is(err, errStateLink) {
+		fix = "Delete the link, then run hs lessons verify " + id
+	}
+	u.Warn("This machine could not record that you trust the command", err.Error()+"\n"+fix)
 }
 
 // unreviewedLessons lists lesson files that are untracked, ignored or differ from HEAD.

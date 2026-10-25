@@ -1211,7 +1211,7 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 func touchesState(s string) bool {
 	inDir, stateWord := false, false
 	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
-		w = path.Clean(w)
+		w = strings.ToLower(path.Clean(w)) // macOS volumes ignore letter case: .Hindsight/State is .hindsight/state
 		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") ||
 			(strings.Contains(w, "hindsight/") && strings.ContainsAny(w, "*?[")) {
 			return true
@@ -1223,11 +1223,12 @@ func touchesState(s string) bool {
 }
 
 // lockedFile: a path an edit tool may not write: the sign-in token, the allow key, or .hindsight/state.
+// Compared without letter case: on a default macOS volume .../Hindsight/Credentials is the same
+// file as .../hindsight/credentials (on Linux this only refuses a few more odd names).
 func lockedFile(p string) bool {
-	p = filepath.Clean(p)
-	s := filepath.ToSlash(p)
-	return p == filepath.Clean(credsPath()) || p == filepath.Clean(allowKeyPath()) ||
-		strings.Contains(s+"/", "/.hindsight/state/")
+	fold := func(p string) string { return strings.ToLower(filepath.ToSlash(filepath.Clean(p))) }
+	s := fold(p)
+	return s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/")
 }
 
 var (
@@ -1319,7 +1320,7 @@ func (h *hookCtx) preToolUse() int {
 			}
 		}
 		for _, f := range h.editedFiles(false) {
-			if strings.HasPrefix(f, ".hindsight/state/") {
+			if strings.HasPrefix(strings.ToLower(f), ".hindsight/state/") {
 				return h.refuse(stateMsg)
 			}
 		}

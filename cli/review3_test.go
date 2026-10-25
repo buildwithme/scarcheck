@@ -343,7 +343,7 @@ func TestSyncIdCollisionWithDraft(t *testing.T) {
 	fc.put("L-002", map[string]any{"rule": "Sam's lesson", "scope": "org", "status": "verified"}, 1, "sam@example.com")
 	fc.mu.Unlock()
 	_, errb := tr.hs(0, "sync")
-	if !strings.Contains(errb, "L-002 on the server is a different lesson") || !strings.Contains(tr.read(".hindsight/lessons/L-002.md"), "A draft stays here") {
+	if !strings.Contains(errb, "L-002 on the server has another rule") || !strings.Contains(tr.read(".hindsight/lessons/L-002.md"), "A draft stays here") {
 		t.Fatalf("collision:\n%s", errb)
 	}
 	// Renumbering ours fetches Sam's lesson: the cursor did not move past it.
@@ -365,7 +365,7 @@ func TestSyncPreferLocalRefusedForUnknownId(t *testing.T) {
 	p := ".hindsight/lessons/L-002.md"
 	tr.write(p, strings.Replace(tr.read(p), "status: draft", "status: verified", 1))
 	_, errb := tr.hs(2, "sync", "--prefer", "local", "L-002")
-	if fc.lessons["L-002"]["rule"] != "Sam's lesson" || !strings.Contains(errb, "Renumber yours") {
+	if fc.lessons["L-002"]["rule"] != "Sam's lesson" || !strings.Contains(errb, "enumber yours") {
 		t.Fatalf("--prefer local overwrote a lesson this machine never saw:\n%s", errb)
 	}
 }

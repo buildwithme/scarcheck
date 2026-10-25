@@ -388,6 +388,11 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	l.Rule = redact(rule)
 	fix = redact(fix)
+	for _, t := range []struct{ name, s string }{{"rule", l.Rule}, {"fix text", fix}} {
+		if at := hiddenAt(t.s, false, true); at != "" { // a pasted soft hyphen would only show up as a skipped push
+			return nil, usageErr("The "+t.name+" has a hidden character, "+at, "Retype it, or paste it as plain text")
+		}
+	}
 	l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\nFix: " + fix
 	u.Line("%s Rule        %s", u.sym("✓"), l.Rule)
 	u.Line("%s Fix text    %s", u.sym("✓"), fix)
@@ -464,7 +469,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
 	}
-	warnTrust(u, r.trust(checks)) // the user saw and approved these commands
+	warnTrust(u, l.ID, r.trust(checks)) // the user saw and approved these commands
 	if cand != nil {
 		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
 	}
@@ -641,7 +646,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
 	}
-	warnTrust(u, r.trust(l.Checks))
+	warnTrust(u, l.ID, r.trust(l.Checks))
 	u.Out("%s %s verified · review after %s", u.sym("✓"), l.ID, l.ReviewAfter)
 	return lessonData(l), nil
 }

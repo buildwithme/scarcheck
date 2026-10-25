@@ -63,22 +63,7 @@ func TestRepoSlugFixture(t *testing.T) {
 	}
 }
 
-// 428 with remote: our rule on the server means the same lesson, so hs retries with If-Match.
-func TestSync428SameRuleRetries(t *testing.T) {
-	tr, fc := syncRepo(t)
-	t.Setenv("HS_TOKEN", "hs_dev_secret")
-	fc.mu.Lock()
-	fc.put("L-001", map[string]any{"rule": "Use pnpm, not npm", "scope": "repo", "repo": "acme/web", "status": "verified"}, 1, "sam@example.com")
-	fc.mu.Unlock()
-	fc.page = func(w http.ResponseWriter, since int) bool { // this pull did not return it
-		json.NewEncoder(w).Encode(map[string]any{"lessons": []any{}, "deleted": []any{}, "cursor": since, "more": false})
-		return true
-	}
-	tr.hs(0, "sync")
-	if fc.lessons["L-001"]["rev"] != 2 {
-		t.Fatalf("not retried with If-Match: %v", fc.lessons["L-001"])
-	}
-}
+// The 428 cases are in review5_test.go (R5b-M1: the same rule is a conflict, not a retry).
 
 // scope_change in both directions: a skip with the server's detail and what to do.
 func TestSyncScopeChange(t *testing.T) {
@@ -118,7 +103,7 @@ func TestSyncDayCap(t *testing.T) {
 		return true
 	}
 	_, errb := tr.hs(5, "sync")
-	if !strings.Contains(errb, "is limiting this token") || !strings.Contains(errb, "Try again after") || !strings.Contains(errb, "11h7m0s") || !strings.Contains(errb, "last used") {
+	if !strings.Contains(errb, "is rate limiting these calls") || !strings.Contains(errb, "Try again after") || !strings.Contains(errb, "11h7m0s") || !strings.Contains(errb, "last used") {
 		t.Fatalf("day cap:\n%s", errb)
 	}
 }
