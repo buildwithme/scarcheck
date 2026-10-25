@@ -430,6 +430,9 @@ agent_allow = false
 			}
 			if ok {
 				n := nextLessonNumber(r)
+				if n+len(found)-1 > maxLessonNum {
+					return nil, idCapErr()
+				}
 				for i, fr := range found {
 					l := &Lesson{ID: fmt.Sprintf("L-%03d", n+i), Rule: fr.rule, Scope: "repo", Status: "draft", LearnedBy: gitUser(root),
 						Body: "Imported from " + fr.where + "."}

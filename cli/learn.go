@@ -413,6 +413,10 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			u.Line("  %-11s %s", "Instead", c.Instead)
 		}
 	}
+	n := nextLessonNumber(r) // before the prompt: no point approving a lesson that cannot be saved
+	if n > maxLessonNum {
+		return nil, idCapErr()
+	}
 	if !f.has("yes") {
 		if !u.interactive() {
 			return nil, needInput("--yes")
@@ -423,12 +427,6 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 	}
 
-	n := nextLessonNumber(r)
-	if n > maxLessonNum {
-		return nil, &HSError{Code: "HS001", Exit: 2, Message: "No free lesson id below L-999999",
-			Why: "The server takes L- and up to 6 digits, and this repo or the workspace has used L-999999.",
-			Fix: []string{"Ask an admin to delete or renumber the lesson with the highest id, then hs sync"}}
-	}
 	l.ID = fmt.Sprintf("L-%03d", n)
 	l.ReviewAfter = time.Now().AddDate(0, 0, days).Format("2006-01-02")
 	if len(checks) == 0 || f.has("draft") {
@@ -662,4 +660,13 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	warnTrust(u, l.ID, r.trust(l.Checks))
 	u.Out("%s %s verified · review after %s", u.sym("✓"), l.ID, l.ReviewAfter)
 	return lessonData(l), nil
+}
+
+// idCapErr: the workspace counter (next_id) or a lesson here reached L-999999, the server's
+// id rule. The counter is never lowered, so deleting that lesson does not help.
+// shortcut: no automatic way out; upgrade when a server API can hand out unused lower ids.
+func idCapErr() *HSError {
+	return &HSError{Code: "HS001", Exit: 2, Message: "No free lesson id below L-999999",
+		Why: "The server takes L- and up to 6 digits, and the workspace counter or a lesson here is at L-999999. Deleting that lesson does not lower the counter.",
+		Fix: []string{"Write the lesson file by hand in .hindsight/lessons/ with an id no lesson uses (file name and id:), then hs sync"}}
 }

@@ -23,10 +23,11 @@ func fakeDelete(fc *fakeCloud, id string) {
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
 	fc.seq++
-	t := fakeTomb{rev: 1}
-	if l := fc.lessons[id]; l != nil {
-		t = fakeTomb{rev: l["rev"].(int), repo: l["repo"], scope: l["scope"]}
+	l := fc.lessons[id]
+	if l == nil { // the server has no row to delete: a tombstone here would be made up
+		panic("fakeDelete: no lesson " + id)
 	}
+	t := fakeTomb{rev: l["rev"].(int), repo: l["repo"], scope: l["scope"]}
 	if fc.tomb == nil {
 		fc.tomb = map[string]fakeTomb{}
 	}
