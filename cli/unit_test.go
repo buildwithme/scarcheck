@@ -1,7 +1,9 @@
 package main
 
 import (
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -45,6 +47,9 @@ func TestSpliceDetectsHandEdit(t *testing.T) {
 	broken := "<!-- hindsight:start v1 sha=000000000000 -->\nstuff\n"
 	if _, hand, _ := splice(broken, "x\n"); !hand {
 		t.Fatal("broken markers not treated as hand edited")
+	}
+	if out := forceSplice(broken, "x\n"); !strings.HasSuffix(out, endMark+"\nstuff\n") {
+		t.Fatalf("--force on a broken block lost the text after it:\n%s", out)
 	}
 }
 
@@ -301,5 +306,31 @@ func TestGuardSegments(t *testing.T) {
 		if _, loc := matchSegment(re, c); loc != nil {
 			t.Errorf("false block %q", c)
 		}
+	}
+}
+
+func TestPreCommitKeepsUserHooks(t *testing.T) {
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	g := &Global{ui: &UI{out: io.Discard, err: io.Discard}}
+	r := &Repo{Root: root}
+	p := filepath.Join(root, ".git", "hooks", "pre-commit")
+	mine := "#!/bin/sh\nnpm test\nhs check --staged\n"
+	os.WriteFile(p, []byte(mine), 0o755)
+	if err := installPreCommit(g, r, false); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != mine {
+		t.Fatalf("a hook that already runs hs was rewritten:\n%s", b)
+	}
+	os.WriteFile(p, []byte("#!/bin/sh\nnpm test\n"), 0o755)
+	os.WriteFile(p+".local", []byte("older"), 0o755)
+	if err := installPreCommit(g, r, false); err == nil {
+		t.Fatal("must refuse to overwrite pre-commit.local")
+	}
+	if b, _ := os.ReadFile(p + ".local"); string(b) != "older" {
+		t.Fatal("pre-commit.local was overwritten")
 	}
 }

@@ -61,7 +61,7 @@ var allowRe = regexp.MustCompile(`hs:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
 
 // managedFiles hold lesson text, so content checks skip them (they would match their own rules).
 var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".cursor/rules/hindsight.mdc": true,
-	".clinerules/hindsight.md": true, ".github/copilot-instructions.md": true}
+	".clinerules/hindsight.md": true, ".clinerules": true, ".github/copilot-instructions.md": true}
 
 func skipPath(p string) bool { return strings.HasPrefix(p, ".hindsight/") }
 

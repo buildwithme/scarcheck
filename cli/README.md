@@ -27,7 +27,7 @@ hs hooks install|uninstall [claude-code codex pre-commit] [--scope ...] [--dry-r
 ```
 
 - **Verified or nothing.** A lesson is verified only when its check fails on the commit before the fix and passes after it. Otherwise it stays a draft (HS010), and drafts are never compiled.
-- **Rules files.** `compile` writes a managed block into `CLAUDE.md`, `AGENTS.md`, `.cursor/rules/hindsight.mdc`, `.clinerules` and `.github/copilot-instructions.md`. Your text outside the block is never touched. A hand edit inside the block stops the write (HS020) unless you pass `--force`. Stale, expiring and conflicting lessons are flagged, and the newer side of a conflict is held back.
+- **Rules files.** `compile` writes a managed block into `CLAUDE.md`, `AGENTS.md`, `.cursor/rules/hindsight.mdc`, `.clinerules/hindsight.md` (or a `.clinerules` file, if you have one) and `.github/copilot-instructions.md`. Your text outside the block is never touched. A hand edit inside the block stops the write (HS020) unless you pass `--force`. Stale, expiring and conflicting lessons are flagged, and the newer side of a conflict is held back.
 - **Checks.** `grep` (regex plus path globs), `file-absent`, `command` (timeout kills the whole process group). To allow a line on purpose, add `hs:allow L-123 <reason>` on that line or the line above. Exit codes: 0 clean, 1 repeat found, 2 usage, 3 not initialized.
 - **Agent hooks.**
   - Claude Code: `.claude/settings.json`.

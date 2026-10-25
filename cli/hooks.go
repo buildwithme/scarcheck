@@ -161,6 +161,8 @@ func addOurs(root *node, agent, bin string) int {
 
 // --- pre-commit ---
 
+const preCommitMark = "Installed by hs hooks install pre-commit"
+
 const preCommitScript = `#!/bin/sh
 # Hindsight: catch lesson repeats before they are committed.
 # Installed by hs hooks install pre-commit. Remove with hs hooks uninstall pre-commit.
@@ -228,7 +230,16 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		return nil
 	}
 	note := ""
-	if old, err := os.ReadFile(p); err == nil && !strings.Contains(string(old), "hs check --staged") {
+	if old, err := os.ReadFile(p); err == nil && !strings.Contains(string(old), preCommitMark) {
+		if strings.Contains(string(old), "hs check --staged") {
+			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
+			return nil
+		}
+		if fileExists(p + ".local") {
+			return &HSError{Exit: 1, Message: "Both " + rel + " and " + rel + ".local exist",
+				Why: "Hindsight moves your hook to pre-commit.local, and that name is taken.",
+				Fix: []string{"Merge them into one hook, then run hs hooks install pre-commit again"}}
+		}
 		if err := os.Rename(p, p+".local"); err != nil {
 			return internalErr(err)
 		}
@@ -261,7 +272,7 @@ func uninstallPreCommit(g *Global, r *Repo) bool {
 	}
 	p := filepath.Join(dir, "pre-commit")
 	old, err := os.ReadFile(p)
-	if err != nil || !strings.Contains(string(old), "Installed by hs hooks install pre-commit") {
+	if err != nil || !strings.Contains(string(old), preCommitMark) {
 		return false
 	}
 	os.Remove(p)
@@ -792,6 +803,7 @@ func (h *hookCtx) editedFiles(addedOnly bool) []string {
 	return out
 }
 
+// shortcut: allowances live in a plain state file an agent could write to; sign them or move them out of the repo if agents start forging them.
 func (h *hookCtx) takeAllowance(id string) (string, bool) {
 	p := h.r.dir("state", "allowances.jsonl")
 	var all []allowance

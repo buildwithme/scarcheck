@@ -113,8 +113,9 @@ func forceSplice(old, inner string) string {
 		return out
 	}
 	e := strings.Index(old[s:], endMark)
-	if e < 0 {
-		return old[:s] + block
+	if e < 0 { // no end marker: drop only the start line, never the text after it
+		_, after, _ := strings.Cut(old[s:], "\n")
+		return old[:s] + block + after
 	}
 	after := strings.TrimPrefix(old[s+e+len(endMark):], "\n")
 	return old[:s] + block + after
@@ -301,6 +302,9 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		t, ok := targetByName(n)
 		if !ok {
 			return unknownTarget(n)
+		}
+		if st, err := os.Stat(filepath.Join(r.Root, ".clinerules")); t.name == "cline" && err == nil && !st.IsDir() {
+			t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
 		}
 		path := filepath.Join(r.Root, t.file)
 		if real, err := filepath.EvalSymlinks(path); err == nil {

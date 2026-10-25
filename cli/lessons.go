@@ -470,7 +470,7 @@ type foundRule struct{ rule, where string }
 func existingRules(root string) []foundRule {
 	var out []foundRule
 	seen := map[string]bool{}
-	for _, file := range []string{"CLAUDE.md", "AGENTS.md", ".github/copilot-instructions.md"} {
+	for _, file := range []string{"CLAUDE.md", "AGENTS.md", ".clinerules", ".github/copilot-instructions.md"} {
 		data, err := os.ReadFile(filepath.Join(root, file))
 		if err != nil {
 			continue
