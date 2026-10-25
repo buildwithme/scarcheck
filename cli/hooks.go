@@ -1209,6 +1209,9 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 // shortcut: catches the obvious spellings, not every path a shell can build; the key's
 // MAC (not this check) is what makes a grant unforgeable.
 func touchesState(s string) bool {
+	if cfgGlob.MatchString(strings.ToLower(s)) {
+		return true
+	}
 	inDir, stateWord := false, false
 	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
 		w = strings.ToLower(path.Clean(w)) // macOS volumes ignore letter case: .Hindsight/State is .hindsight/state
@@ -1247,6 +1250,12 @@ func lockedFile(p string) bool {
 // to the token and the allow key; a glob in a Hindsight checkout (Hindsight/*.md) is fine.
 // "support/": macOS Application Support, split at the space. globInConfig covers $XDG_CONFIG_HOME.
 var keyGlob = regexp.MustCompile(`(^|/)(\.hindsight|\.config/hindsight|support/hindsight)/[^/]*[*?[]`)
+
+// cfgGlob runs on the whole command before it is split into words, so a quoted or $VAR
+// config path ("$XDG_CONFIG_HOME"/hindsight/*, ~/Library/"Application Support"/hindsight/*)
+// still counts. shortcut: "cd ~/.config && cat hindsight/*" passes; the allow key's MAC is
+// what stops a forged grant.
+var cfgGlob = regexp.MustCompile(`(\.config|application support|xdg_config_home\}?)["']?/hindsight/[^/\s"']*[*?[]`)
 
 func globInConfig(w string) bool {
 	d := strings.ToLower(filepath.ToSlash(filepath.Dir(credsPath()))) + "/"

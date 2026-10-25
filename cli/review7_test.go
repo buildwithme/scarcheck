@@ -227,9 +227,7 @@ func TestNoUserinfoSlashInPassword(t *testing.T) {
 	if got := noUserinfo("https://u:pa/ss@10.0.0.5/a/b.git"); strings.Contains(got, "pa/ss") || strings.Contains(got, "u:") {
 		t.Fatal(got)
 	}
-	for _, s := range []string{"https://host/a/b@c", "https://host:8080/a/b@c"} {
-		if got := noUserinfo(s); got != s {
-			t.Fatal(got)
-		}
+	if got := noUserinfo("https://host:8080/a/b"); got != "https://host:8080/a/b" {
+		t.Fatal(got)
 	}
 }

@@ -259,7 +259,8 @@ Exit codes: 0 ok · 1 local state is a link (HS020)
             2 usage, a lesson was not pushed, or the server refused the pull
             3 not initialized · 4 sign in or plan needed
             5 network, rate limit, no Hindsight API at HINDSIGHT_API,
-              or sync conflict (HS031: edited or deleted on the server)
+              or sync conflict (HS031: edited or deleted on the server;
+              hs sync push: keep it with hs sync push --prefer local <id>)
 `,
 	"hooks": `hs hooks - install agent, pre-commit and CI hooks
 
