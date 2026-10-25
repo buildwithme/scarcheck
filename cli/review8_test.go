@@ -28,28 +28,30 @@ func TestNewLessonOnTombstoneSaysRenumber(t *testing.T) {
 }
 
 // R8-N1: hs sync push over a delete gives push-only steps; a device token is not told to
-// get a key with lessons:read.
+// get a key with lessons:read. hs sync push never pulls, so the key kinds read the same
+// there (R9-N5); a write-only key stops at hs sync's pull and sends nothing.
 func TestPushOnlyDeleteMessagesPerKey(t *testing.T) {
-	for _, kind := range []string{"write-only key", "device token"} {
-		tr, fc := syncRepo(t)
-		t.Setenv("HS_TOKEN", "hs_dev_secret")
-		fc.mu.Lock()
-		fc.put("L-001", map[string]any{"rule": "Use pnpm, not npm", "scope": "repo", "repo": "acme/web", "status": "verified"}, 1, "sam@example.com")
-		fc.mu.Unlock()
-		fakeDelete(fc, "L-001")
-		if kind == "write-only key" {
-			fc.page = func(w http.ResponseWriter, since int) bool {
-				problem(w, 403, map[string]any{"code": "scope", "detail": "This key cannot read lessons."})
-				return true
-			}
-		}
-		_, se := tr.hs(5, "sync", "push")
-		if !strings.Contains(se, "hs sync push --prefer local L-001") || strings.Contains(se, "Keep it for the team: hs sync --prefer local") {
-			t.Fatalf("%s: %s", kind, se)
-		}
-		if strings.Contains(se, "use a key with lessons:read") {
-			t.Fatalf("%s: %s", kind, se)
-		}
+	tr, fc := syncRepo(t)
+	t.Setenv("HS_TOKEN", "hs_dev_secret")
+	fc.mu.Lock()
+	fc.put("L-001", map[string]any{"rule": "Use pnpm, not npm", "scope": "repo", "repo": "acme/web", "status": "verified"}, 1, "sam@example.com")
+	fc.mu.Unlock()
+	fakeDelete(fc, "L-001")
+	_, se := tr.hs(5, "sync", "push")
+	if !strings.Contains(se, "hs sync push --prefer local L-001") || strings.Contains(se, "Keep it for the team: hs sync --prefer local") {
+		t.Fatal(se)
+	}
+	if strings.Contains(se, "use a key with lessons:read") {
+		t.Fatal(se)
+	}
+	fc.page = func(w http.ResponseWriter, since int) bool {
+		problem(w, 403, map[string]any{"code": "scope", "detail": "This key cannot read lessons."})
+		return true
+	}
+	n := len(fc.puts)
+	_, se = tr.hs(2, "sync")
+	if !strings.Contains(se, "HS001") || len(fc.puts) != n {
+		t.Fatalf("%d PUTs\n%s", len(fc.puts)-n, se)
 	}
 }
 
@@ -85,7 +87,7 @@ func TestCfgGlob(t *testing.T) {
 
 // R8-N5: cut at the last @, so digits or a slash in the userinfo never print.
 func TestNoUserinfoLastAt(t *testing.T) {
-	for in, bad := range map[string]string{"https://u:12/34@10.0.0.5/a.git": "12/34", "https://to/ken:x@git.acme.io/a/b": "to/ken"} {
+	for in, bad := range map[string]string{"https://u:12/34@10.0.0.5/a.git": "12/34", "https://to/ken:x@git.acme.io/a/b": "to/ken", "https://u:p@ss/w@10.0.0.5/a.git": "ss/w"} {
 		if got := noUserinfo(in); strings.Contains(got, bad) {
 			t.Fatal(got)
 		}

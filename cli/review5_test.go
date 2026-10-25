@@ -13,18 +13,24 @@ import (
 
 // Review cli-5 (e39e393, f33c928).
 
+// fakeTomb is what the server keeps of a deleted lesson.
+type fakeTomb struct {
+	rev         int
+	repo, scope any
+}
+
 func fakeDelete(fc *fakeCloud, id string) {
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
 	fc.seq++
-	rev := 1
+	t := fakeTomb{rev: 1}
 	if l := fc.lessons[id]; l != nil {
-		rev = l["rev"].(int)
+		t = fakeTomb{rev: l["rev"].(int), repo: l["repo"], scope: l["scope"]}
 	}
 	if fc.tomb == nil {
-		fc.tomb = map[string]int{}
+		fc.tomb = map[string]fakeTomb{}
 	}
-	fc.tomb[id] = rev // the server keeps the rev in the tombstone (409 deleted)
+	fc.tomb[id] = t // the server keeps the rev, repo and scope in the tombstone (409 deleted or id_taken)
 	delete(fc.lessons, id)
 	fc.deleted[id] = fc.seq
 }

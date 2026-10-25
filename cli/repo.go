@@ -491,7 +491,7 @@ func nextLessonNumber(r *Repo) int {
 	if b, err := os.ReadFile(r.dir("state", "sync.json")); err == nil {
 		json.Unmarshal(b, &st)
 	}
-	if st.MaxID > n { // a deleted id is never reused: a fresh clone would see it as deleted there
+	if st.MaxID > n { // an id this checkout's sync has seen (or below next_id) is not reused
 		n = st.MaxID
 	}
 	for _, m := range []map[string]syncEntry{st.Lessons, st.Personal} {

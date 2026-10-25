@@ -423,7 +423,13 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 	}
 
-	l.ID = fmt.Sprintf("L-%03d", nextLessonNumber(r))
+	n := nextLessonNumber(r)
+	if n > maxLessonNum {
+		return nil, &HSError{Code: "HS001", Exit: 2, Message: "No free lesson id below L-999999",
+			Why: "The server takes L- and up to 6 digits, and this repo or the workspace has used L-999999.",
+			Fix: []string{"Ask an admin to delete or renumber the lesson with the highest id, then hs sync"}}
+	}
+	l.ID = fmt.Sprintf("L-%03d", n)
 	l.ReviewAfter = time.Now().AddDate(0, 0, days).Format("2006-01-02")
 	if len(checks) == 0 || f.has("draft") {
 		l.Status, l.ProposedChecks = "draft", checks
