@@ -236,7 +236,7 @@ With no subcommand, pulls then pushes. Sends lesson text and
 metadata only. Never source code, diffs or transcripts.
 
 Subcommands
-  status                 What would move, devices, last sync
+  status                 Not built yet
   pull                   Fetch changes, recompile if they apply
   push                   Send local lesson changes
 
@@ -304,13 +304,14 @@ Exit codes: 0 no problems · 1 problems found · 3 not initialized
 Usage
   hs login [flags]
 
-Shows a one-time code and opens hindsight.dev/device. Approve it
-in the browser where you are signed in. The token is stored in
-the system keychain. Nothing from your repos is sent.
+Shows a one-time code and opens the server's device page. Approve
+it in the browser where you are signed in. The server is the
+HINDSIGHT_API URL (no default yet). The token is stored in
+~/.config/hindsight/credentials (mode 600) and is only sent to
+that server. Nothing from your repos is sent.
 
 Flags
   --no-browser          Print the link, do not open a browser
-  --workspace <slug>    Pick the workspace (default: your last)
   --token-stdin         Read a CI token from stdin instead
 
 Related
@@ -320,7 +321,8 @@ Related
 
 Examples
   hs login
-  echo "$HS_TOKEN" | hs login --token-stdin
+  HINDSIGHT_API=http://127.0.0.1:8788/api/v1 hs login
+  hs login --token-stdin < token.txt
 
 Exit codes: 0 ok · 4 code expired or denied · 5 network
 `,
@@ -376,3 +378,5 @@ Examples
 Exit codes: 0 ok · 2 unknown key or bad value · 3 not initialized
 `,
 }
+
+func init() { helpTexts["logout"], helpTexts["whoami"] = helpTexts["login"], helpTexts["login"] }

@@ -36,7 +36,7 @@ func newTestRepo(t *testing.T) *testRepo {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tr.home, ".cache"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tr.home, ".gitconfig"))
 	t.Setenv("NO_COLOR", "1")
-	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID"} {
+	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "HINDSIGHT_API", "HS_TOKEN"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -693,15 +693,3 @@ func TestHelpAndVersionCommands(t *testing.T) {
 }
 
 // --- privacy: the free CLI must not be able to reach the network ---
-
-func TestNoNetworkPackages(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", ".").Output()
-	if err != nil {
-		t.Skip("go list:", err)
-	}
-	for _, p := range strings.Fields(string(out)) {
-		if p == "net/http" || p == "net" || strings.HasPrefix(p, "net/http/") {
-			t.Fatalf("hs imports %s; the CLI must work with zero network", p)
-		}
-	}
-}

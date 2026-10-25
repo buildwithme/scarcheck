@@ -16,12 +16,12 @@ import (
 
 // Check is one entry of a lesson's checks list. Exactly one kind is set.
 type Check struct {
-	FileAbsent   []string `yaml:"file-absent,flow,omitempty"`
-	Grep         string   `yaml:"grep,omitempty"`
-	Paths        []string `yaml:"paths,flow,omitempty"` // grep only; empty means every file
-	Command      string   `yaml:"command,omitempty"`
-	BlockCommand string   `yaml:"block-command,omitempty"`
-	Instead      string   `yaml:"instead,omitempty"`
+	FileAbsent   []string `yaml:"file-absent,flow,omitempty" json:"file-absent,omitempty"`
+	Grep         string   `yaml:"grep,omitempty" json:"grep,omitempty"`
+	Paths        []string `yaml:"paths,flow,omitempty" json:"paths,omitempty"` // grep only; empty means every file
+	Command      string   `yaml:"command,omitempty" json:"command,omitempty"`
+	BlockCommand string   `yaml:"block-command,omitempty" json:"block-command,omitempty"`
+	Instead      string   `yaml:"instead,omitempty" json:"instead,omitempty"`
 }
 
 func (c Check) Kind() string {
@@ -54,15 +54,15 @@ func (c Check) Arg() string {
 }
 
 type ProofStep struct {
-	Commit string `yaml:"commit"`
-	Result string `yaml:"result"`
+	Commit string `yaml:"commit" json:"commit"`
+	Result string `yaml:"result" json:"result"`
 }
 
 type Proof struct {
-	Before     ProofStep `yaml:"before,flow"`
-	After      ProofStep `yaml:"after,flow"`
-	VerifiedAt string    `yaml:"verified_at"`
-	HS         string    `yaml:"hs,omitempty"`
+	Before     ProofStep `yaml:"before,flow" json:"before"`
+	After      ProofStep `yaml:"after,flow" json:"after"`
+	VerifiedAt string    `yaml:"verified_at" json:"verified_at"`
+	HS         string    `yaml:"hs,omitempty" json:"hs,omitempty"`
 }
 
 type Evidence struct {
@@ -83,6 +83,7 @@ type Lesson struct {
 	LearnedBy      string     `yaml:"learned_by,omitempty"`
 	ReviewAfter    string     `yaml:"review_after,omitempty"`
 	ArchivedReason string     `yaml:"archived_reason,omitempty"`
+	ConflictsWith  []string   `yaml:"conflicts_with,flow,omitempty"` // set by sync from the server
 
 	Body string `yaml:"-"` // the why, then a "Fix:" line
 	Path string `yaml:"-"`

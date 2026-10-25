@@ -2,7 +2,7 @@
 
 Lessons, not memories, for AI coding agents. `hs` turns a correction or a fix into a lesson with a check. It catches repeats in pre-commit, CI and agent hooks, and it writes the lessons into every agent's rules file.
 
-Everything here runs locally with zero network. Transcripts and code never leave your machine. Spec: `../design/cli/cli.md`. Architecture: `../docs/ARCHITECTURE.md`.
+Everything except `login`, `logout`, `whoami` and `sync` runs locally with zero network, and those four run only when you type them. Transcripts and code never leave your machine. Spec: `../design/cli/cli.md`. Architecture: `../docs/ARCHITECTURE.md`.
 
 ## Build and test
 
@@ -25,6 +25,8 @@ hs check [--staged | --base <ref> | --all] [--lesson id] [--ci] [--format text|j
 hs compile [--check] [--force] [--dry-run]
 hs version | hs help <command> | hs <command> --help
 hs hooks install|uninstall [claude-code codex pre-commit] [--scope ...] [--dry-run]
+HINDSIGHT_API=<server>/api/v1 hs login [--no-browser | --token-stdin] | hs logout [--all-devices] | hs whoami
+hs sync [pull | push] [--dry-run] [--prefer local|remote <id>] [--no-compile]
 ```
 
 - **Verified or nothing.** A lesson is verified only when its check fails on the commit before the fix and passes after it. Otherwise it stays a draft (HS010), and drafts are never compiled. A guard is proven only by replaying the bad command a session recorded, so `--guard` needs `--from-session`; with `--from-commit` the guard is kept in `proposed_checks` (it never blocks) while the other checks verify.
@@ -39,13 +41,14 @@ hs hooks install|uninstall [claude-code codex pre-commit] [--scope ...] [--dry-r
   - `hs:allow L-123 <reason>` typed by the user is a one-time grant, signed with a key in `os.UserConfigDir()/hindsight/allow.key` (`~/.config` on Linux, `~/Library/Application Support` on macOS) and taken under a file lock. A missing or damaged key allows nothing. Agent edits under `.hindsight/state/` are refused, and so are the obvious agent commands that reach it or the key (paths are cleaned, so `.hindsight//state` counts); the key's signature, not that list, is what stops a forged grant. `guards.agent_allow` is read from the committed `config.toml` only.
   - Uninstall restores a settings file byte for byte when it is unchanged since install, and deletes it if install created it. Otherwise it removes only Hindsight's entries. A backup is a copy of the whole settings file, `env` secrets included; backups are 0600 in the git-ignored `.hindsight/state/hook-backups/`.
 - **Links.** A rules file, `.husky/pre-commit` or a project settings file that is a symlink is followed when it points inside the repo, and refused (HS020) when it points outside it. Lesson text is folded onto one line, so it cannot add a line to a rules file.
+- **Sync** (contract: `../docs/SYNC-API.md`). Only package `cli/cloud` imports `net/http`, and only the four account commands call it; hooks, `check` and `compile` cannot reach the network (a test enforces both). `login` uses the device flow and stores the token in `os.UserConfigDir()/hindsight/credentials` (0600); `HS_TOKEN` overrides it for CI. A token is only sent to the server it was issued by, over https (plain http only to 127.0.0.1/localhost). `sync` sends verified and archived lessons, never drafts: the rule, checks, scope, evidence as `{commit, agent, turn}` (the session id is dropped), and `repo` from the git origin. `--dry-run` prints every request body and sends nothing. Pull writes `.hindsight/lessons/<id>.md` after validating it, keeps a lesson you changed locally, removes one deleted on the server unless you changed it, and recompiles. A same-field edit on both sides stops with HS031 (exit 5) until `--prefer local|remote <id>`. State: `.hindsight/state/sync.json`.
 - **Errors** follow the spec: `✗ message`, cause, `› fix`, and a code (HS001 to HS099). A crash writes a report and exits 10. Ctrl-C exits 130 and leaves no half-written file.
 
 ## Not built yet
 
-These print `HS001 not built yet` and exit 2: `review`, `sync`, `login`/`logout`/`whoami`, `status`, `doctor`, `config`, `upgrade`, `learn --from-pr`, `check --fix`, sarif/junit output, `hooks install ci`, `hooks test`, `--statusline`, `lessons edit/export/import`, `lessons ls --repo/--all`, `init --link`.
+These print `HS001 not built yet` and exit 2: `review`, `sync status`, `status`, `doctor`, `config`, `upgrade`, `learn --from-pr`, `check --fix`, sarif/junit output, `hooks install ci`, `hooks test`, `--statusline`, `lessons edit/export/import`, `lessons ls --repo/--all`, `init --link`.
 
-Also not built: a guard index and an internal hook deadline (hooks parse the lessons on every call), a baseline for violations already at `HEAD` (such a lesson is verified but held back from rules files, and `hs check --all` reports the violations until they are fixed), the `[e]dit` choice in the save prompt, `hooks.quiet`, `hooks.digest_budget`, `hooks.notify`, the pause after three ignored suggestions, and the HS021/HS040 warning codes. `--offline` is accepted and does nothing: nothing here uses the network.
+Also not built: a guard index and an internal hook deadline (hooks parse the lessons on every call), a baseline for violations already at `HEAD` (such a lesson is verified but held back from rules files, and `hs check --all` reports the violations until they are fixed), the `[e]dit` choice in the save prompt, `hooks.quiet`, `hooks.digest_budget`, `hooks.notify`, the pause after three ignored suggestions, and the HS021/HS040 warning codes. `--offline` makes the four network commands refuse. Sync does not send hit counts (`POST /events`), does not delete on the server a lesson you deleted locally, and does not renumber on `id_taken` (it warns). There is no default server URL until the production URL is settled: set `HINDSIGHT_API`.
 
 ## Known shortcuts
 
@@ -57,4 +60,6 @@ Each one is marked in the code as `shortcut: <limit>, <when to upgrade>`.
 - Command timeouts are macOS and Linux only.
 - `init` imports existing rules from bullet lines only.
 - `.hindsight/state/hooks.jsonl` is never rotated.
+- The sync token is a 0600 file, not the OS keychain. Upgrade with the keychain.
+- Pulled personal-scope lessons are written to `.hindsight/lessons/` like the rest, so they can be committed. Upgrade: a git-ignored personal folder.
 - An agent running as your OS user could still read the allow key by indirect means. An OS keychain is the upgrade.

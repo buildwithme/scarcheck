@@ -1,5 +1,6 @@
 // Command hs is the Hindsight CLI: lessons, not memories, for AI coding agents.
-// Spec: design/cli/cli.md. Everything here runs locally; nothing is sent anywhere.
+// Spec: design/cli/cli.md. Everything runs locally; only login, logout, whoami and sync
+// use the network (package cloud), and only when you run them.
 package main
 
 import (
@@ -26,15 +27,17 @@ type command func(g *Global, args []string) (any, *HSError)
 var commands = map[string]command{
 	"init": cmdInit, "learn": cmdLearn, "check": cmdCheck, "compile": cmdCompile,
 	"lessons": cmdLessons, "hooks": cmdHooks, "hook": cmdHook,
+	"login": cmdLogin, "logout": cmdLogout, "whoami": cmdWhoami, "sync": cmdSync,
 }
 
-var later = []string{"review", "sync", "login", "logout", "whoami", "status", "doctor", "config", "upgrade"}
+var later = []string{"review", "status", "doctor", "config", "upgrade"}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) (exit int) {
+	resetNetwork()
 	hookCall := false
 	defer func() {
 		if hookCall && exit != 2 {
@@ -70,7 +73,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		case a == "--no-input":
 			u.noInput = true
 		case a == "--offline":
-			// Accepted for scripts. Every built command already works without a network.
+			offline = true // only login, logout, whoami and sync would use the network
 		case a == "-q" || a == "--quiet":
 			u.quiet = true
 		case a == "-v" || a == "--verbose":
@@ -257,7 +260,7 @@ func usageErr(msg string, fix ...string) *HSError {
 
 func notBuilt(what string) *HSError {
 	return &HSError{Code: "HS001", Exit: 2, Message: what + " is not built yet",
-		Why: "This version (" + version + ") ships init, learn, check, compile, lessons and hooks.",
+		Why: "This version (" + version + ") ships init, learn, check, compile, lessons, hooks, login, logout, whoami and sync.",
 		Fix: []string{"See what works: hs --help"}}
 }
 
