@@ -164,8 +164,8 @@ func TestSyncPushResponses(t *testing.T) {
 			}},
 		{"bad_rev", 409, map[string]any{"code": "bad_rev"}, 2,
 			func(t *testing.T, tr *testRepo, fc *fakeCloud, out, errb string) {
-				if len(fc.puts) != 2 {
-					t.Fatalf("bad_rev: want a retry, got %d", len(fc.puts))
+				if len(fc.puts) != 1 { // a first push sent no If-Match: nothing to drop (R6-N8)
+					t.Fatalf("bad_rev without a rev: want a skip, got %d puts", len(fc.puts))
 				}
 			}},
 		{"422", 422, map[string]any{"code": "invalid", "detail": "rule: too long\x1b]52;c;eA==\x07"}, 2,

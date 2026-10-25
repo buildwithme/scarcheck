@@ -1213,7 +1213,7 @@ func touchesState(s string) bool {
 	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
 		w = strings.ToLower(path.Clean(w)) // macOS volumes ignore letter case: .Hindsight/State is .hindsight/state
 		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") ||
-			(strings.Contains(w, "hindsight/") && strings.ContainsAny(w, "*?[")) {
+			keyGlob.MatchString(w) {
 			return true
 		}
 		inDir = inDir || w == ".hindsight" || strings.HasSuffix(w, "/.hindsight")
@@ -1225,11 +1225,27 @@ func touchesState(s string) bool {
 // lockedFile: a path an edit tool may not write: the sign-in token, the allow key, or .hindsight/state.
 // Compared without letter case: on a default macOS volume .../Hindsight/Credentials is the same
 // file as .../hindsight/credentials (on Linux this only refuses a few more odd names).
+// An existing file is also compared by inode: another Unicode form of the name (APFS ignores
+// it), or a link to the token, is the same file.
 func lockedFile(p string) bool {
 	fold := func(p string) string { return strings.ToLower(filepath.ToSlash(filepath.Clean(p))) }
 	s := fold(p)
-	return s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/")
+	if s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/") {
+		return true
+	}
+	if a, err := os.Stat(p); err == nil {
+		for _, k := range []string{credsPath(), allowKeyPath()} {
+			if b, err := os.Stat(k); err == nil && os.SameFile(a, b) {
+				return true
+			}
+		}
+	}
+	return false
 }
+
+// keyGlob is a glob in a hindsight/ folder itself (~/.config/hindsight/*.key), next to the
+// token and the allow key; a glob deeper down (a Hindsight/cli/*.go checkout) is fine.
+var keyGlob = regexp.MustCompile(`hindsight/[^/]*[*?[]`)
 
 var (
 	agentEnvRe = regexp.MustCompile(`CLAUDE_CODE_CHILD_SESSION|CODEX_THREAD_ID|\benv\s+(?:-[a-zA-Z]*[iu]|-(?:\s|$)|--ignore-environment|--unset)`)

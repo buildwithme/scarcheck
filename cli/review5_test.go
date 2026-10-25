@@ -51,9 +51,11 @@ func TestSync428SameEvidenceIsConflict(t *testing.T) {
 	tr, fc := syncRepo(t)
 	t.Setenv("HS_TOKEN", "hs_dev_secret")
 	fc.mu.Lock()
-	fc.put("L-001", map[string]any{"rule": "Use pnpm 9", "scope": "repo", "repo": "acme/web", "status": "verified",
+	fc.put("L-001", map[string]any{"rule": "Use pnpm 9", "scope": "repo", "repo": "acme/web", "status": "verified", "learned_by": "alex@example.com",
 		"evidence": []any{map[string]any{"commit": "abc1234"}}}, 2, "sam@example.com")
 	fc.mu.Unlock()
+	p := ".hindsight/lessons/L-001.md"
+	tr.write(p, strings.Replace(tr.read(p), "scope: repo\n", "scope: repo\nlearned_by: alex@example.com\n", 1))
 	_, errb := tr.hs(5, "sync")
 	if !strings.Contains(errb, "HS031") || fc.lessons["L-001"]["rule"] != "Use pnpm 9" {
 		t.Fatalf("%v\n%s", fc.lessons["L-001"], errb)
@@ -128,9 +130,9 @@ func TestPersonalLearnedHereIsNotEchoed(t *testing.T) {
 	t.Setenv("HS_TOKEN", "hs_dev_secret")
 	tr.lesson("L-003", "rule: Mine\nscope: personal\nstatus: verified\nchecks:\n  - file-absent: [z.lock]\n")
 	tr.hs(0, "sync")
-	_, errb := tr.hs(0, "sync")
-	if strings.Contains(errb, "Pulled") {
-		t.Fatalf("echoed:\n%s", errb)
+	out, errb := tr.hs(0, "sync")
+	if strings.Contains(out+errb, "Pulled") {
+		t.Fatalf("echoed:\n%s%s", out, errb)
 	}
 	if _, err := os.Stat(filepath.Join(personalDir("acme"), "L-003.md")); err == nil {
 		t.Fatal("written to the personal folder too")
@@ -218,7 +220,9 @@ func TestRepoSlugFixtureAcceptRefuse(t *testing.T) {
 		Accept, Refuse []string
 		Remotes        []struct{ Remote, Slug string }
 	}
-	json.Unmarshal(raw, &f)
+	if err := json.Unmarshal(raw, &f); err != nil || len(f.Accept) == 0 || len(f.Refuse) == 0 {
+		t.Fatalf("fixture: %v", err)
+	}
 	refused := map[string]bool{}
 	for _, s := range f.Refuse {
 		refused[s] = true
@@ -261,8 +265,8 @@ func fixtureText(t *testing.T, e string) string {
 // The CLI and the server share docs/testdata/hidden-chars.json.
 func TestHiddenCharsFixture(t *testing.T) {
 	raw, err := os.ReadFile("../docs/testdata/hidden-chars.json")
-	if os.IsNotExist(err) {
-		t.Skip("docs/testdata/hidden-chars.json not there yet")
+	if err != nil {
+		t.Fatal(err) // shared with the server: a missing file is a failure, not a skip
 	}
 	var f struct{ Refuse, Accept []string }
 	if err := json.Unmarshal(raw, &f); err != nil || len(f.Refuse) == 0 {
@@ -327,7 +331,7 @@ func TestWireBodyCountsCharacters(t *testing.T) {
 // R5-N4: a 429 while polling for the token slows down and keeps polling.
 func TestLogin429KeepsPolling(t *testing.T) {
 	tr, fc := syncRepo(t)
-	fc.tok429 = 1
+	fc.tok429 = 4 // more than cloud.Do's three waits: the poll loop itself keeps going
 	if out, _ := tr.hs(0, "login", "--no-browser"); !strings.Contains(out, "Signed in") {
 		t.Fatal(out)
 	}
@@ -338,7 +342,7 @@ func TestSync404IsSignIn(t *testing.T) {
 	tr, fc := syncRepo(t)
 	t.Setenv("HS_TOKEN", "hs_dev_secret")
 	fc.page = func(w http.ResponseWriter, since int) bool {
-		problem(w, 404, map[string]any{"detail": "No such workspace."})
+		problem(w, 404, map[string]any{"code": "no_workspace", "detail": "No such workspace."})
 		return true
 	}
 	_, errb := tr.hs(4, "sync")
@@ -347,7 +351,7 @@ func TestSync404IsSignIn(t *testing.T) {
 	}
 	fc.page = nil
 	fc.putHook = func(w http.ResponseWriter, id string, raw []byte) bool {
-		problem(w, 404, map[string]any{"detail": "No such workspace."})
+		problem(w, 404, map[string]any{"code": "no_workspace", "detail": "No such workspace."})
 		return true
 	}
 	if _, errb := tr.hs(4, "sync"); !strings.Contains(errb, "HS004") || len(fc.puts) != 1 {

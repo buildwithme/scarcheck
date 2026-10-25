@@ -255,8 +255,9 @@ Examples
   hs sync --prefer local L-142
 
 Exit codes: 0 ok · 1 local state is a link (HS020)
-            2 usage, or a lesson was not pushed · 3 not initialized
-            4 sign in or plan needed · 5 network, rate limit or sync conflict
+            2 usage, a lesson was not pushed, or the server refused the pull
+            3 not initialized · 4 sign in or plan needed
+            5 network, rate limit or sync conflict
 `,
 	"hooks": `hs hooks - install agent, pre-commit and CI hooks
 
@@ -323,6 +324,7 @@ Flags
 
 Related
   hs logout             Sign out, revoke this device's token
+                        (an API key is only forgotten here)
   hs logout --all-devices
   hs whoami             Account, workspace, plan and device
 
@@ -331,7 +333,9 @@ Examples
   HINDSIGHT_API=http://127.0.0.1:8788/api/v1 hs login
   hs login --token-stdin < token.txt
 
-Exit codes: 0 ok · 4 code expired or denied · 5 network
+Exit codes: 0 ok · 2 agent shell, empty stdin, or signed in to another server
+            4 code expired or denied, bad token, unknown workspace
+            5 network, rate limit, or no API at HINDSIGHT_API
 `,
 	"status": `hs status - what applies here, what was caught, what needs you
 

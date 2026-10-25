@@ -380,7 +380,8 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	subject, _ := git(r.Root, "log", "-1", "--format=%s", rp.after)
 	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), subject)
 	l.Evidence[0].Commit += " " + subject
-	if rule == "" {
+	fromSubject := rule == ""
+	if fromSubject {
 		rule = ruleFromText(subject)
 	}
 	if fix == "" {
@@ -388,12 +389,19 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	l.Rule = redact(rule)
 	fix = redact(fix)
-	for _, t := range []struct{ name, s string }{{"rule", l.Rule}, {"fix text", fix}} {
-		if at := hiddenAt(t.s, false, true); at != "" { // a pasted soft hyphen would only show up as a skipped push
-			return nil, usageErr("The "+t.name+" has a hidden character, "+at, "Retype it, or paste it as plain text")
-		}
-	}
 	l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\nFix: " + fix
+	// Check what hs sync sends (a pasted soft hyphen would only show up as a skipped push).
+	// wireBody drops the subject lines, so an emoji in a commit subject never blocks.
+	if at := hiddenAt(l.Rule, false, true); at != "" {
+		hint := "Retype it, or paste it as plain text"
+		if fromSubject {
+			hint = "The rule comes from the commit subject: pass --rule \"<text>\""
+		}
+		return nil, usageErr("The rule has a hidden character, "+at, hint)
+	}
+	if at := hiddenAt(wireBody(l), true, true); at != "" {
+		return nil, usageErr("The fix text has a hidden character, "+at, "Retype it, or paste it as plain text")
+	}
 	u.Line("%s Rule        %s", u.sym("✓"), l.Rule)
 	u.Line("%s Fix text    %s", u.sym("✓"), fix)
 	for _, c := range checks {
