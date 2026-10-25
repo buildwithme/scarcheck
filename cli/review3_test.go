@@ -399,13 +399,20 @@ func TestPulledPersonalLessonStaysOutsideRepo(t *testing.T) {
 // R3-N7: only a hosted remote gives a slug; a local path never leaves the machine.
 func TestRepoSlug(t *testing.T) {
 	for in, want := range map[string]string{
-		"git@github.com:Acme/Web.git":          "acme/web",
-		"https://github.com/acme/web":          "acme/web",
-		"ssh://git@host.example:22/acme/web/":  "acme/web",
-		"https://gitlab.com/group/sub/web.git": "sub/web",
-		"/Users/alex/mirrors/web.git":          "",
-		"../web":                               "",
-		"file:///srv/git/acme/web.git":         "",
+		"git@github.com:Acme/Web.git":             "acme/web",
+		"https://GitHub.com/acme/web":             "acme/web",
+		"ssh://git@git.Acme.io:2222/web/App.git/": "git.acme.io/web/app",
+		"git@gitlab.com:acme/api.git":             "gitlab.com/acme/api",
+		"https://gitlab.com/group/sub/web.git":    "", // a subgroup is refused, not shortened
+		"ssh://git@host.example:22/acme/web/":     "", // private names stay here
+		"git@build.local:acme/web.git":            "",
+		"ssh://git@10.0.0.5/acme/web.git":         "",
+		"http://localhost:3000/acme/web.git":      "",
+		"https://github.com/acme/..":              "",
+		"ssh://alex@nas.lan/home/alex/web.git":    "",
+		"/Users/alex/mirrors/web.git":             "",
+		"../web":                                  "",
+		"file:///srv/git/acme/web.git":            "",
 	} {
 		if got := hostedSlug(in); got != want {
 			t.Errorf("hostedSlug(%q) = %q, want %q", in, got, want)

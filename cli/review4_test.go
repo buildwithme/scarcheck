@@ -45,7 +45,7 @@ func TestSyncIdTakenIsAClash(t *testing.T) {
 		return true
 	}
 	out, errb := tr.hs(2, "sync")
-	if len(fc.puts) != 1 || !strings.Contains(errb, "Renumber yours") || strings.Contains(out, "Up to date") {
+	if len(fc.puts) != 1 || !strings.Contains(errb, "belongs to another repo") || !strings.Contains(errb, "Renumber yours") || strings.Contains(out, "Up to date") {
 		t.Fatalf("id_taken: %d puts\n%s%s", len(fc.puts), out, errb)
 	}
 }
@@ -58,8 +58,9 @@ func TestSyncPushRefusals(t *testing.T) {
 		exit   int
 		want   string
 	}{
-		{403, map[string]any{"code": "scope", "detail": "Read-only key."}, 4, "This key cannot write lessons"},
-		{403, map[string]any{"code": "role", "detail": "Members cannot."}, 2, "HS001"},
+		{403, map[string]any{"code": "scope", "detail": "An API key never writes personal lessons."}, 2, "An API key never writes personal lessons."},
+		{403, map[string]any{"code": "role", "detail": "Members cannot."}, 2, "Members cannot."},
+		{403, map[string]any{"code": "wrong_workspace", "detail": "Not this workspace."}, 4, "HS004"},
 		{302, map[string]any{}, 5, "redirect"},
 	} {
 		tr, fc := syncRepo(t)
@@ -207,5 +208,30 @@ func TestSyncStateLinkIsHS020(t *testing.T) {
 	os.Symlink(filepath.Join(t.TempDir(), "x.json"), filepath.Join(tr.root, ".hindsight/state/sync.json"))
 	if _, errb := tr.hs(1, "sync"); !strings.Contains(errb, "HS020") || !strings.Contains(errb, "Delete the link") {
 		t.Fatalf("linked sync.json:\n%s", errb)
+	}
+}
+
+// Web-3: commits on the wire are shas only; a hand-written ref is dropped, not sent to be refused.
+func TestWireCommitsAreShas(t *testing.T) {
+	l := &Lesson{Rule: "x", Evidence: []Evidence{{Commit: "ABC1234 fix the build"}, {Commit: "HEAD~1"}, {Correction: "Codex session 3f2a, turn 2"}},
+		Proof: &Proof{Before: ProofStep{Commit: "abc1234", Result: "fail"}, After: ProofStep{Commit: "main", Result: "pass"}}}
+	w := toWire(l, "acme/web")
+	if len(w.Evidence) != 2 || w.Evidence[0].Commit != "abc1234" || w.Evidence[1].Commit != "" || w.Evidence[1].Agent != "Codex" || w.Proof != nil {
+		t.Fatalf("%+v proof %+v", w.Evidence, w.Proof)
+	}
+	l.Proof.After.Commit = "DEF5678"
+	if w := toWire(l, "acme/web"); w.Proof == nil || w.Proof.After.Commit != "def5678" || l.Proof.After.Commit != "DEF5678" {
+		t.Fatalf("proof %+v", w.Proof)
+	}
+}
+
+// Web-3: a GitLab remote syncs as host/owner/name.
+func TestSyncSendsHostSlug(t *testing.T) {
+	tr, fc := syncRepo(t)
+	t.Setenv("HS_TOKEN", "hs_dev_secret")
+	tr.git("remote", "set-url", "origin", "git@gitlab.com:Acme/Web.git")
+	tr.hs(0, "sync")
+	if len(fc.puts) != 1 || !strings.Contains(fc.puts[0], `"repo":"gitlab.com/acme/web"`) {
+		t.Fatalf("puts: %v", fc.puts)
 	}
 }
