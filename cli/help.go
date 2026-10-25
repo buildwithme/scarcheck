@@ -233,7 +233,9 @@ Usage
   hs sync [status | pull | push] [flags]
 
 With no subcommand, pulls then pushes. Sends lesson text and
-metadata only. Never source code, diffs or transcripts.
+metadata only: the rule, why, fix text and checks, and commits by
+sha only (never their subjects). Never source code, diffs or
+transcripts. Needs an origin remote on a host like GitHub.
 
 Subcommands
   status                 Not built yet
@@ -247,7 +249,7 @@ Flags
 
 Examples
   hs sync
-  hs sync status
+  hs sync --dry-run
   hs sync --prefer local L-142
 
 Exit codes: 0 ok · 2 usage · 3 not initialized
@@ -307,8 +309,10 @@ Usage
 Shows a one-time code and opens the server's device page. Approve
 it in the browser where you are signed in. The server is the
 HINDSIGHT_API URL (no default yet). The token is stored in
-~/.config/hindsight/credentials (mode 600) and is only sent to
-that server. Nothing from your repos is sent.
+~/Library/Application Support/hindsight/credentials on macOS and
+~/.config/hindsight/credentials on Linux (mode 600), and is only
+sent to that server. Nothing from your repos is sent. Agents
+cannot run hs login or hs logout.
 
 Flags
   --no-browser          Print the link, do not open a browser

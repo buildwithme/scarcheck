@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -44,21 +47,22 @@ type Allowed struct {
 }
 
 type checkRun struct {
-	tree      Tree
-	files     []string
-	staged    bool
-	dir       string        // where command checks run
-	timeout   time.Duration // per command check
-	commands  bool          // run command checks at all
-	ci        bool          // run commands even if this machine has not trusted them
-	trusted   map[string]bool
-	allowEnv  map[string]bool
-	findings  []Finding
-	skipped   []Skipped
-	allowed   []Allowed
-	cantRun   []Skipped // a check that could not run (missing tool, timeout)
-	untrusted []Skipped // command checks not yet trusted on this machine; Reason is the command
-	lessonsOK int
+	tree       Tree
+	files      []string
+	staged     bool
+	dir        string          // where command checks run
+	timeout    time.Duration   // per command check
+	commands   bool            // run command checks at all
+	ci         bool            // run commands of reviewed lessons even if this machine has not trusted them
+	unreviewed map[string]bool // --ci: lesson files that differ from HEAD (pulled or edited)
+	trusted    map[string]bool
+	allowEnv   map[string]bool
+	findings   []Finding
+	skipped    []Skipped
+	allowed    []Allowed
+	cantRun    []Skipped // a check that could not run (missing tool, timeout)
+	untrusted  []Skipped // command checks not yet trusted on this machine; Reason is the command
+	lessonsOK  int
 }
 
 var allowRe = regexp.MustCompile(`hs:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
@@ -81,9 +85,11 @@ func (cr *checkRun) run(l *Lesson) {
 			cr.skipped = append(cr.skipped, Skipped{l.ID, "command", "pre-commit skips command checks (check.precommit_commands)"})
 			continue
 		}
-		if c.Kind() == "command" && !cr.ci && !cr.trusted[commandHash(c.Command)] {
+		if c.Kind() == "command" && (!cr.ci || cr.unreviewed[l.Path]) && !cr.trusted[commandHash(c.Command)] {
 			// A teammate's lesson can bring a new command in with a pull; it runs here only
 			// after someone on this machine has seen it (hs learn or hs lessons verify).
+			// --ci skips this only for lesson files git has unchanged at HEAD: a pull request
+			// reviewed those. A lesson hs sync wrote, or an edited one, needs trust in CI too.
 			cr.untrusted = append(cr.untrusted, Skipped{l.ID, "command", c.Command})
 			continue
 		}
@@ -262,6 +268,9 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	start := time.Now()
 
 	cr := &checkRun{dir: r.Root, allowEnv: map[string]bool{}, commands: true, ci: f.has("ci"), trusted: r.trustedCommands()}
+	if cr.ci {
+		cr.unreviewed = unreviewedLessons(r)
+	}
 	cr.timeout = time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond
 	if t := f.str("timeout", ""); t != "" {
 		n, err := strconv.Atoi(t)
@@ -498,9 +507,39 @@ func writeStepSummary(fs []Finding, stats string) {
 	}
 }
 
+// unreviewedLessons lists lesson files that are untracked or differ from HEAD.
+// If git cannot tell, every lesson counts as unreviewed.
+func unreviewedLessons(r *Repo) map[string]bool {
+	m := map[string]bool{}
+	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--", ".hindsight/lessons")
+	if err != nil || !hasHead(r.Root) {
+		ls, _ := r.loadLessons()
+		for _, l := range ls {
+			m[l.Path] = true
+		}
+		return m
+	}
+	for _, e := range zsplit(out) {
+		if len(e) > 3 {
+			m[filepath.Join(r.Root, e[3:])] = true
+		}
+	}
+	return m
+}
+
 // --- trust on first use for command checks: .hindsight/state/trusted.jsonl, local only ---
 
-func commandHash(cmd string) string { return sha256hex([]byte(cmd)) }
+// commandHash is keyed by this user's allow key: a trusted.jsonl from git, or a line an
+// agent appended without the key, trusts nothing. "" (no key) trusts nothing either.
+func commandHash(cmd string) string {
+	key := allowKey()
+	if key == nil {
+		return ""
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(cmd))
+	return hex.EncodeToString(m.Sum(nil))
+}
 
 type trustRecord struct {
 	SHA256 string `json:"sha256"`
@@ -508,7 +547,11 @@ type trustRecord struct {
 
 func (r *Repo) trustedCommands() map[string]bool {
 	m := map[string]bool{}
-	readJSONL(r.dir("state", "trusted.jsonl"), func(t trustRecord) { m[t.SHA256] = true })
+	readJSONL(r.dir("state", "trusted.jsonl"), func(t trustRecord) {
+		if t.SHA256 != "" {
+			m[t.SHA256] = true
+		}
+	})
 	return m
 }
 
@@ -516,7 +559,7 @@ func (r *Repo) trustedCommands() map[string]bool {
 func (r *Repo) trust(checks []Check) {
 	have := r.trustedCommands()
 	for _, c := range checks {
-		if h := commandHash(c.Command); c.Kind() == "command" && !have[h] {
+		if h := commandHash(c.Command); c.Kind() == "command" && h != "" && !have[h] {
 			appendJSONL(r.dir("state", "trusted.jsonl"), trustRecord{h})
 			have[h] = true
 		}

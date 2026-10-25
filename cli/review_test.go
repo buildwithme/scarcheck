@@ -438,7 +438,13 @@ func TestCheckFormatsAndTrust(t *testing.T) {
 	if fileExists(filepath.Join(tr.root, "pwned.txt")) {
 		t.Fatal("an untrusted command ran")
 	}
-	tr.hs(1, "check", "--ci") // CI is a clean machine: it runs
+	// R3-M1: --ci runs it only once a pull request reviewed it (tracked, unchanged at HEAD).
+	if _, se := tr.hs(0, "check", "--ci"); !strings.Contains(se, "has not run before") || fileExists(filepath.Join(tr.root, "pwned.txt")) {
+		t.Fatalf("--ci ran an uncommitted command check:\n%s", se)
+	}
+	tr.git("add", ".hindsight/lessons")
+	tr.git("commit", "-qm", "L-002")
+	tr.hs(1, "check", "--ci", "--all")
 	os.Remove(filepath.Join(tr.root, "pwned.txt"))
 	ls, _ := tr.repo().loadLessons()
 	for _, l := range ls {
@@ -594,6 +600,7 @@ func TestGuardSegmentsReview(t *testing.T) {
 		"echo a\nnpm i", "echo `npm i`", "cat <(npm i)", "true || npm   install", "! npm i",
 		"sleep 1 & npm i x", "for p in a; do npm i $p; done", "nice npm i", "if false; then :; else npm i; fi",
 		"cat <<< x\nnpm i", "bash <<EOF\nnpm i\nEOF", "cat <<EOF\nx\nEOF\nnpm i",
+		"cat <<EOF | sh\nnpm i\nEOF",
 	} {
 		if _, loc := matchSegment(re, c); loc == nil {
 			t.Errorf("missed %q", c)

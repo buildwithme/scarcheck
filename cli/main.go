@@ -348,6 +348,9 @@ func handleInterrupt(u *UI) func() {
 		}
 		cancelMu.Unlock()
 		writeMu.Lock() // let a write in flight finish; no further write starts
+		if u.errTTY {
+			fmt.Fprint(u.err, "\r\x1b[2K\x1b[?25h") // clear a spinner line and show the cursor it hid
+		}
 		if wrote == 0 {
 			fmt.Fprintln(u.err, "Cancelled. Nothing was written.")
 		} else {

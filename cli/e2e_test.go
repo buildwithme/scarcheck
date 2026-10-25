@@ -101,7 +101,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("learn:\n%s", out)
 	}
 	parent := strings.TrimSpace(sh("git", "rev-parse", "--short=7", "HEAD^"))
-	if b, _ := os.ReadFile(filepath.Join(repo, ".hindsight/lessons/L-002.md")); !strings.Contains(string(b), "before: {commit: "+parent+", result: fail}") {
+	if b, _ := os.ReadFile(filepath.Join(repo, ".hindsight/lessons/L-002.md")); !strings.Contains(strings.ReplaceAll(string(b), `"`, ""), "before: {commit: "+parent+", result: fail}") { // an all-digit sha is quoted
 		t.Fatalf("proof.before should be the parent %s:\n%s", parent, b)
 	}
 	// A check that never caught the mistake stays a draft (HS010, exit 1).

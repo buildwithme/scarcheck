@@ -847,10 +847,13 @@ func (a allowance) sign(key []byte) string {
 // so two parallel tool calls never use the same grant.
 func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) error {
 	p := r.dir("state", "allowances.jsonl")
+	if err := stateLink(p); err != nil {
+		return err
+	}
 	if err := ensureDir(filepath.Dir(p)); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -1181,7 +1184,8 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 	return "", nil
 }
 
-// touchesState is true for a command that reaches Hindsight's local record or the allow key.
+// touchesState is true for a command that reaches Hindsight's local record, the allow key
+// or the sign-in token.
 // Each word is cleaned first, so .hindsight//state and ./.hindsight/./state count, and
 // "cd .hindsight && cat state/x" or a glob like ~/.config/hindsight/*.key does too.
 // shortcut: catches the obvious spellings, not every path a shell can build; the key's
@@ -1190,7 +1194,7 @@ func touchesState(s string) bool {
 	inDir, stateWord := false, false
 	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
 		w = path.Clean(w)
-		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") ||
+		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") ||
 			(strings.Contains(w, "hindsight/") && strings.ContainsAny(w, "*?[")) {
 			return true
 		}
@@ -1201,8 +1205,9 @@ func touchesState(s string) bool {
 }
 
 var (
-	heredocRe = regexp.MustCompile(`(^|[^<])<<-?[ \t]*['"]?(\w+)['"]?`) // not <<<, a here-string
-	shellRe   = regexp.MustCompile(`^(?:\S*/)?(?:ba|z|da|k)?sh\b|^(?:source|eval|xargs|\.)\s|^(?:\S*/)?(?:python3?|node|perl|ruby)\b`)
+	agentEnvRe = regexp.MustCompile(`CLAUDE_CODE_CHILD_SESSION|CODEX_THREAD_ID|\benv\s+(?:-[a-zA-Z]*[iu]|-(?:\s|$)|--ignore-environment|--unset)`)
+	heredocRe  = regexp.MustCompile(`(^|[^<])<<-?[ \t]*['"]?(\w+)['"]?`) // not <<<, a here-string
+	shellRe    = regexp.MustCompile(`^(?:\S*/)?(?:ba|z|da|k)?sh\b|^(?:source|eval|xargs|\.)\s|^(?:\S*/)?(?:python3?|node|perl|ruby)\b`)
 )
 
 // dropHeredocs removes heredoc bodies (a commit message that quotes "npm install", say),
@@ -1226,7 +1231,8 @@ func dropHeredocs(cmd string) string {
 		if k := strings.LastIndexAny(head, ";&|\n(`"); k >= 0 {
 			head = head[k+1:]
 		}
-		if shellRe.MatchString(envPre.ReplaceAllString(strings.TrimSpace(head), "")) {
+		// Kept when fed to a shell (bash <<EOF) or piped on (cat <<EOF | sh, ssh host <<EOF ... |).
+		if shellRe.MatchString(envPre.ReplaceAllString(strings.TrimSpace(head), "")) || strings.Contains(cmd[opEnd:opEnd+nl], "|") {
 			from = start
 			continue
 		}
@@ -1261,6 +1267,11 @@ func (h *hookCtx) preToolUse() int {
 	// (HS_ALLOW+=, read HS_ALLOW <<< L-1, env "HS_ALLOW=..."). A script it wrote is caught in hs check.
 	if isShell && strings.Contains(cmd, "HS_ALLOW") && !h.r.Cfg.Guards.AgentAllow {
 		return h.refuse("Hindsight: agents cannot set HS_ALLOW. Ask the user; they can reply: hs:allow <id> <reason>")
+	}
+	// hs check knows an agent by these variables; HS_ALL''OW= gets past the text check above,
+	// so a command that drops them is refused too. shortcut: the obvious spellings only.
+	if isShell && agentEnvRe.MatchString(cmd) && !h.r.Cfg.Guards.AgentAllow {
+		return h.refuse("Hindsight: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this.")
 	}
 	stateMsg := "Hindsight: .hindsight/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
 	if isShell && touchesState(cmd) {

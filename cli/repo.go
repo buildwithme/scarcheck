@@ -148,6 +148,9 @@ func moveAndWrite(path, keep string, data []byte, mode os.FileMode) error {
 }
 
 func writeLocked(path string, data []byte, mode os.FileMode) error {
+	if err := stateLink(path); err != nil {
+		return err
+	}
 	path = followLink(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -180,6 +183,22 @@ func writeLocked(path string, data []byte, mode os.FileMode) error {
 	}
 	if !strings.Contains(filepath.ToSlash(path), "/.hindsight/state/") {
 		wrote++ // the local record is not a file the user asked for
+	}
+	return nil
+}
+
+// stateLink refuses a link at, or as, .hindsight/state: that folder holds only local files,
+// and a link committed there could point a write at ~/.zshrc.
+func stateLink(path string) error {
+	p := filepath.ToSlash(path)
+	i := strings.Index(p, "/.hindsight/state/")
+	if i < 0 {
+		return nil
+	}
+	for _, q := range []string{p[:i] + "/.hindsight/state", p} {
+		if fi, err := os.Lstat(filepath.FromSlash(q)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a link; .hindsight/state holds only local files", q)
+		}
 	}
 	return nil
 }
@@ -220,10 +239,13 @@ func (r *Repo) logEvent(e Event) {
 // appendJSONL appends one record. State files hold prompt text and commands, so they are
 // private (0600) and the state folder ignores itself even if .hindsight/.gitignore is gone.
 func appendJSONL(path string, v any) error {
+	if err := stateLink(path); err != nil {
+		return err
+	}
 	if err := ensureDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -242,6 +264,9 @@ func ensureDir(dir string) error {
 	slash := filepath.ToSlash(dir)
 	if i := strings.Index(slash, ".hindsight/state"); i >= 0 {
 		gi := filepath.Join(filepath.FromSlash(slash[:i+len(".hindsight/state")]), ".gitignore")
+		if err := stateLink(gi); err != nil {
+			return err
+		}
 		if _, err := os.Stat(gi); err != nil {
 			return os.WriteFile(gi, []byte("# Local only: prompts, commands and hook logs. Never commit.\n*\n"), 0o600)
 		}
@@ -455,14 +480,14 @@ func nextLessonNumber(r *Repo) int {
 	return n + 1
 }
 
-// realPath resolves symlinks in p, also when p does not exist yet (a file about to be written):
-// the deepest existing parent is resolved and the rest joined back on.
 // insideRoot is true when p, links resolved, is root or under it.
 func insideRoot(root, p string) bool {
 	rel, err := filepath.Rel(realPath(root), realPath(p))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+// realPath resolves symlinks in p, also when p does not exist yet (a file about to be written):
+// the deepest existing parent is resolved and the rest joined back on.
 func realPath(p string) string {
 	rest := ""
 	for d := filepath.Clean(p); ; d = filepath.Dir(d) {
