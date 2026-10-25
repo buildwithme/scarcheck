@@ -156,7 +156,8 @@ func TestFreshCloneKeepsServerDelete(t *testing.T) {
 		if side == "remote" && err == nil {
 			t.Fatal("--prefer remote kept the file")
 		}
-		if side == "local" && (err != nil || fc.lessons["L-001"] == nil || fc.lessons["L-001"]["rev"] != 1) {
+		// rev 2: the tombstone kept rev 1, --prefer local resent with If-Match: 1 (409 deleted).
+		if side == "local" && (err != nil || fc.lessons["L-001"] == nil || fc.lessons["L-001"]["rev"] != 2) {
 			t.Fatalf("--prefer local: %v %v", err, fc.lessons["L-001"])
 		}
 	}
@@ -167,7 +168,9 @@ func TestSSHHangTimesOut(t *testing.T) {
 	tr, _ := syncRepo(t)
 	t.Setenv("HS_TOKEN", "hs_dev_secret")
 	bin := t.TempDir()
-	os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nsleep 30 &\nexec sleep 30\n"), 0o755)
+	pids := filepath.Join(bin, "pids")
+	os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nsleep 30 &\necho $! $$ > "+pids+"\nexec sleep 30\n"), 0o755)
+	t.Cleanup(func() { killPids(pids) })
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	tr.git("remote", "set-url", "origin", "gh-work:acme/web.git")
 	start := time.Now()

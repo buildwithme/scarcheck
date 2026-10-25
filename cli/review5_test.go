@@ -17,6 +17,14 @@ func fakeDelete(fc *fakeCloud, id string) {
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
 	fc.seq++
+	rev := 1
+	if l := fc.lessons[id]; l != nil {
+		rev = l["rev"].(int)
+	}
+	if fc.tomb == nil {
+		fc.tomb = map[string]int{}
+	}
+	fc.tomb[id] = rev // the server keeps the rev in the tombstone (409 deleted)
 	delete(fc.lessons, id)
 	fc.deleted[id] = fc.seq
 }
@@ -85,6 +93,7 @@ func TestSync428NoRemotePreferLocal(t *testing.T) {
 	tr, fc := syncRepo(t)
 	t.Setenv("HS_TOKEN", "hs_dev_secret")
 	tr.hs(0, "sync")
+	n := len(fc.puts) // the first sync pushed already: count from here (R7-S3)
 	fc.mu.Lock()
 	fc.lessons["L-001"]["rule"] = "Use pnpm 9"
 	fc.lessons["L-001"]["rev"] = 5
@@ -96,15 +105,15 @@ func TestSync428NoRemotePreferLocal(t *testing.T) {
 		return true
 	}
 	fc.putHook = func(w http.ResponseWriter, id string, raw []byte) bool {
-		if len(fc.puts) == 1 {
-			problem(w, 409, map[string]any{"code": "conflict", "rev": 5, "detail": id + ": changed on both sides."})
+		if len(fc.puts) == n+1 { // no remote in the 409: only its rev
+			problem(w, 409, map[string]any{"code": "conflict", "hs": "HS031", "base_rev": 1, "rev": 5, "fields": []string{"rule"}, "detail": id + ": changed on both sides."})
 			return true
 		}
 		return false
 	}
 	tr.hs(0, "sync", "--prefer", "local", "L-001")
-	if fc.lessons["L-001"]["rule"] != "Use pnpm, never npm" || fc.lessons["L-001"]["rev"] != 6 {
-		t.Fatalf("%v", fc.lessons["L-001"])
+	if fc.lessons["L-001"]["rule"] != "Use pnpm, never npm" || fc.lessons["L-001"]["rev"] != 6 || len(fc.puts) != n+2 {
+		t.Fatalf("%d puts: %v", len(fc.puts)-n, fc.lessons["L-001"])
 	}
 }
 

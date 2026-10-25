@@ -1213,7 +1213,7 @@ func touchesState(s string) bool {
 	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
 		w = strings.ToLower(path.Clean(w)) // macOS volumes ignore letter case: .Hindsight/State is .hindsight/state
 		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") ||
-			keyGlob.MatchString(w) {
+			keyGlob.MatchString(w) || globInConfig(w) {
 			return true
 		}
 		inDir = inDir || w == ".hindsight" || strings.HasSuffix(w, "/.hindsight")
@@ -1243,9 +1243,16 @@ func lockedFile(p string) bool {
 	return false
 }
 
-// keyGlob is a glob in a hindsight/ folder itself (~/.config/hindsight/*.key), next to the
-// token and the allow key; a glob deeper down (a Hindsight/cli/*.go checkout) is fine.
-var keyGlob = regexp.MustCompile(`hindsight/[^/]*[*?[]`)
+// keyGlob is a glob in .hindsight/ or the config folder itself (~/.config/hindsight/*), next
+// to the token and the allow key; a glob in a Hindsight checkout (Hindsight/*.md) is fine.
+// "support/": macOS Application Support, split at the space. globInConfig covers $XDG_CONFIG_HOME.
+var keyGlob = regexp.MustCompile(`(^|/)(\.hindsight|\.config/hindsight|support/hindsight)/[^/]*[*?[]`)
+
+func globInConfig(w string) bool {
+	d := strings.ToLower(filepath.ToSlash(filepath.Dir(credsPath()))) + "/"
+	i := strings.Index(w, d)
+	return i >= 0 && strings.ContainsAny(strings.SplitN(w[i+len(d):], "/", 2)[0], "*?[")
+}
 
 var (
 	agentEnvRe = regexp.MustCompile(`CLAUDE_CODE_CHILD_SESSION|CODEX_THREAD_ID|\benv\s+(?:-[a-zA-Z]*[iu]|-(?:\s|$)|--ignore-environment|--unset)`)

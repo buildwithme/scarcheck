@@ -246,7 +246,8 @@ Subcommands
 
 Flags
   --dry-run              Print exactly what would be sent
-  --prefer <side> <id>   Settle a same-field edit: local, remote
+  --prefer <side> <id>   Settle a same-field edit, a first-sync copy of the
+                         same lesson, or a server delete: local, remote
   --no-compile           Do not recompile after pulling
 
 Examples
@@ -257,7 +258,8 @@ Examples
 Exit codes: 0 ok · 1 local state is a link (HS020)
             2 usage, a lesson was not pushed, or the server refused the pull
             3 not initialized · 4 sign in or plan needed
-            5 network, rate limit or sync conflict
+            5 network, rate limit, no Hindsight API at HINDSIGHT_API,
+              or sync conflict (HS031: edited or deleted on the server)
 `,
 	"hooks": `hs hooks - install agent, pre-commit and CI hooks
 

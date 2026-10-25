@@ -380,8 +380,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	subject, _ := git(r.Root, "log", "-1", "--format=%s", rp.after)
 	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), subject)
 	l.Evidence[0].Commit += " " + subject
-	fromSubject := rule == ""
-	if fromSubject {
+	if rule == "" {
 		rule = ruleFromText(subject)
 	}
 	if fix == "" {
@@ -394,8 +393,8 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	// wireBody drops the subject lines, so an emoji in a commit subject never blocks.
 	if at := hiddenAt(l.Rule, false, true); at != "" {
 		hint := "Retype it, or paste it as plain text"
-		if fromSubject {
-			hint = "The rule comes from the commit subject: pass --rule \"<text>\""
+		if f.str("rule", "") == "" { // made from the correction or the commit subject
+			hint = "The rule comes from the correction or the commit subject: pass --rule \"<text>\""
 		}
 		return nil, usageErr("The rule has a hidden character, "+at, hint)
 	}
