@@ -600,7 +600,7 @@ func TestGuardSegmentsReview(t *testing.T) {
 		"echo a\nnpm i", "echo `npm i`", "cat <(npm i)", "true || npm   install", "! npm i",
 		"sleep 1 & npm i x", "for p in a; do npm i $p; done", "nice npm i", "if false; then :; else npm i; fi",
 		"cat <<< x\nnpm i", "bash <<EOF\nnpm i\nEOF", "cat <<EOF\nx\nEOF\nnpm i",
-		"cat <<EOF | sh\nnpm i\nEOF",
+		"cat <<EOF | sh\nnpm i\nEOF", "ssh host <<EOF\nnpm i\nEOF", "docker exec -i c sh <<EOF\nnpm i\nEOF",
 	} {
 		if _, loc := matchSegment(re, c); loc == nil {
 			t.Errorf("missed %q", c)

@@ -414,8 +414,11 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		"allowed": nonNil(cr.allowed)}
 
 	for _, s := range cr.untrusted {
-		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped",
-			"Command: "+s.Reason+"\nRead it, then run it once: hs lessons verify "+s.Lesson)
+		fix := "Read it, then run it once: hs lessons verify " + s.Lesson
+		if ci {
+			fix = "Review the lesson in a pull request and commit it: --ci runs only lessons committed at HEAD"
+		}
+		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped", "Command: "+s.Reason+"\n"+fix)
 	}
 	data["untrusted"] = nonNil(cr.untrusted)
 	if ci {
@@ -507,11 +510,21 @@ func writeStepSummary(fs []Finding, stats string) {
 	}
 }
 
-// unreviewedLessons lists lesson files that are untracked or differ from HEAD.
+// warnTrust says when a trust record could not be written, so the next check's
+// "has not run before" is not a surprise.
+func warnTrust(u *UI, err error) {
+	if err != nil {
+		u.Warn("This machine could not record that you trust the command", err.Error()+"\nDelete the link, then run hs lessons verify <id>")
+	}
+}
+
+// unreviewedLessons lists lesson files that are untracked, ignored or differ from HEAD.
 // If git cannot tell, every lesson counts as unreviewed.
 func unreviewedLessons(r *Repo) map[string]bool {
 	m := map[string]bool{}
-	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--", ".hindsight/lessons")
+	// --ignored too: a team that keeps lessons out of git gets every lesson from hs sync,
+	// and git status lists those files only with it ("!! path").
+	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".hindsight/lessons")
 	if err != nil || !hasHead(r.Root) {
 		ls, _ := r.loadLessons()
 		for _, l := range ls {
@@ -556,14 +569,17 @@ func (r *Repo) trustedCommands() map[string]bool {
 }
 
 // trust records the command checks among checks as seen and run by this user.
-func (r *Repo) trust(checks []Check) {
+func (r *Repo) trust(checks []Check) error {
 	have := r.trustedCommands()
 	for _, c := range checks {
 		if h := commandHash(c.Command); c.Kind() == "command" && h != "" && !have[h] {
-			appendJSONL(r.dir("state", "trusted.jsonl"), trustRecord{h})
+			if err := appendJSONL(r.dir("state", "trusted.jsonl"), trustRecord{h}); err != nil {
+				return err
+			}
 			have[h] = true
 		}
 	}
+	return nil
 }
 
 func firstGrep(fs []Finding) string {

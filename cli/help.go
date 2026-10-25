@@ -234,8 +234,10 @@ Usage
 
 With no subcommand, pulls then pushes. Sends lesson text and
 metadata only: the rule, why, fix text and checks, and commits by
-sha only (never their subjects). Never source code, diffs or
-transcripts. Needs an origin remote on a host like GitHub.
+sha only. The rule is sent as you approved it. Without --rule,
+hs learn --from-commit makes it from the commit subject. Never
+source code, diffs or transcripts. Needs an origin remote on a
+host like GitHub.
 
 Subcommands
   status                 Not built yet

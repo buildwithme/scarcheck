@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -187,17 +188,21 @@ func writeLocked(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// stateLink refuses a link at, or as, .hindsight/state: that folder holds only local files,
-// and a link committed there could point a write at ~/.zshrc.
+// errStateLink: a link committed at .hindsight/state, a subfolder or a file in it.
+var errStateLink = errors.New("is a link; .hindsight/state holds only local files")
+
+// stateLink refuses a link anywhere from .hindsight/state down to path: that folder holds
+// only local files, and a committed state, sessions/ or hook-backups/ link (or one at the
+// file) could point a write at ~/.zshrc or a tracked folder.
 func stateLink(path string) error {
 	p := filepath.ToSlash(path)
 	i := strings.Index(p, "/.hindsight/state/")
 	if i < 0 {
 		return nil
 	}
-	for _, q := range []string{p[:i] + "/.hindsight/state", p} {
+	for q := p; len(q) >= i+len("/.hindsight/state"); q = filepath.ToSlash(filepath.Dir(q)) {
 		if fi, err := os.Lstat(filepath.FromSlash(q)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s is a link; .hindsight/state holds only local files", q)
+			return fmt.Errorf("%s %w", q, errStateLink)
 		}
 	}
 	return nil
@@ -258,6 +263,9 @@ func appendJSONL(path string, v any) error {
 
 // ensureDir creates dir; under .hindsight/state it also drops a "*" .gitignore at the state root.
 func ensureDir(dir string) error {
+	if err := stateLink(filepath.Join(dir, "x")); err != nil { // before MkdirAll, which follows links
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -475,6 +483,19 @@ func nextLessonNumber(r *Repo) int {
 		name := strings.TrimSuffix(e.Name(), ".md")
 		if v, err := strconv.Atoi(strings.TrimPrefix(name, "L-")); err == nil && v > n {
 			n = v
+		}
+	}
+	// Also past every id this repo has seen on the server, personal ones included:
+	// their files live outside .hindsight/lessons.
+	var st syncState
+	if b, err := os.ReadFile(r.dir("state", "sync.json")); err == nil {
+		json.Unmarshal(b, &st)
+	}
+	for _, m := range []map[string]syncEntry{st.Lessons, st.Personal} {
+		for id := range m {
+			if v, err := strconv.Atoi(strings.TrimPrefix(id, "L-")); err == nil && v > n {
+				n = v
+			}
 		}
 	}
 	return n + 1

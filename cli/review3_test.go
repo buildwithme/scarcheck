@@ -156,19 +156,19 @@ func TestSyncPushResponses(t *testing.T) {
 				}
 			}},
 		{"unchanged", 200, map[string]any{"unchanged": true, "lesson": map[string]any{"rev": 1}}, 0, nil},
-		{"race", 409, map[string]any{"code": "race"}, 0,
+		{"race", 409, map[string]any{"code": "race"}, 2,
 			func(t *testing.T, tr *testRepo, fc *fakeCloud, out, errb string) {
 				if len(fc.puts) != 2 || !strings.Contains(errb, "L-001 was not pushed") {
 					t.Fatalf("race: one retry, then skip: %d\n%s", len(fc.puts), errb)
 				}
 			}},
-		{"bad_rev", 409, map[string]any{"code": "bad_rev"}, 0,
+		{"bad_rev", 409, map[string]any{"code": "bad_rev"}, 2,
 			func(t *testing.T, tr *testRepo, fc *fakeCloud, out, errb string) {
 				if len(fc.puts) != 2 {
 					t.Fatalf("bad_rev: want a retry, got %d", len(fc.puts))
 				}
 			}},
-		{"422", 422, map[string]any{"code": "invalid", "detail": "rule: too long\x1b]52;c;eA==\x07"}, 0,
+		{"422", 422, map[string]any{"code": "invalid", "detail": "rule: too long\x1b]52;c;eA==\x07"}, 2,
 			func(t *testing.T, tr *testRepo, fc *fakeCloud, out, errb string) {
 				if !strings.Contains(errb, "rule: too long") || strings.Contains(errb, "\x1b") {
 					t.Fatalf("422:\n%q", errb)
@@ -293,7 +293,7 @@ func TestCloudDoesNotFollowRedirects(t *testing.T) {
 	}
 	n := len(fc.auth)
 	_, errb := tr.hs(5, "sync", "pull")
-	if !strings.Contains(errb, "redirect") || len(fc.auth) != n+2 { // whoami for HS_TOKEN, then the one GET // whoami, then the one GET; no second request anywhere
+	if !strings.Contains(errb, "redirect") || len(fc.auth) != n+2 { // whoami for HS_TOKEN, then the one GET; no second request anywhere
 		t.Fatalf("requests: %v\n%s", fc.auth[n:], errb)
 	}
 }
@@ -307,9 +307,16 @@ func TestPullRejectsBadLessons(t *testing.T) {
 	fc.put("L-902", map[string]any{"rule": strings.Repeat("x", 301), "scope": "org", "status": "verified"}, 1, "sam@example.com")
 	fc.put("L-903", map[string]any{"rule": "ok", "scope": "org", "status": "verified", "body": strings.Repeat("a\n", 61)}, 1, "sam@example.com")
 	fc.put("L-904", map[string]any{"rule": "Fine", "scope": "org", "status": "verified"}, 1, "sam\x1b[2J@example.com")
+	fc.put("L-905", map[string]any{"rule": "Tabs\tare text", "scope": "org", "status": "verified"}, 1, "sam@example.com") // R4-N1
+	fc.put("L-906", map[string]any{"rule": "ok", "scope": "org", "status": "verified",
+		"proof": map[string]any{"before": map[string]any{"commit": "a", "result": "fail"}, "after": map[string]any{"commit": "b", "result": "pass"}, "verified_at": "\x1b]52;c;eA==\x07"}}, 1, "sam@example.com")
+	fc.put("L-907", map[string]any{"rule": "Hidden\u202eredro", "scope": "org", "status": "verified"}, 1, "sam@example.com")
 	fc.mu.Unlock()
 	out, errb := tr.hs(0, "sync")
-	for _, id := range []string{"L-901", "L-902", "L-903"} {
+	if !fileExists(filepath.Join(tr.root, ".hindsight/lessons/L-905.md")) {
+		t.Errorf("a rule with a tab was refused:\n%s", errb)
+	}
+	for _, id := range []string{"L-901", "L-902", "L-903", "L-906", "L-907"} {
 		if fileExists(filepath.Join(tr.root, ".hindsight/lessons", id+".md")) || !strings.Contains(errb, id+" was not pulled") {
 			t.Errorf("%s was written:\n%s", id, errb)
 		}
@@ -357,7 +364,7 @@ func TestSyncPreferLocalRefusedForUnknownId(t *testing.T) {
 	fc.mu.Unlock()
 	p := ".hindsight/lessons/L-002.md"
 	tr.write(p, strings.Replace(tr.read(p), "status: draft", "status: verified", 1))
-	_, errb := tr.hs(0, "sync", "--prefer", "local", "L-002")
+	_, errb := tr.hs(2, "sync", "--prefer", "local", "L-002")
 	if fc.lessons["L-002"]["rule"] != "Sam's lesson" || !strings.Contains(errb, "Renumber yours") {
 		t.Fatalf("--prefer local overwrote a lesson this machine never saw:\n%s", errb)
 	}
@@ -452,6 +459,8 @@ func TestAgentCannotReadTokenOrDropMarkers(t *testing.T) {
 		"env -i PATH=$PATH git commit -m x",
 		"env -u CODEX_THREAD_ID git commit",
 		"env -u FOO git commit",
+		"unset CLAUDE_CODE_CHILD''_SESSION; git commit -m x",
+		"export HS_ALL''OW=L-1; git commit -m x",
 	} {
 		b, _ := json.Marshal(c)
 		in := `{"session_id":"s","cwd":"` + tr.root + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":` + string(b) + `}}`

@@ -464,7 +464,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
 	}
-	r.trust(checks) // the user saw and approved these commands
+	warnTrust(u, r.trust(checks)) // the user saw and approved these commands
 	if cand != nil {
 		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
 	}
@@ -641,7 +641,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
 	}
-	r.trust(l.Checks)
+	warnTrust(u, r.trust(l.Checks))
 	u.Out("%s %s verified · review after %s", u.sym("✓"), l.ID, l.ReviewAfter)
 	return lessonData(l), nil
 }

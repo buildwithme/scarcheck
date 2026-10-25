@@ -1051,6 +1051,24 @@ func (h *hookCtx) toolCommand() string {
 
 var patchFileRe = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$`)
 
+// toolPaths lists the paths a Write, Edit or apply_patch call names, inside the repo or not.
+func (h *hookCtx) toolPaths() []string {
+	var ti struct {
+		FilePath string `json:"file_path"`
+	}
+	json.Unmarshal(h.in.ToolInput, &ti)
+	out := []string{}
+	if p := strings.TrimSpace(ti.FilePath); p != "" {
+		out = append(out, p)
+	}
+	if h.in.ToolName == "apply_patch" {
+		for _, m := range patchFileRe.FindAllStringSubmatch(h.toolCommand(), -1) {
+			out = append(out, strings.TrimSpace(m[1]+m[2]))
+		}
+	}
+	return out
+}
+
 // editedFiles lists repo-relative files a tool call writes.
 func (h *hookCtx) editedFiles(addedOnly bool) []string {
 	var ti struct {
@@ -1204,9 +1222,19 @@ func touchesState(s string) bool {
 	return inDir && stateWord
 }
 
+// lockedFile: a path an edit tool may not write: the sign-in token, the allow key, or .hindsight/state.
+func lockedFile(p string) bool {
+	p = filepath.Clean(p)
+	s := filepath.ToSlash(p)
+	return p == filepath.Clean(credsPath()) || p == filepath.Clean(allowKeyPath()) ||
+		strings.Contains(s+"/", "/.hindsight/state/")
+}
+
 var (
 	agentEnvRe = regexp.MustCompile(`CLAUDE_CODE_CHILD_SESSION|CODEX_THREAD_ID|\benv\s+(?:-[a-zA-Z]*[iu]|-(?:\s|$)|--ignore-environment|--unset)`)
 	heredocRe  = regexp.MustCompile(`(^|[^<])<<-?[ \t]*['"]?(\w+)['"]?`) // not <<<, a here-string
+	// A program that runs its stdin as commands somewhere else: ssh host <<EOF, docker exec -i c sh <<EOF.
+	remoteShRe = regexp.MustCompile(`^(?:\S*/)?ssh\s|\s(?:ba|z|da|k)?sh(?:\s+-\w+)*$`)
 	shellRe    = regexp.MustCompile(`^(?:\S*/)?(?:ba|z|da|k)?sh\b|^(?:source|eval|xargs|\.)\s|^(?:\S*/)?(?:python3?|node|perl|ruby)\b`)
 )
 
@@ -1231,8 +1259,9 @@ func dropHeredocs(cmd string) string {
 		if k := strings.LastIndexAny(head, ";&|\n(`"); k >= 0 {
 			head = head[k+1:]
 		}
-		// Kept when fed to a shell (bash <<EOF) or piped on (cat <<EOF | sh, ssh host <<EOF ... |).
-		if shellRe.MatchString(envPre.ReplaceAllString(strings.TrimSpace(head), "")) || strings.Contains(cmd[opEnd:opEnd+nl], "|") {
+		// Kept when fed to a shell (bash <<EOF, ssh host <<EOF, docker exec -i c sh <<EOF) or piped on (cat <<EOF | sh).
+		h0 := envPre.ReplaceAllString(strings.TrimSpace(head), "")
+		if shellRe.MatchString(h0) || remoteShRe.MatchString(h0) || strings.Contains(cmd[opEnd:opEnd+nl], "|") {
 			from = start
 			continue
 		}
@@ -1265,12 +1294,14 @@ func (h *hookCtx) preToolUse() int {
 	isShell := h.in.ToolName == "Bash" || (h.agent == "codex" && h.in.ToolName != "apply_patch")
 	// Any mention of HS_ALLOW is refused, not only HS_ALLOW=: an agent has many spellings
 	// (HS_ALLOW+=, read HS_ALLOW <<< L-1, env "HS_ALLOW=..."). A script it wrote is caught in hs check.
-	if isShell && strings.Contains(cmd, "HS_ALLOW") && !h.r.Cfg.Guards.AgentAllow {
+	// The shell removes quotes and backslashes first: HS_ALL''OW and CLAUDE_CODE_CHILD''_SESSION are those names.
+	bare := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(cmd)
+	if isShell && strings.Contains(bare, "HS_ALLOW") && !h.r.Cfg.Guards.AgentAllow {
 		return h.refuse("Hindsight: agents cannot set HS_ALLOW. Ask the user; they can reply: hs:allow <id> <reason>")
 	}
 	// hs check knows an agent by these variables; HS_ALL''OW= gets past the text check above,
 	// so a command that drops them is refused too. shortcut: the obvious spellings only.
-	if isShell && agentEnvRe.MatchString(cmd) && !h.r.Cfg.Guards.AgentAllow {
+	if isShell && agentEnvRe.MatchString(bare) && !h.r.Cfg.Guards.AgentAllow {
 		return h.refuse("Hindsight: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this.")
 	}
 	stateMsg := "Hindsight: .hindsight/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
@@ -1278,6 +1309,15 @@ func (h *hookCtx) preToolUse() int {
 		return h.refuse(stateMsg)
 	}
 	if !isShell {
+		// Write, Edit and apply_patch also reach files outside the repo: the sign-in token and the allow key.
+		for _, p := range h.toolPaths() {
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(h.in.Cwd, p)
+			}
+			if lockedFile(p) || lockedFile(realPath(p)) {
+				return h.refuse(stateMsg)
+			}
+		}
 		for _, f := range h.editedFiles(false) {
 			if strings.HasPrefix(f, ".hindsight/state/") {
 				return h.refuse(stateMsg)
