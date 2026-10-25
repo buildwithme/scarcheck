@@ -278,7 +278,7 @@ func isCorrection(text string) bool {
 // --- candidates: .hindsight/state/candidates.jsonl, local only ---
 
 type Candidate struct {
-	ID        string    `json:"id"` // <session prefix>-<turn>
+	ID        string    `json:"id"` // <session id>-<turn>
 	Agent     string    `json:"agent,omitempty"`
 	Session   string    `json:"session,omitempty"`
 	Turn      int       `json:"turn,omitempty"`
@@ -289,9 +289,35 @@ type Candidate struct {
 	Dismissed bool      `json:"dismissed,omitempty"`
 }
 
+// shortSession is for display only; ids and evidence keep the full session id.
 func shortSession(s string) string {
-	if len(s) > 4 {
-		return s[:4]
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}
+
+// secretRes match obvious secrets in captured commands and prompts. Candidates and lesson
+// text keep the match's label and drop the value, so a token never lands in a lesson file.
+// shortcut: a fixed list of common shapes; upgrade to an entropy check if real secrets slip through.
+var secretRes = []*regexp.Regexp{
+	regexp.MustCompile(`\b([A-Za-z0-9_]*(?i:token|secret|passw(?:or)?d|pwd|api_?key|access_?key|private_?key|auth|credential)[A-Za-z0-9_]*=)("[^"]*"|'[^']*'|\S+)`),
+	regexp.MustCompile(`(?i)(--(?:token|password|passwd|secret|api-key|auth)[= ])("[^"]*"|'[^']*'|\S+)`),
+	regexp.MustCompile(`(?i)(\bBearer\s+)(\S+)`),
+	regexp.MustCompile(`(://[^/\s:@]+:)([^@\s/]+)(@)`),
+	regexp.MustCompile(`()\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})`),
+}
+
+func redact(s string) string {
+	for _, re := range secretRes {
+		s = re.ReplaceAllStringFunc(s, func(m string) string {
+			g := re.FindStringSubmatch(m)
+			out := g[1] + "***"
+			if len(g) > 3 {
+				out += g[3]
+			}
+			return out
+		})
 	}
 	return s
 }
@@ -334,11 +360,11 @@ func (r *Repo) recordCandidates(agent, session string, ch transcriptChunk, known
 		if t.N == 1 || !isCorrection(t.Text) {
 			continue // the first prompt is a request, not a correction
 		}
-		c := &Candidate{ID: shortSession(session) + "-" + strconv.Itoa(t.N), Agent: agent, Session: session, Turn: t.N,
-			Text: strings.TrimSpace(t.Text), At: t.At, Bad: prevCmd}
+		c := &Candidate{ID: session + "-" + strconv.Itoa(t.N), Agent: agent, Session: session, Turn: t.N,
+			Text: redact(strings.TrimSpace(t.Text)), At: t.At, Bad: redact(prevCmd)}
 		for _, call := range ch.calls {
 			if call.AfterTurn == t.N {
-				c.Good = call.Command
+				c.Good = redact(call.Command)
 				break
 			}
 		}

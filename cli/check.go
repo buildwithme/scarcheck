@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -49,11 +50,14 @@ type checkRun struct {
 	dir       string        // where command checks run
 	timeout   time.Duration // per command check
 	commands  bool          // run command checks at all
+	ci        bool          // run commands even if this machine has not trusted them
+	trusted   map[string]bool
 	allowEnv  map[string]bool
 	findings  []Finding
 	skipped   []Skipped
 	allowed   []Allowed
 	cantRun   []Skipped // a check that could not run (missing tool, timeout)
+	untrusted []Skipped // command checks not yet trusted on this machine; Reason is the command
 	lessonsOK int
 }
 
@@ -75,6 +79,12 @@ func (cr *checkRun) run(l *Lesson) {
 	for _, c := range l.codeChecks() {
 		if c.Kind() == "command" && !cr.commands {
 			cr.skipped = append(cr.skipped, Skipped{l.ID, "command", "pre-commit skips command checks (check.precommit_commands)"})
+			continue
+		}
+		if c.Kind() == "command" && !cr.ci && !cr.trusted[commandHash(c.Command)] {
+			// A teammate's lesson can bring a new command in with a pull; it runs here only
+			// after someone on this machine has seen it (hs learn or hs lessons verify).
+			cr.untrusted = append(cr.untrusted, Skipped{l.ID, "command", c.Command})
 			continue
 		}
 		fs, err := evalCheck(c, l, cr)
@@ -251,11 +261,11 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	}
 	start := time.Now()
 
-	cr := &checkRun{dir: r.Root, allowEnv: map[string]bool{}, commands: true}
+	cr := &checkRun{dir: r.Root, allowEnv: map[string]bool{}, commands: true, ci: ci, trusted: r.trustedCommands()}
 	cr.timeout = time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond
 	if t := f.str("timeout", ""); t != "" {
-		var n int
-		if _, err := fmt.Sscan(t, &n); err != nil || n <= 0 {
+		n, err := strconv.Atoi(t)
+		if err != nil || n <= 0 {
 			return nil, usageErr("--timeout needs milliseconds, like 3000", "")
 		}
 		cr.timeout = time.Duration(n) * time.Millisecond
@@ -387,7 +397,17 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		"duration_ms": elapsed.Milliseconds(), "repeats": nonNil(cr.findings), "skipped": nonNil(append(cr.skipped, cr.cantRun...)),
 		"allowed": nonNil(cr.allowed)}
 
-	github := format == "github" || (ci && os.Getenv("GITHUB_ACTIONS") == "true")
+	for _, s := range cr.untrusted {
+		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped",
+			"Command: "+s.Reason+"\nRead it, then run it once: hs lessons verify "+s.Lesson)
+	}
+	data["untrusted"] = nonNil(cr.untrusted)
+	if ci {
+		writeStepSummary(cr.findings, stats0(cr, files, scopeWord, start))
+	}
+
+	// Annotations go with text output only; --format json keeps stdout one JSON document.
+	github := format == "github" || (format == "text" && !g.ui.json && ci && os.Getenv("GITHUB_ACTIONS") == "true")
 	if github {
 		for _, fd := range cr.findings {
 			fmt.Fprintln(g.ui.out, annotation(fd))
@@ -411,7 +431,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			g.ui.Warn(e.Message, e.Why)
 		}
 	}
-	stats := fmt.Sprintf("%s · %s · %s", plural(cr.lessonsOK, "lesson", "lessons"), plural(len(files), strings.TrimSuffix(scopeWord, "s"), scopeWord), ms(elapsed))
+	stats := stats0(cr, files, scopeWord, start)
 	if len(cr.findings) > 0 {
 		nfiles := map[string]bool{}
 		grep := false
@@ -423,7 +443,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		if cr.staged && os.Getenv("GIT_INDEX_FILE") != "" {
 			where = " · commit stopped" // running inside git commit
 		}
-		g.ui.Out("%s%s · %s", plural(len(cr.findings), "repeat", "repeats"), where, stats)
+		g.ui.Result("%s%s · %s", plural(len(cr.findings), "repeat", "repeats"), where, stats)
 		if grep && os.Getenv("GIT_INDEX_FILE") != "" {
 			g.ui.Hint("Fix it and commit again, or allow this line: // hs:allow %s <reason>", firstGrep(cr.findings))
 		} else if grep {
@@ -438,6 +458,62 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		g.ui.Out("%s No repeats · %s", g.ui.sym("✓"), stats)
 	}
 	return data, nil
+}
+
+func stats0(cr *checkRun, files []string, scopeWord string, start time.Time) string {
+	return fmt.Sprintf("%s · %s · %s", plural(cr.lessonsOK, "lesson", "lessons"), plural(len(files), strings.TrimSuffix(scopeWord, "s"), scopeWord), ms(time.Since(start)))
+}
+
+// writeStepSummary appends a table to $GITHUB_STEP_SUMMARY when GitHub Actions provides one.
+func writeStepSummary(fs []Finding, stats string) {
+	p := os.Getenv("GITHUB_STEP_SUMMARY")
+	if p == "" {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("### Hindsight\n\n")
+	if len(fs) == 0 {
+		b.WriteString("No repeats · " + stats + "\n")
+	} else {
+		fmt.Fprintf(&b, "%s · %s\n\n| Lesson | Where | Rule |\n|---|---|---|\n", plural(len(fs), "repeat", "repeats"), stats)
+		cell := strings.NewReplacer("|", "\\|", "\n", " ")
+		for _, f := range fs {
+			where := f.File
+			if f.Line > 0 {
+				where += ":" + strconv.Itoa(f.Line)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", f.Lesson, cell.Replace(where), cell.Replace(f.Rule))
+		}
+	}
+	if fh, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		fh.WriteString(b.String())
+		fh.Close()
+	}
+}
+
+// --- trust on first use for command checks: .hindsight/state/trusted.jsonl, local only ---
+
+func commandHash(cmd string) string { return sha256hex([]byte(cmd)) }
+
+type trustRecord struct {
+	SHA256 string `json:"sha256"`
+}
+
+func (r *Repo) trustedCommands() map[string]bool {
+	m := map[string]bool{}
+	readJSONL(r.dir("state", "trusted.jsonl"), func(t trustRecord) { m[t.SHA256] = true })
+	return m
+}
+
+// trust records the command checks among checks as seen and run by this user.
+func (r *Repo) trust(checks []Check) {
+	have := r.trustedCommands()
+	for _, c := range checks {
+		if h := commandHash(c.Command); c.Kind() == "command" && !have[h] {
+			appendJSONL(r.dir("state", "trusted.jsonl"), trustRecord{h})
+			have[h] = true
+		}
+	}
 }
 
 func firstGrep(fs []Finding) string {
@@ -521,31 +597,31 @@ func printFindings(u *UI, fs []Finding) {
 	}
 	for _, id := range order {
 		group := by[id]
-		u.Out("%s %s  %s", u.sym("✗"), u.bold(id), group[0].Rule)
+		u.Result("%s %s  %s", u.sym("✗"), u.bold(id), group[0].Rule)
 		for _, f := range group {
 			if f.Line > 0 {
 				loc := fmt.Sprintf("%s:%d", f.File, f.Line)
 				if f.Column > 0 {
 					loc += fmt.Sprintf(":%d", f.Column)
 				}
-				u.Out("  %s", loc)
+				u.Result("  %s", loc)
 			}
 			if f.Message != "" {
-				u.Out("  %s", f.Message)
+				u.Result("  %s", f.Message)
 			}
 			for k, src := range f.frame {
 				if src == "\x00" {
 					continue
 				}
-				u.Out("  %5d │ %s", f.Line-1+k, src)
+				u.Result("  %5d │ %s", f.Line-1+k, src)
 				if k == 1 {
-					u.Out("        │ %s%s", strings.Repeat(" ", f.Column-1), u.paint(roleFail, strings.Repeat("^", max(1, f.EndColumn-f.Column))))
+					u.Result("        │ %s%s", strings.Repeat(" ", f.Column-1), u.paint(roleFail, strings.Repeat("^", max(1, f.EndColumn-f.Column))))
 				}
 			}
 		}
 		if group[0].Fix != "" {
-			u.Out("  %s   %s", u.dim("fix"), u.code(group[0].Fix))
+			u.Result("  %s   %s", u.dim("fix"), u.code(group[0].Fix))
 		}
-		u.Out("")
+		u.Result("")
 	}
 }

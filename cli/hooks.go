@@ -1,15 +1,21 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -21,7 +27,7 @@ type hookEvent struct {
 }
 
 var agentEvents = map[string][]hookEvent{
-	"claude-code": {{"SessionStart", ""}, {"UserPromptSubmit", ""}, {"PreToolUse", "Bash|Write"},
+	"claude-code": {{"SessionStart", ""}, {"UserPromptSubmit", ""}, {"PreToolUse", "Bash|Write|Edit|MultiEdit"},
 		{"PostToolUse", "Edit|MultiEdit|Write"}, {"Stop", ""}},
 	"codex": {{"SessionStart", ""}, {"UserPromptSubmit", ""}, {"PreToolUse", "Bash|apply_patch"},
 		{"PostToolUse", "apply_patch"}, {"Stop", ""}},
@@ -44,7 +50,26 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func isOurs(cmd, agent string) bool { return strings.Contains(cmd, " hook "+agent+" ") }
+var pinnedHook = regexp.MustCompile(`^\[ -x (.+) \] \|\| exit 0; (.+) hook (\S+) (\S+)$`)
+
+// isOurs is true only for the exact commands hookCommand writes, with or without --absolute-path.
+func isOurs(cmd, agent string) bool {
+	for _, ev := range eventArg {
+		if cmd == fmt.Sprintf("command -v hs >/dev/null || exit 0; hs hook %s %s", agent, ev) {
+			return true
+		}
+	}
+	m := pinnedHook.FindStringSubmatch(cmd)
+	if m == nil || m[1] != m[2] || m[3] != agent {
+		return false
+	}
+	for _, ev := range eventArg {
+		if m[4] == ev {
+			return true
+		}
+	}
+	return false
+}
 
 // settingsPath picks the file a target writes.
 func settingsPath(root, agent, scope string) (string, *HSError) {
@@ -187,7 +212,10 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	u := g.ui
 	if fileExists(filepath.Join(r.Root, ".husky")) {
 		p := filepath.Join(r.Root, ".husky", "pre-commit")
-		old, _ := os.ReadFile(p)
+		old, err := os.ReadFile(p)
+		if err != nil && !os.IsNotExist(err) {
+			return &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: err.Error()}
+		}
 		if strings.Contains(string(old), "hs check --staged") {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
 			return nil
@@ -196,9 +224,9 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		if out != "" && !strings.HasSuffix(out, "\n") {
 			out += "\n"
 		}
-		out += "hs check --staged\n"
+		out += huskyLine + "\n"
 		if dry {
-			u.Out("%s", out)
+			u.Result("%s", out)
 			return nil
 		}
 		if err := writeAtomic(p, []byte(out), 0o755); err != nil {
@@ -226,7 +254,7 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	p := filepath.Join(dir, "pre-commit")
 	rel := relTo(r.Root, p)
 	if dry {
-		u.Out("%s", preCommitScript)
+		u.Result("%s", preCommitScript)
 		return nil
 	}
 	note := ""
@@ -236,7 +264,7 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 			return nil
 		}
 		if fileExists(p + ".local") {
-			return &HSError{Exit: 1, Message: "Both " + rel + " and " + rel + ".local exist",
+			return &HSError{Code: "HS043", Exit: 1, Message: "Both " + rel + " and " + rel + ".local exist",
 				Why: "Hindsight moves your hook to pre-commit.local, and that name is taken.",
 				Fix: []string{"Merge them into one hook, then run hs hooks install pre-commit again"}}
 		}
@@ -256,36 +284,110 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	return nil
 }
 
-func uninstallPreCommit(g *Global, r *Repo) bool {
+// huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
+const huskyLine = "hs check --staged"
+
+func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 	if p := filepath.Join(r.Root, ".husky", "pre-commit"); fileExists(p) {
-		old, _ := os.ReadFile(p)
-		if strings.Contains(string(old), "hs check --staged") {
-			out := strings.ReplaceAll(string(old), "hs check --staged\n", "")
-			writeAtomic(p, []byte(out), 0o755)
+		old, err := os.ReadFile(p)
+		if err != nil {
+			return false, &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: err.Error()}
+		}
+		var kept []string
+		for _, ln := range strings.SplitAfter(string(old), "\n") {
+			if strings.TrimRight(ln, "\r\n") != huskyLine {
+				kept = append(kept, ln)
+			}
+		}
+		if out := strings.Join(kept, ""); out != string(old) {
+			if err := writeAtomic(p, []byte(out), 0o755); err != nil {
+				return false, internalErr(err)
+			}
 			g.ui.Out("%s .husky/pre-commit · removed hs check --staged", g.ui.sym("✓"))
-			return true
+			return true, nil
 		}
 	}
 	dir, err := gitHooksDir(r.Root)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	p := filepath.Join(dir, "pre-commit")
 	old, err := os.ReadFile(p)
 	if err != nil || !strings.Contains(string(old), preCommitMark) {
-		return false
+		return false, nil
 	}
-	os.Remove(p)
+	if err := os.Remove(p); err != nil {
+		return false, internalErr(err)
+	}
 	msg := ""
 	if fileExists(p + ".local") {
-		os.Rename(p+".local", p)
+		if err := os.Rename(p+".local", p); err != nil {
+			return false, internalErr(err)
+		}
 		msg = " · restored your hook"
 	}
 	g.ui.Out("%s Removed %s%s", g.ui.sym("✓"), relTo(r.Root, p), msg)
-	return true
+	return true, nil
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// hookBackup is a settings file as it was before the first install, so uninstall can put it
+// back byte for byte when nobody changed it since. Kept in .hindsight/state/hook-backups/.
+type hookBackup struct {
+	Path    string `json:"path"`
+	Existed bool   `json:"existed"`
+	Orig    []byte `json:"orig,omitempty"`
+	Written string `json:"written"` // sha256 of what install wrote
+}
+
+func sha256hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func backupPath(r *Repo, p string) string {
+	return r.dir("state", "hook-backups", sha256hex([]byte(p))[:16]+".json")
+}
+
+func loadBackup(r *Repo, p string) (hookBackup, bool) {
+	var b hookBackup
+	data, err := os.ReadFile(backupPath(r, p))
+	return b, err == nil && json.Unmarshal(data, &b) == nil && b.Path == p
+}
+
+// saveBackup runs before install writes out to p. orig is p's current content.
+func saveBackup(r *Repo, p string, orig []byte, hadOurs bool, out []byte) {
+	b, ok := loadBackup(r, p)
+	switch {
+	case ok && b.Written == sha256hex(orig):
+		// Reinstall over our own unchanged write: keep the first original.
+	case hadOurs:
+		os.Remove(backupPath(r, p)) // the file was changed after install: no exact original to go back to
+		return
+	default:
+		b = hookBackup{Path: p, Existed: fileExists(p), Orig: orig}
+	}
+	b.Written = sha256hex(out)
+	data, _ := json.Marshal(b)
+	if ensureDir(filepath.Dir(backupPath(r, p))) == nil {
+		writeAtomic(backupPath(r, p), data, 0o600)
+	}
+}
+
+// restoreSettings puts p back as it was before install if nothing changed it since;
+// otherwise it writes structured, the file with only Hindsight's entries removed.
+func restoreSettings(r *Repo, p string, current, structured []byte) (string, error) {
+	b, ok := loadBackup(r, p)
+	os.Remove(backupPath(r, p))
+	if !ok || b.Written != sha256hex(current) {
+		return "", writeAtomic(p, structured, 0o644)
+	}
+	if !b.Existed {
+		return " · deleted the file, which install had created", os.Remove(p)
+	}
+	return " · restored the file exactly as it was before install", writeAtomic(p, b.Orig, 0o644)
+}
 
 // --- hs hooks ---
 
@@ -339,28 +441,39 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		bin, _ = filepath.EvalSymlinks(exe)
 	}
 	if sub == "uninstall" {
+		// Keep going past a file that cannot be changed; fail at the end only if it held our hooks.
+		var failed *HSError
 		for _, t := range targets {
 			if t == "pre-commit" {
-				uninstallPreCommit(g, r)
+				if _, herr := uninstallPreCommit(g, r); herr != nil {
+					failed = herr
+				}
 				continue
 			}
 			for _, scope := range scopesOf(t) {
 				p, _ := settingsPath(r.Root, t, scope)
-				root, _, herr := readSettings(p)
+				root, data, herr := readSettings(p)
 				if herr != nil {
-					return nil, herr
+					if herr.Code != "HS041" || strings.Contains(string(data), " hook "+t+" ") {
+						failed = herr // it may hold our hooks
+					} else {
+						g.ui.Warn(herr.Message, "It has no Hindsight hooks, so it was skipped.")
+					}
+					continue
 				}
 				n, _ := removeOurs(root, t)
 				if n == 0 {
 					continue
 				}
-				if err := writeAtomic(p, root.marshal(), 0o644); err != nil {
-					return nil, internalErr(err)
+				how, err := restoreSettings(r, p, data, root.marshal())
+				if err != nil {
+					failed = internalErr(err)
+					continue
 				}
-				g.ui.Out("%s %s · removed %s", g.ui.sym("✓"), displayPath(r.Root, p), plural(n, "hook", "hooks"))
+				g.ui.Out("%s %s · removed %s%s", g.ui.sym("✓"), displayPath(r.Root, p), plural(n, "hook", "hooks"), how)
 			}
 		}
-		return nil, nil
+		return nil, failed
 	}
 
 	dry := f.has("dry-run")
@@ -375,7 +488,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		if herr != nil {
 			return nil, herr
 		}
-		root, _, herr := readSettings(p)
+		root, orig, herr := readSettings(p)
 		if herr != nil {
 			herr.Fix = []string{"Fix the file and run this again, or paste the block by hand:\n  hs hooks install " + t + " --dry-run"}
 			return nil, herr
@@ -389,13 +502,14 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 			continue
 		}
 		if dry {
-			g.ui.Out("%s", strings.TrimRight(string(out), "\n"))
+			g.ui.Result("%s", strings.TrimRight(string(out), "\n"))
 			g.ui.Line("Nothing written (dry run) · %s", displayPath(r.Root, p))
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return nil, internalErr(err)
 		}
+		saveBackup(r, p, orig, removed > 0, out)
 		if err := writeAtomic(p, out, 0o644); err != nil {
 			return nil, internalErr(err)
 		}
@@ -405,7 +519,20 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		}
 		g.ui.Out("%s %s · added %s, kept your %d", g.ui.sym("✓"), displayPath(r.Root, p), plural(added, "hook", "hooks"), kept)
 		g.ui.Out("  %s", strings.Join(names, ", "))
-		g.ui.Out("%s", selfTest(r, t))
+		g.ui.Out("%s", selfTest(g.ui, r, t))
+		if t == "codex" {
+			// Codex runs user and project hooks side by side, so both scopes would run each hook twice.
+			for _, other := range scopesOf("codex") {
+				op, _ := settingsPath(r.Root, "codex", other)
+				if op == p {
+					continue
+				}
+				if oroot, _, herr := readSettings(op); herr == nil && countOurs(oroot, "codex") > 0 {
+					g.ui.Warn(displayPath(r.Root, op)+" has Hindsight hooks too, so Codex runs each one twice",
+						"Remove one: hs hooks uninstall codex, then install a single scope")
+				}
+			}
+		}
 		if bin == "" {
 			if _, err := exec.LookPath("hs"); err != nil {
 				g.ui.Warn("hs is not on PATH, so these hooks do nothing yet", "Put hs on PATH, or pin it: hs hooks install "+t+" --absolute-path")
@@ -439,26 +566,49 @@ func displayPath(root, p string) string {
 
 func detectHookTargets(root string) []string {
 	var out []string
-	home, _ := os.UserHomeDir()
-	if fileExists(filepath.Join(root, ".claude")) || fileExists(filepath.Join(root, "CLAUDE.md")) || fileExists(filepath.Join(home, ".claude")) {
-		out = append(out, "claude-code")
-	}
-	if fileExists(filepath.Join(root, ".codex")) || fileExists(filepath.Join(home, ".codex")) {
-		out = append(out, "codex")
+	targets, _ := detectAgents(root)
+	for _, t := range targets {
+		if _, ok := agentEvents[t]; ok {
+			out = append(out, t)
+		}
 	}
 	return append(out, "pre-commit")
 }
 
-// selfTest runs the pre-tool-use handler in process with a harmless command.
-func selfTest(r *Repo, agent string) string {
-	in := fmt.Sprintf(`{"session_id":"self-test","hook_event_name":"PreToolUse","cwd":%q,"tool_name":"Bash","tool_input":{"command":"echo hindsight"}}`, r.Root)
-	start := time.Now()
-	code := runHook(agent, "pre-tool-use", strings.NewReader(in), io.Discard, io.Discard, false)
-	d := time.Since(start)
-	if code == 0 {
-		return fmt.Sprintf("✓ Self-test · allows \"echo hindsight\" in %s", ms(d))
+// selfTest runs the pre-tool-use handler in process: one command it must block, one it must allow.
+func selfTest(u *UI, r *Repo, agent string) string {
+	call := func(cmd string) (int, time.Duration) {
+		in, _ := json.Marshal(map[string]any{"session_id": "self-test", "hook_event_name": "PreToolUse", "cwd": r.Root,
+			"tool_name": "Bash", "tool_input": map[string]string{"command": cmd}})
+		start := time.Now()
+		code := runHook(agent, "pre-tool-use", strings.NewReader(string(in)), io.Discard, io.Discard, false)
+		return code, time.Since(start)
 	}
-	return fmt.Sprintf("! Self-test · \"echo hindsight\" was blocked (exit %d)", code)
+	var parts []string
+	ok := true
+	if !r.Cfg.Guards.AgentAllow {
+		// An agent that sets HS_ALLOW is always blocked, so this needs no lesson.
+		bad := "HS_ALLOW=L-000 git commit"
+		code, d := call(bad)
+		if code == 2 {
+			parts = append(parts, fmt.Sprintf("blocks %q in %s", bad, ms(d)))
+		} else {
+			ok = false
+			parts = append(parts, fmt.Sprintf("did not block %q (exit %d)", bad, code))
+		}
+	}
+	code, d := call("echo hindsight")
+	if code == 0 {
+		parts = append(parts, fmt.Sprintf("allows \"echo hindsight\" in %s", ms(d)))
+	} else {
+		ok = false
+		parts = append(parts, fmt.Sprintf("blocked \"echo hindsight\" (exit %d)", code))
+	}
+	sym := u.sym("✓")
+	if !ok {
+		sym = u.sym("!")
+	}
+	return sym + " Self-test · " + strings.Join(parts, " · ")
 }
 
 type hookRun struct {
@@ -501,7 +651,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 			}
 		}
 		if n == 0 {
-			u.Out("%-12s %s off  not installed · hs hooks install %s", agent, u.sym("!"), agent)
+			u.Result("%-12s %s off  not installed · hs hooks install %s", agent, u.sym("!"), agent)
 			data[agent] = map[string]any{"on": false}
 			continue
 		}
@@ -509,7 +659,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 		if t, ok := last[agent]; ok {
 			ran = " · last ran " + ago(t)
 		}
-		u.Out("%-12s %s on   %s · %s%s", agent, u.sym("✓"), where, plural(n, "hook", "hooks"), ran)
+		u.Result("%-12s %s on   %s · %s%s", agent, u.sym("✓"), where, plural(n, "hook", "hooks"), ran)
 		data[agent] = map[string]any{"on": true, "file": where, "hooks": n}
 	}
 	pc := ""
@@ -521,9 +671,9 @@ func hooksStatus(g *Global) (any, *HSError) {
 		}
 	}
 	if pc != "" {
-		u.Out("%-12s %s on   %s", "pre-commit", u.sym("✓"), pc)
+		u.Result("%-12s %s on   %s", "pre-commit", u.sym("✓"), pc)
 	} else {
-		u.Out("%-12s %s off  not installed · hs hooks install pre-commit", "pre-commit", u.sym("!"))
+		u.Result("%-12s %s off  not installed · hs hooks install pre-commit", "pre-commit", u.sym("!"))
 	}
 	data["pre-commit"] = map[string]any{"on": pc != "", "file": pc}
 	ci := false
@@ -534,14 +684,14 @@ func hooksStatus(g *Global) (any, *HSError) {
 		}
 	}
 	if ci {
-		u.Out("%-12s %s on   a workflow runs hs check", "ci", u.sym("✓"))
+		u.Result("%-12s %s on   a workflow runs hs check", "ci", u.sym("✓"))
 	} else {
-		u.Out("%-12s %s off  no workflow runs hs check · hs hooks install ci", "ci", u.sym("!"))
+		u.Result("%-12s %s off  no workflow runs hs check · hs hooks install ci", "ci", u.sym("!"))
 	}
 	data["ci"] = map[string]any{"on": ci}
 	for _, t := range r.Cfg.Compile.Targets {
 		if t == "cursor" || t == "cline" || t == "copilot" {
-			u.Out("%-12s %s n/a  rules file only, no tool hooks yet", t, u.sym("-"))
+			u.Result("%-12s %s n/a  rules file only, no tool hooks yet", t, u.sym("-"))
 		}
 	}
 	if len(lat) > 0 {
@@ -549,19 +699,18 @@ func hooksStatus(g *Global) (any, *HSError) {
 		for _, e := range []string{"PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "Stop"} {
 			if v := lat[e]; len(v) > 0 {
 				sort.Float64s(v)
-				parts = append(parts, fmt.Sprintf("%s %.0fms", e, v[(len(v)*95)/100-boolInt(len(v)*95%100 == 0)]))
+				parts = append(parts, fmt.Sprintf("%s %.0fms", e, p95(v)))
 			}
 		}
-		u.Out("p95, last %d calls: %s", len(runs), strings.Join(parts, " · "))
+		u.Result("p95, last %d calls: %s", len(runs), strings.Join(parts, " · "))
 	}
 	return data, nil
 }
 
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
+// p95 is the nearest-rank 95th percentile of sorted values: the ceil(0.95*n)-th smallest.
+func p95(sorted []float64) float64 {
+	rank := (len(sorted)*95 + 99) / 100
+	return sorted[rank-1]
 }
 
 func countOurs(root *node, agent string) int {
@@ -606,20 +755,92 @@ type sessionState struct {
 	Blocked   []string `json:"blocked,omitempty"`
 }
 
+// allowance is one line of .hindsight/state/allowances.jsonl: either a grant from the human's
+// prompt, signed with a per-user key, or a record that the grant with that MAC was used.
 type allowance struct {
-	Lesson  string    `json:"lesson"`
-	Session string    `json:"session"`
-	At      time.Time `json:"at"`
-	Reason  string    `json:"reason"`
-	Used    bool      `json:"used,omitempty"`
+	Lesson  string    `json:"lesson,omitempty"`
+	Session string    `json:"session,omitempty"`
+	At      time.Time `json:"at,omitempty"`
+	Reason  string    `json:"reason,omitempty"`
+	MAC     string    `json:"mac,omitempty"`
+	Used    string    `json:"used,omitempty"` // the MAC of the grant this record uses up
+}
+
+// allowKeyPath holds a random key outside the repo. A grant without a valid MAC is ignored,
+// so an agent cannot forge one by appending a line to the state file.
+// shortcut: an agent running as the same OS user can still read the key with enough effort;
+// guards block the obvious ways (commands naming the key or the state folder). Upgrade to an
+// OS keychain if agents start working around that.
+func allowKeyPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "hindsight", "allow.key")
+}
+
+func allowKey() []byte {
+	p := allowKeyPath()
+	if p == "" {
+		return nil
+	}
+	if b, err := os.ReadFile(p); err == nil && len(b) == 32 {
+		return b
+	}
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	b := make([]byte, 32)
+	rand.Read(b)
+	tmp := fmt.Sprintf("%s.%d.tmp", p, os.Getpid())
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		os.Link(tmp, p) // fails if another hook created it first; then both use that one
+		os.Remove(tmp)
+	}
+	b, _ = os.ReadFile(p)
+	return b
+}
+
+func (a allowance) sign(key []byte) string {
+	m := hmac.New(sha256.New, key)
+	fmt.Fprintf(m, "%s\x00%s\x00%s\x00%s", a.Lesson, a.Session, a.At.UTC().Format(time.RFC3339Nano), a.Reason)
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// withAllowances runs fn with the allowance log locked (flock, released on close or crash),
+// so two parallel tool calls never use the same grant.
+func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) error {
+	p := r.dir("state", "allowances.jsonl")
+	if err := ensureDir(filepath.Dir(p)); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	var all []allowance
+	readJSONL(p, func(a allowance) { all = append(all, a) })
+	var werr error
+	fn(func(a allowance) {
+		b, _ := json.Marshal(a)
+		if _, err := f.Write(append(b, '\n')); err != nil {
+			werr = err
+		}
+	}, all)
+	return werr
 }
 
 func cmdHook(g *Global, args []string) (any, *HSError) {
+	// Exit 2 means "block" to an agent, so a bad hook command line must never return it.
 	if len(args) != 2 {
-		return nil, usageErr("hs hook needs an agent and an event", "Agents call this: hs hook claude-code pre-tool-use")
+		fmt.Fprintln(os.Stderr, "hindsight: hs hook needs an agent and an event, like hs hook claude-code pre-tool-use; allowing")
+		return nil, nil
 	}
 	if _, ok := agentEvents[args[0]]; !ok {
-		return nil, usageErr("Unknown agent "+args[0], closest(args[0], []string{"claude-code", "codex"}))
+		fmt.Fprintf(os.Stderr, "hindsight: unknown agent %q in the hook command; allowing\n", args[0])
+		return nil, nil
 	}
 	code := runHook(args[0], args[1], os.Stdin, os.Stdout, os.Stderr, true)
 	if code != 0 {
@@ -678,6 +899,9 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 	if in.Cwd == "" {
 		in.Cwd, _ = os.Getwd()
 	}
+	// git reports the root with symlinks resolved (macOS /var is /private/var), so the cwd
+	// and every path built from it must be resolved too, or paths fall outside the root.
+	in.Cwd = realPath(in.Cwd)
 	root := findHindsightRoot(in.Cwd)
 	if root == "" {
 		return 0 // not a Hindsight repo: do nothing, quickly
@@ -721,12 +945,16 @@ type hookCtx struct {
 	stdout, stderr io.Writer
 }
 
-func (h *hookCtx) sessionFile() string {
-	name := regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(h.in.SessionID, "_")
+func sessionName(id string) string {
+	name := regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(id, "_")
 	if name == "" {
 		name = "unknown"
 	}
-	return h.r.dir("state", "sessions", name+".json")
+	return name
+}
+
+func (h *hookCtx) sessionFile() string {
+	return h.r.dir("state", "sessions", sessionName(h.in.SessionID)+".json")
 }
 
 func (h *hookCtx) loadSession() sessionState {
@@ -738,8 +966,21 @@ func (h *hookCtx) loadSession() sessionState {
 
 func (h *hookCtx) saveSession(s sessionState) {
 	b, _ := json.Marshal(s)
-	os.MkdirAll(filepath.Dir(h.sessionFile()), 0o755)
-	writeAtomic(h.sessionFile(), b, 0o644)
+	ensureDir(filepath.Dir(h.sessionFile()))
+	writeAtomic(h.sessionFile(), b, 0o600)
+}
+
+// touched lists the repo files this session's edit tools wrote (appended by post-tool-use).
+func (r *Repo) touched(session string) []string {
+	var out []string
+	seen := map[string]bool{}
+	readJSONL(r.dir("state", "sessions", sessionName(session)+".files.jsonl"), func(f string) {
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	})
+	return out
 }
 
 func (h *hookCtx) scopeLabel(l *Lesson) string {
@@ -784,7 +1025,8 @@ func (h *hookCtx) editedFiles(addedOnly bool) []string {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(h.in.Cwd, p)
 		}
-		if rel, err := filepath.Rel(h.r.Root, p); err == nil && !strings.HasPrefix(rel, "..") {
+		p = realPath(p) // the agent may name the file through a symlink, like /var on macOS
+		if rel, err := filepath.Rel(h.r.Root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
 			out = append(out, filepath.ToSlash(rel))
 		}
 	}
@@ -803,25 +1045,30 @@ func (h *hookCtx) editedFiles(addedOnly bool) []string {
 	return out
 }
 
-// shortcut: allowances live in a plain state file an agent could write to; sign them or move them out of the repo if agents start forging them.
-func (h *hookCtx) takeAllowance(id string) (string, bool) {
-	p := h.r.dir("state", "allowances.jsonl")
-	var all []allowance
-	readJSONL(p, func(a allowance) { all = append(all, a) })
-	for i := len(all) - 1; i >= 0; i-- {
-		a := all[i]
-		if a.Lesson == id && a.Session == h.in.SessionID && !a.Used && time.Since(a.At) < 10*time.Minute {
-			all[i].Used = true
-			var b strings.Builder
-			for _, x := range all {
-				j, _ := json.Marshal(x)
-				b.Write(append(j, '\n'))
+// takeAllowance uses up the newest valid grant for lesson id in this session, if any.
+func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
+	key := allowKey()
+	h.r.withAllowances(func(add func(allowance), all []allowance) {
+		used := map[string]bool{}
+		for _, a := range all {
+			if a.Used != "" {
+				used[a.Used] = true
 			}
-			writeAtomic(p, []byte(b.String()), 0o644)
-			return a.Reason, true
 		}
-	}
-	return "", false
+		for i := len(all) - 1; i >= 0; i-- {
+			a := all[i]
+			if a.Lesson != id || a.Session != h.in.SessionID || a.MAC == "" || used[a.MAC] || time.Since(a.At) > 10*time.Minute {
+				continue
+			}
+			if !hmac.Equal([]byte(a.MAC), []byte(a.sign(key))) {
+				continue // not written by user-prompt-submit
+			}
+			add(allowance{Used: a.MAC})
+			reason, ok = a.Reason, true
+			return
+		}
+	})
+	return reason, ok
 }
 
 func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
@@ -830,7 +1077,7 @@ func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
 	for _, b := range s.Blocked {
 		repeat = repeat || b == l.ID
 	}
-	h.r.logEvent(Event{Type: "caught", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: blocked})
+	h.r.logEvent(Event{Type: "caught", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: redact(blocked)})
 	if repeat {
 		tail := l.Rule
 		if instead != "" {
@@ -855,25 +1102,53 @@ func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
 }
 
 var (
-	segSplit = regexp.MustCompile(`&&|\|\||[;|\n]|\$\(|` + "`")
-	envPre   = regexp.MustCompile(`^(?:\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|sudo|command|exec)\s+)+`)
+	segSplit = regexp.MustCompile(`&&|\|\||[;|&\n]|\$\(|<\(|` + "`")
+	envPre   = regexp.MustCompile(`^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|sudo|command|exec|if|then|do|else|elif|while|until|time|nohup|nice|!)\s+)+`)
+	shellC   = regexp.MustCompile(`^(?:(?:ba|z)?sh\s+-c|eval)\s+(.+)$`)
 )
 
-// matchSegment matches a guard against each simple command in a shell line, with
-// leading VAR=x, env and sudo stripped, so "cd a && FOO=1 npm i" is still caught.
+// matchSegment matches a guard against each simple command in a shell line, with leading
+// VAR=x, env, sudo and shell keywords stripped, the program's path dropped (/usr/bin/npm is npm),
+// and one level of sh -c '...' or eval unwrapped, so "cd a && FOO=1 npm i" is still caught.
 // shortcut: splits on operators without parsing quotes; upgrade to a shell parser if guards miss real commands.
 func matchSegment(re *regexp.Regexp, cmd string) (string, []int) {
+	return matchSeg(re, cmd, true)
+}
+
+func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 	if loc := re.FindStringIndex(cmd); loc != nil {
 		return cmd, loc
 	}
 	for _, seg := range segSplit.Split(cmd, -1) {
-		seg = strings.TrimLeft(strings.TrimSpace(seg), "({ ")
+		seg = strings.TrimLeft(strings.Join(strings.Fields(seg), " "), "({ ")
 		seg = envPre.ReplaceAllString(seg, "")
+		if w, rest, _ := strings.Cut(seg, " "); strings.Contains(w, "/") {
+			seg = strings.TrimSpace(path.Base(w) + " " + rest)
+		}
 		if loc := re.FindStringIndex(seg); loc != nil {
 			return seg, loc
 		}
+		if m := shellC.FindStringSubmatch(seg); m != nil && unwrap {
+			if s, loc := matchSeg(re, strings.Trim(m[1], `"' `), false); loc != nil {
+				return s, loc
+			}
+		}
 	}
 	return "", nil
+}
+
+// agentAllowRe finds an agent trying to allow itself: HS_ALLOW=..., export HS_ALLOW=..., env HS_ALLOW=...
+var agentAllowRe = regexp.MustCompile(`(^|[\s;&|(` + "`" + `])HS_ALLOW=`)
+
+// touchesState is true for a command or path that reaches Hindsight's local record or the allow key.
+func touchesState(s string) bool {
+	return strings.Contains(s, ".hindsight/state") || strings.Contains(s, "hindsight/allow.key")
+}
+
+func (h *hookCtx) refuse(msg string) int {
+	h.r.logEvent(Event{Type: "refused", Source: h.agent, Session: h.in.SessionID, Detail: msg})
+	fmt.Fprintln(h.stderr, msg)
+	return 2
 }
 
 func firstLine(s string) string {
@@ -883,7 +1158,22 @@ func firstLine(s string) string {
 
 func (h *hookCtx) preToolUse() int {
 	cmd := h.toolCommand()
-	if h.in.ToolName == "Bash" || (h.agent == "codex" && h.in.ToolName != "apply_patch") {
+	isShell := h.in.ToolName == "Bash" || (h.agent == "codex" && h.in.ToolName != "apply_patch")
+	if isShell && agentAllowRe.MatchString(cmd) && !h.r.Cfg.Guards.AgentAllow {
+		return h.refuse("Hindsight: agents cannot set HS_ALLOW. Ask the user; they can reply: hs:allow <id> <reason>")
+	}
+	stateMsg := "Hindsight: .hindsight/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
+	if isShell && touchesState(cmd) {
+		return h.refuse(stateMsg)
+	}
+	if !isShell {
+		for _, f := range h.editedFiles(false) {
+			if strings.HasPrefix(f, ".hindsight/state/") {
+				return h.refuse(stateMsg)
+			}
+		}
+	}
+	if isShell {
 		for _, l := range h.lessons {
 			for _, g := range l.guards() {
 				re, err := regexp.Compile(g.BlockCommand)
@@ -905,8 +1195,8 @@ func (h *hookCtx) preToolUse() int {
 	}
 	// Writes that create a file a lesson says must not exist.
 	files := h.editedFiles(true)
-	if h.in.ToolName == "Bash" {
-		files = nil
+	if isShell || h.in.ToolName == "Edit" || h.in.ToolName == "MultiEdit" {
+		files = nil // an edit changes a file that is already there; only creating one repeats file-absent
 	}
 	for _, f := range files {
 		for _, l := range h.lessons {
@@ -926,6 +1216,12 @@ func (h *hookCtx) preToolUse() int {
 
 func (h *hookCtx) postToolUse() int {
 	cr := &checkRun{tree: workTree{root: h.r.Root}, allowEnv: map[string]bool{}}
+	for _, f := range h.editedFiles(false) {
+		if h.in.SessionID != "" && !strings.HasPrefix(f, ".hindsight/") {
+			// Remembered so Stop and hs learn can find the commit that fixed this session's files.
+			appendJSONL(h.r.dir("state", "sessions", sessionName(h.in.SessionID)+".files.jsonl"), f)
+		}
+	}
 	for _, f := range h.editedFiles(false) {
 		data, err := os.ReadFile(filepath.Join(h.r.Root, f))
 		if err != nil || managedFiles[f] || skipPath(f) {
@@ -973,7 +1269,12 @@ func (h *hookCtx) userPromptSubmit() int {
 			fmt.Fprintf(h.stdout, "Hindsight: hs:allow %s needs a reason, so nothing was allowed.\n", id)
 			return 0
 		}
-		appendJSONL(h.r.dir("state", "allowances.jsonl"), allowance{Lesson: id, Session: h.in.SessionID, At: time.Now().UTC(), Reason: reason})
+		a := allowance{Lesson: id, Session: h.in.SessionID, At: time.Now().UTC(), Reason: reason}
+		a.MAC = a.sign(allowKey())
+		if err := h.r.withAllowances(func(add func(allowance), _ []allowance) { add(a) }); err != nil {
+			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (%v), so nothing was allowed.\n", id, err)
+			return 0
+		}
 		fmt.Fprintf(h.stdout, "Hindsight: the user allowed %s once, for the next matching command in this session. Reason: %s\n", id, reason)
 		return 0
 	}
@@ -985,7 +1286,7 @@ func (h *hookCtx) userPromptSubmit() int {
 		_, forbid := ruleTerms(l)
 		for t := range forbid {
 			if regexp.MustCompile(`\b` + regexp.QuoteMeta(t) + `\b`).MatchString(low) {
-				fmt.Fprintf(h.stdout, "Hindsight: this correction matches lesson %s: %s Follow it for the rest of the session.\n", l.ID, l.Rule)
+				fmt.Fprintf(h.stdout, "Hindsight: this correction matches lesson %s (%s): %s It is enforced here. Follow it for the rest of the session.\n", l.ID, l.State, l.Rule)
 				return 0
 			}
 		}
@@ -1005,7 +1306,7 @@ func (h *hookCtx) sessionStart() int {
 	fmt.Fprintf(&b, "Hindsight: %s apply in this repo. Guards block repeats. Follow these:\n", plural(len(ranked), "verified lesson", "verified lessons"))
 	n := 0
 	for _, l := range ranked {
-		line := lessonLine(l)
+		line := strings.TrimRight(lessonLine(l), "\n") + "\n"
 		if tokens(b.String()+line) > 400 {
 			break
 		}
@@ -1040,7 +1341,7 @@ func (h *hookCtx) stop() int {
 		}
 		for _, call := range ch.calls {
 			if call.AfterTurn >= c.Turn {
-				appendJSONL(h.r.dir("state", "candidates.jsonl"), Candidate{ID: c.ID, Good: call.Command})
+				appendJSONL(h.r.dir("state", "candidates.jsonl"), Candidate{ID: c.ID, Good: redact(call.Command)})
 				break
 			}
 		}
@@ -1068,7 +1369,7 @@ func (h *hookCtx) stop() int {
 		return 0
 	}
 	c := open[len(open)-1]
-	sha := fixCommitAfter(h.r.Root, c.At)
+	sha := fixCommitAfter(h.r.Root, c.At, h.r.touched(c.Session))
 	if sha == "" {
 		return 0
 	}
@@ -1085,12 +1386,20 @@ func (h *hookCtx) stop() int {
 	return 0
 }
 
-// fixCommitAfter is the first commit made after t, or "".
-func fixCommitAfter(root string, t time.Time) string {
+// fixCommitAfter is the first non-merge commit after t that touches files, the files the
+// session edited. Without them (the agent edited through the shell) it is the first commit by
+// this git user, so a teammate's pull is not taken for the fix. Returns "" when there is none.
+func fixCommitAfter(root string, t time.Time, files []string) string {
 	if t.IsZero() || !hasHead(root) {
 		return ""
 	}
-	out, err := git(root, "log", "--reverse", "--format=%H", "--since="+t.UTC().Format(time.RFC3339), "HEAD")
+	args := []string{"log", "--reverse", "--no-merges", "--format=%H", "--since=" + t.UTC().Format(time.RFC3339), "HEAD"}
+	if len(files) > 0 {
+		args = append(append(args, "--"), files...)
+	} else if email := gitUser(root); email != "" {
+		args = append(args, "--author="+email)
+	}
+	out, err := git(root, args...)
 	if err != nil || out == "" {
 		return ""
 	}

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -102,19 +104,36 @@ func openRepo(dir string) (*Repo, *HSError) {
 }
 
 func tilde(p string) string {
-	if h, err := os.UserHomeDir(); err == nil && h != "" && strings.HasPrefix(p, h) {
+	if h, err := os.UserHomeDir(); err == nil && h != "" && (p == h || strings.HasPrefix(p, h+string(filepath.Separator))) {
 		return "~" + strings.TrimPrefix(p, h)
 	}
 	return p
 }
 
+// writeMu makes a write and Ctrl-C exclusive: a cancel waits for the write in flight,
+// so no temp file is left and "Nothing was written" is only said when it is true.
+var (
+	writeMu sync.Mutex
+	wrote   int
+)
+
+// umask is read once at start; new files get mode &^ umask, as os.WriteFile would.
+// shortcut: unix only (syscall.Umask), like the process-group kill in check.go.
+var umask = func() os.FileMode { m := syscall.Umask(0); syscall.Umask(m); return os.FileMode(m) }()
+
 // writeAtomic writes via a temp file in the same folder, then renames.
+// A symlink is followed, so the file it points to is updated and the link stays.
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	path = followLink(path)
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()
+	} else {
+		mode &^= umask
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".hs-tmp-*")
 	if err != nil {
@@ -124,6 +143,9 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	if _, err = f.Write(data); err == nil {
 		err = f.Chmod(mode)
 	}
+	if err == nil {
+		err = f.Sync() // a power cut must not leave an empty file behind the rename
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -132,19 +154,38 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
+		return err
 	}
-	return err
+	wrote++
+	return nil
+}
+
+// followLink returns the file a symlink points to, even when that file does not exist yet.
+func followLink(path string) string {
+	for i := 0; i < 40; i++ {
+		l, err := os.Readlink(path)
+		if err != nil {
+			return path
+		}
+		if !filepath.IsAbs(l) {
+			l = filepath.Join(filepath.Dir(path), l)
+		}
+		path = l
+	}
+	return path
 }
 
 // --- state: .hindsight/state is gitignored and never leaves the machine ---
 
 type Event struct {
 	At      time.Time `json:"at"`
-	Type    string    `json:"type"` // caught, allowed, hook_error
+	Type    string    `json:"type"` // caught, allowed, refused, hook_error
 	Lesson  string    `json:"lesson,omitempty"`
 	Source  string    `json:"source,omitempty"`
 	Session string    `json:"session,omitempty"`
-	Detail  string    `json:"detail,omitempty"`
+	// Detail can hold a file path or a (redacted) command. It stays on this machine:
+	// a future hs sync sends counts per lesson only, never Detail.
+	Detail string `json:"detail,omitempty"`
 }
 
 func (r *Repo) logEvent(e Event) {
@@ -152,11 +193,13 @@ func (r *Repo) logEvent(e Event) {
 	appendJSONL(r.dir("state", "events.jsonl"), e)
 }
 
+// appendJSONL appends one record. State files hold prompt text and commands, so they are
+// private (0600) and the state folder ignores itself even if .hindsight/.gitignore is gone.
 func appendJSONL(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := ensureDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -164,6 +207,21 @@ func appendJSONL(path string, v any) error {
 	b, _ := json.Marshal(v)
 	_, err = f.Write(append(b, '\n'))
 	return err
+}
+
+// ensureDir creates dir; under .hindsight/state it also drops a "*" .gitignore at the state root.
+func ensureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	slash := filepath.ToSlash(dir)
+	if i := strings.Index(slash, ".hindsight/state"); i >= 0 {
+		gi := filepath.Join(filepath.FromSlash(slash[:i+len(".hindsight/state")]), ".gitignore")
+		if _, err := os.Stat(gi); err != nil {
+			return os.WriteFile(gi, []byte("# Local only: prompts, commands and hook logs. Never commit.\n*\n"), 0o600)
+		}
+	}
+	return nil
 }
 
 // readJSONL calls fn for each line that decodes; bad lines are skipped.
@@ -241,10 +299,12 @@ func (o *objTree) Read(p string) ([]byte, error) {
 		}
 	}
 	if _, err := fmt.Fprintln(o.in, obj); err != nil {
+		o.Close()
 		return nil, err
 	}
 	header, err := o.out.ReadString('\n')
 	if err != nil {
+		o.Close()
 		return nil, err
 	}
 	f := strings.Fields(header)
@@ -257,6 +317,7 @@ func (o *objTree) Read(p string) ([]byte, error) {
 	}
 	buf := make([]byte, size+1) // content plus the trailing newline
 	if _, err := io.ReadFull(o.out, buf); err != nil {
+		o.Close() // the stream is out of step now; the next Read starts a fresh one
 		return nil, err
 	}
 	return buf[:size], nil
@@ -367,4 +428,19 @@ func nextLessonNumber(r *Repo) int {
 		}
 	}
 	return n + 1
+}
+
+// realPath resolves symlinks in p, also when p does not exist yet (a file about to be written):
+// the deepest existing parent is resolved and the rest joined back on.
+func realPath(p string) string {
+	rest := ""
+	for d := filepath.Clean(p); ; d = filepath.Dir(d) {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if filepath.Dir(d) == d {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(d), rest)
+	}
 }

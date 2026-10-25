@@ -184,7 +184,16 @@ func (u *UI) text(s string) string {
 }
 
 // Out prints a result line on stdout (suppressed under --json).
+// Out prints a result line to stdout; -q drops it.
 func (u *UI) Out(format string, a ...any) {
+	if u.json || u.quiet {
+		return
+	}
+	fmt.Fprintln(u.out, u.text(fmt.Sprintf(format, a...)))
+}
+
+// Result prints what the command was asked for (repeats found, a listing, a dry run); -q keeps it.
+func (u *UI) Result(format string, a ...any) {
 	if u.json {
 		return
 	}

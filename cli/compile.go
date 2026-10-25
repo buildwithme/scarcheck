@@ -3,11 +3,14 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,10 +42,11 @@ func targetByName(n string) (target, bool) {
 }
 
 var (
-	startRe = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=([0-9a-f]{12}) -->\n`)
-	anyMark = regexp.MustCompile(`(?m)^<!-- hindsight:(start|end)\b.*$`)
-	endMark = "<!-- hindsight:end -->"
-	lineID  = regexp.MustCompile(`(?m)^- \*\*(L-\d+)\*\* (.*)$`)
+	startRe   = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=([0-9a-f]{12}) -->\n`)
+	anyMark   = regexp.MustCompile(`(?m)^<!-- hindsight:(start|end)\b.*$`)
+	startLine = regexp.MustCompile(`(?m)^<!-- hindsight:start\b.*$`)
+	endMark   = "<!-- hindsight:end -->"
+	lineID    = regexp.MustCompile(`(?m)^- \*\*(L-\d+)\*\* (.*)$`)
 )
 
 func blockSHA(inner string) string {
@@ -78,6 +82,9 @@ func blockText(inner string) string {
 // no longer matches the sha it was written with, or its markers are broken.
 func splice(old string, inner string) (out string, handEdited bool, oldInner string) {
 	block := blockText(inner)
+	if len(startLine.FindAllStringIndex(old, 2)) > 1 {
+		return old, true, "" // two blocks (a bad merge): which one is current is unknown
+	}
 	loc := startRe.FindStringSubmatchIndex(old)
 	if loc == nil {
 		if anyMark.MatchString(old) {
@@ -104,22 +111,46 @@ func splice(old string, inner string) (out string, handEdited bool, oldInner str
 	return old[:loc[0]] + block + after, false, oldInner
 }
 
-// forceSplice replaces whatever is between the first start and end markers.
+// forceSplice replaces whatever is between the first start line and the end marker after it.
+// Markers count only at the start of a line, so prose that mentions one is kept.
 func forceSplice(old, inner string) string {
 	block := blockText(inner)
-	s := strings.Index(old, "<!-- hindsight:start")
-	if s < 0 {
-		out, _, _ := splice(old, inner)
+	loc := startLine.FindStringIndex(old)
+	if loc == nil { // only stray markers (no start line): drop those lines, then add a fresh block
+		var kept []string
+		for _, ln := range strings.SplitAfter(old, "\n") {
+			if !anyMark.MatchString(strings.TrimRight(ln, "\r\n")) {
+				kept = append(kept, ln)
+			}
+		}
+		out, _, _ := splice(strings.Join(kept, ""), inner)
 		return out
 	}
-	e := strings.Index(old[s:], endMark)
-	if e < 0 { // no end marker: drop only the start line, never the text after it
+	s := loc[0]
+	e := endLine.FindStringIndex(old[s:])
+	if e == nil { // no end marker: drop only the start line, never the text after it
 		_, after, _ := strings.Cut(old[s:], "\n")
 		return old[:s] + block + after
 	}
-	after := strings.TrimPrefix(old[s+e+len(endMark):], "\n")
+	after := strings.TrimPrefix(old[s+e[1]:], "\n")
+	// More blocks after this one (a bad merge) are dropped, so one block remains.
+	for {
+		s2 := startLine.FindStringIndex(after)
+		if s2 == nil {
+			break
+		}
+		e2 := endLine.FindStringIndex(after[s2[0]:])
+		if e2 == nil {
+			_, rest, _ := strings.Cut(after[s2[0]:], "\n") // a start with no end: drop that line only
+			after = after[:s2[0]] + rest
+			break
+		}
+		after = after[:s2[0]] + strings.TrimPrefix(after[s2[0]+e2[1]:], "\n")
+	}
 	return old[:s] + block + after
 }
+
+var endLine = regexp.MustCompile(`(?m)^<!-- hindsight:end -->$`)
 
 // handEditedLines names the lines of a block that changed, for the HS020 message.
 func handEditedLines(file string) string {
@@ -307,15 +338,23 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
 		}
 		path := filepath.Join(r.Root, t.file)
+		key := followLink(path) // a dangling link is keyed by the file it will create
 		if real, err := filepath.EvalSymlinks(path); err == nil {
-			if first, dup := seen[real]; dup {
-				rows = append(rows, row{file: t.file, sameAs: first})
-				continue
-			}
-			seen[real] = t.file
+			key = real
 		}
-		oldB, _ := os.ReadFile(path)
-		old := string(oldB)
+		if first, dup := seen[key]; dup {
+			rows = append(rows, row{file: t.file, sameAs: first})
+			continue
+		}
+		seen[key] = t.file
+		oldB, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return &HSError{Code: "HS020", Exit: 1, Message: t.file + " cannot be read, so it was not changed",
+				Why: err.Error(), Fix: []string{"Fix its permissions, then hs compile"}}
+		}
+		// CRLF files are spliced as LF and written back as CRLF, so the sha stays stable.
+		crlf := strings.Contains(string(oldB), "\r\n")
+		old := strings.ReplaceAll(string(oldB), "\r\n", "\n")
 		var out, oldInner string
 		var edited bool
 		switch {
@@ -346,7 +385,10 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			rw.change = changeWord(rw.add, rw.mod, rw.del)
 			rw.changed = out != old
 			if rw.changed {
-				writes[path] = out
+				if crlf {
+					out = strings.ReplaceAll(out, "\n", "\r\n")
+				}
+				writes[key] = out
 			}
 		}
 		rows = append(rows, rw)
@@ -407,7 +449,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		nfiles := len(writes)
 		for _, rw := range rows {
 			if rw.edited {
-				u.Out("%s %s: the Hindsight block was edited by hand, it would be skipped", u.sym("✗"), rw.file)
+				u.Result("%s %s: the Hindsight block was edited by hand, it would be skipped", u.sym("✗"), rw.file)
 			}
 		}
 		u.Out("Nothing written (dry run) · %s would change · %s / %s tokens", plural(nfiles, "file", "files"), thousands(used), thousands(budget))
@@ -420,10 +462,10 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			switch {
 			case rw.edited:
 				stale++
-				u.Out("%s %s: the Hindsight block was edited by hand", u.sym("✗"), rw.file)
+				u.Result("%s %s: the Hindsight block was edited by hand", u.sym("✗"), rw.file)
 			case rw.changed:
 				stale++
-				u.Out("%s %s is out of date · %s", u.sym("✗"), rw.file, rw.change)
+				u.Result("%s %s is out of date · %s", u.sym("✗"), rw.file, rw.change)
 			case rw.sameAs == "":
 				u.Out("%s %s is up to date", u.sym("✓"), rw.file)
 			}
@@ -497,7 +539,8 @@ func cmdCompile(g *Global, args []string) (any, *HSError) {
 		}
 	}
 	if b := f.str("budget", ""); b != "" {
-		if _, err := fmt.Sscan(b, &o.budget); err != nil || o.budget <= 0 {
+		var err error
+		if o.budget, err = strconv.Atoi(b); err != nil || o.budget <= 0 {
 			return nil, usageErr("--budget needs a number of tokens, like 1500", "")
 		}
 	}

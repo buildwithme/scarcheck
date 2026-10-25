@@ -19,7 +19,6 @@ type Global struct {
 	ui      *UI
 	dir     string
 	verbose bool
-	offline bool
 }
 
 type command func(g *Global, args []string) (any, *HSError)
@@ -36,6 +35,12 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) (exit int) {
+	hookCall := false
+	defer func() {
+		if hookCall && exit != 2 {
+			exit = 0 // to an agent, any exit but 0 and 2 is an error; hooks fail open
+		}
+	}()
 	u := &UI{out: stdout, err: stderr, ascii: asciiOnly(), noInput: isCI(), ci: isCI(),
 		errTTY: isTTY(os.Stderr), inTTY: isTTY(os.Stdin)}
 	g := &Global{ui: u, dir: "."}
@@ -65,7 +70,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		case a == "--no-input":
 			u.noInput = true
 		case a == "--offline":
-			g.offline = true
+			// Accepted for scripts. Every built command already works without a network.
 		case a == "-q" || a == "--quiet":
 			u.quiet = true
 		case a == "-v" || a == "--verbose":
@@ -84,9 +89,6 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	}
 	u.level = detectColor(colorFlag, isTTY(os.Stdout) && stdout == io.Writer(os.Stdout))
 	g.verbose = u.verbose > 0
-	if os.Getenv("HS_OFFLINE") == "1" {
-		g.offline = true
-	}
 	if abs, err := filepath.Abs(g.dir); err == nil {
 		g.dir = abs
 	}
@@ -101,6 +103,17 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 			name = a
 		} else {
 			cmdArgs = append(cmdArgs, a)
+		}
+	}
+	hookCall = name == "hook"
+	if name == "version" {
+		fmt.Fprintf(stdout, "hindsight %s\n", version)
+		return 0
+	}
+	if name == "help" {
+		help, name = true, ""
+		if len(cmdArgs) > 0 {
+			name, cmdArgs = cmdArgs[0], cmdArgs[1:]
 		}
 	}
 	if help {
@@ -331,7 +344,12 @@ func handleInterrupt(u *UI) func() {
 			fn()
 		}
 		cancelMu.Unlock()
-		fmt.Fprintln(u.err, "Cancelled. Nothing was written.")
+		writeMu.Lock() // let a write in flight finish; no further write starts
+		if wrote == 0 {
+			fmt.Fprintln(u.err, "Cancelled. Nothing was written.")
+		} else {
+			fmt.Fprintf(u.err, "Cancelled after %s were written. Run the command again to finish.\n", plural(wrote, "file", "files"))
+		}
 		os.Exit(130)
 	}()
 	return func() { signal.Stop(ch) }

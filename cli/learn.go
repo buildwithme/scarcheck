@@ -4,32 +4,38 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const version = "0.1.0-dev"
 
 // --- verification replay ---
 
-// worktree checks out rev under $TMPDIR/hs-verify-* without touching the user's working tree.
+// worktree checks out rev under $TMPDIR/hs-verify-*/wt without touching the user's working tree.
+// The checkout goes one level down so the private temp folder is never deleted and recreated.
 func worktree(root, rev string) (dir string, done func(), err error) {
-	dir, err = os.MkdirTemp("", "hs-verify-")
+	tmp, err := os.MkdirTemp("", "hs-verify-")
 	if err != nil {
 		return "", nil, err
 	}
-	os.Remove(dir) // git worktree add wants to create it
+	dir = filepath.Join(tmp, "wt")
 	cmd := exec.Command("git", "worktree", "add", "--detach", "-q", dir, rev)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
+		os.RemoveAll(tmp)
 		return "", nil, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
 	}
 	done = func() {
 		exec.Command("git", "-C", root, "worktree", "remove", "--force", dir).Run()
-		os.RemoveAll(dir)
+		os.RemoveAll(tmp)
 	}
 	removeOnCancel(done)
 	return dir, done, nil
@@ -201,7 +207,8 @@ func ruleFromText(s string) string {
 	if s == "" {
 		return s
 	}
-	s = strings.ToUpper(s[:1]) + s[1:]
+	first, size := utf8.DecodeRuneInString(s)
+	s = string(unicode.ToUpper(first)) + s[size:]
 	s = regexp.MustCompile(`([.!?] )([a-z])`).ReplaceAllStringFunc(s, strings.ToUpper)
 	if !strings.ContainsAny(s[len(s)-1:], ".!?") {
 		s += "."
@@ -258,7 +265,10 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	u := g.ui
 	if f.has("dismiss") {
-		c := pickCandidate(r, f.pos)
+		c, herr := pickCandidate(r, f.pos)
+		if herr != nil {
+			return nil, herr
+		}
 		if c == nil {
 			u.Out("No lesson candidate to dismiss")
 			return nil, nil
@@ -306,17 +316,18 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 
 	fromSession := f.has("from-session") || (f.str("from-commit", "") == "" && f.str("test", "") == "")
 	if fromSession {
-		cand = pickCandidate(r, f.pos)
+		var herr *HSError
+		cand, herr = pickCandidate(r, f.pos)
+		if herr != nil {
+			return nil, herr
+		}
 		if cand == nil {
-			if f.has("from-session") || !u.interactive() {
-				return nil, &HSError{Code: "HS070", Exit: 2, Message: "No lesson candidate from your agent hooks",
-					Why: "Candidates come from corrections in Claude Code or Codex sessions (hs hooks install).",
-					Fix: []string{"Name the evidence: hs learn --from-commit <sha> --rule \"<text>\""}}
-			}
-			return nil, needInput("--from-commit <sha> --rule \"<text>\"")
+			return nil, &HSError{Code: "HS070", Exit: 2, Message: "No lesson candidate from your agent hooks",
+				Why: "Candidates come from corrections in Claude Code or Codex sessions (hs hooks install).",
+				Fix: []string{"Name the evidence: hs learn --from-commit <sha> --rule \"<text>\""}}
 		}
 		u.Line("%s Correction  %s %s, turn %d: %q", u.sym("●"), agentName(cand.Agent), shortSession(cand.Session), cand.Turn, cand.Text)
-		sha := fixCommitAfter(r.Root, cand.At)
+		sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session))
 		if sha == "" {
 			dirty, _ := git(r.Root, "status", "--porcelain")
 			why := "Verification compares the commit before the fix with the fix,\nand no commit was made after the correction."
@@ -332,7 +343,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			return nil, herr
 		}
 		rp = replay{before: full + "^", after: full, label: short(full) + "^", bad: cand.Bad, good: cand.Good}
-		l.Evidence = []Evidence{{Commit: short(full), Correction: fmt.Sprintf("%s session %s, turn %d", agentName(cand.Agent), shortSession(cand.Session), cand.Turn)}}
+		l.Evidence = []Evidence{{Commit: short(full), Correction: correctionRef(cand)}}
 		if rule == "" {
 			rule = ruleFromText(cand.Text)
 		}
@@ -342,7 +353,14 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			}
 			checks = append(draftFromCommit(r, full), checks...)
 		}
-		fix = cand.Good
+		// The fix text goes into a committed lesson, so it never copies the session's command
+		// as is: the guard's suggestion or the commit subject, and secrets masked either way.
+		for _, c := range checks {
+			if c.Kind() == "block-command" && c.Instead != "" {
+				fix = "Use " + c.Instead
+				break
+			}
+		}
 	} else {
 		ref := f.str("from-commit", "HEAD")
 		full, herr := resolveCommit(r.Root, ref)
@@ -368,15 +386,20 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if fix == "" {
 		fix = subject
 	}
-	l.Rule = rule
+	l.Rule = redact(rule)
+	fix = redact(fix)
 	l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\nFix: " + fix
 	u.Line("%s Rule        %s", u.sym("✓"), l.Rule)
+	u.Line("%s Fix text    %s", u.sym("✓"), fix)
 	for _, c := range checks {
 		label := "Check"
 		if c.Kind() == "block-command" {
 			label = "Guard"
 		}
 		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), c.Arg())
+		if c.Instead != "" {
+			u.Line("  %-11s %s", "Instead", c.Instead)
+		}
 	}
 	if !f.has("yes") {
 		if !u.interactive() {
@@ -420,6 +443,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
 	}
+	r.trust(checks) // the user saw and approved these commands
 	if cand != nil {
 		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
 	}
@@ -429,6 +453,15 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	u.Hint("hs compile to write it into %s", plural(len(r.Cfg.Compile.Targets), "rules file", "rules files"))
 	return lessonData(l), nil
+}
+
+func inChecks(list []Check, c Check) bool {
+	for _, x := range list {
+		if x.Kind() == c.Kind() && x.Arg() == c.Arg() {
+			return true
+		}
+	}
+	return false
 }
 
 func lessonData(l *Lesson) map[string]any {
@@ -450,21 +483,48 @@ func gitUser(root string) string {
 	return s
 }
 
+// correctionRef names the correction in a lesson's evidence, with the full session id.
+func correctionRef(c *Candidate) string {
+	return fmt.Sprintf("%s session %s, turn %d", agentName(c.Agent), c.Session, c.Turn)
+}
+
 // pickCandidate finds an open candidate by id or session prefix, or the newest one.
-func pickCandidate(r *Repo, pos []string) *Candidate {
+// A prefix that fits more than one session is an error, not a guess.
+func pickCandidate(r *Repo, pos []string) (*Candidate, *HSError) {
 	var open []*Candidate
 	for _, c := range r.loadCandidates() {
-		if !c.Dismissed {
+		// A candidate nobody turned into a lesson within 14 days is dropped, so old ones stop coming back.
+		if !c.Dismissed && (c.At.IsZero() || time.Since(c.At) < 14*24*time.Hour) {
 			open = append(open, c)
 		}
 	}
-	for i := len(open) - 1; i >= 0; i-- {
-		c := open[i]
-		if len(pos) == 0 || c.ID == pos[0] || strings.HasPrefix(c.Session, pos[0]) {
-			return c
+	if len(pos) == 0 {
+		if len(open) == 0 {
+			return nil, nil
+		}
+		return open[len(open)-1], nil
+	}
+	var hit *Candidate
+	sessions := map[string]bool{}
+	for _, c := range open {
+		if c.ID == pos[0] {
+			return c, nil
+		}
+		if strings.HasPrefix(c.Session, pos[0]) {
+			hit = c // the newest wins within one session
+			sessions[c.Session] = true
 		}
 	}
-	return nil
+	if len(sessions) > 1 {
+		var ids []string
+		for s := range sessions {
+			ids = append(ids, shortSession(s))
+		}
+		sort.Strings(ids)
+		return nil, &HSError{Code: "HS070", Exit: 2, Message: pos[0] + " matches candidates from " + plural(len(sessions), "session", "sessions"),
+			Why: "Sessions " + strings.Join(ids, ", ") + " start with it.", Fix: []string{"Pass more of the session id, or a candidate id from hs status"}}
+	}
+	return hit, nil
 }
 
 // --- hs lessons verify ---
@@ -506,22 +566,29 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	u := g.ui
 	u.Line("%s Fix         %s %s", u.sym("●"), short(full), subject)
 	for _, c := range checks {
-		u.Line("%s %-11s %s %s", u.sym("✓"), map[bool]string{true: "Guard", false: "Check"}[c.Kind() == "block-command"], c.Kind(), c.Arg())
+		label := "Check"
+		if c.Kind() == "block-command" {
+			label = "Guard"
+		}
+		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), c.Arg())
 	}
 	rp := replay{before: full + "^", after: full, label: short(full) + "^"}
 	// Guards replay against the session commands that drafted them, when there was a session.
 	for _, c := range r.loadCandidates() {
-		if len(l.Evidence) > 0 && strings.Contains(l.Evidence[0].Correction, "session "+shortSession(c.Session)+", turn "+strconv.Itoa(c.Turn)) {
+		if len(l.Evidence) > 0 && l.Evidence[0].Correction == correctionRef(c) {
 			rp.bad, rp.good = c.Bad, c.Good
 		}
 	}
 	// Without the recorded session commands, guards keep the proof they got when learned.
 	toVerify := checks
+	var unproven []Check // guards of a draft that cannot be replayed now
 	if rp.bad == "" {
 		var code []Check
 		for _, c := range checks {
 			if c.Kind() != "block-command" {
 				code = append(code, c)
+			} else if l.Status == "draft" && !inChecks(l.Checks, c) {
+				unproven = append(unproven, c)
 			}
 		}
 		if len(code) > 0 {
@@ -536,13 +603,24 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 		return lessonData(l), herr
 	}
 	if l.Status == "draft" {
-		l.Checks, l.ProposedChecks = append(l.Checks, l.ProposedChecks...), nil
+		// A draft guard without its session commands was not replayed, so it stays proposed.
+		var promote []Check
+		for _, c := range l.ProposedChecks {
+			if !inChecks(unproven, c) {
+				promote = append(promote, c)
+			}
+		}
+		l.Checks, l.ProposedChecks = append(l.Checks, promote...), unproven
+		for _, c := range unproven {
+			u.Warn("Guard "+c.Arg()+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
+		}
 	}
 	l.Status, l.Proof = "verified", proof
 	l.ReviewAfter = time.Now().AddDate(0, 0, 90).Format("2006-01-02")
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
 	}
+	r.trust(l.Checks)
 	u.Out("%s %s verified · review after %s", u.sym("✓"), l.ID, l.ReviewAfter)
 	return lessonData(l), nil
 }

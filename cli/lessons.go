@@ -102,11 +102,11 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	var rows []map[string]any
 	counts := map[string]int{}
 	if len(out) == 0 {
-		u.Out("No lessons yet")
+		u.Result("No lessons yet")
 		u.Hint("hs learn --from-commit <sha> records the first one")
 		return []map[string]any{}, nil
 	}
-	u.Out("%-6s %-11s %-9s %6s  %s", "ID", "STATE", "SCOPE", "CAUGHT", "RULE")
+	u.Result("%-6s %-11s %-9s %6s  %s", "ID", "STATE", "SCOPE", "CAUGHT", "RULE")
 	for _, l := range out {
 		counts[l.State]++
 		c := fmt.Sprint(caught[l.ID])
@@ -121,7 +121,7 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		if rr := []rune(rule); len(rr) > 44 {
 			rule = string(rr[:43]) + "…"
 		}
-		u.Out("%-6s %s %-9s %-9s %6s  %s", l.ID, u.sym(stateSym[l.State]), l.State, trunc(scope, 9), c, rule)
+		u.Result("%-6s %s %-9s %-9s %6s  %s", l.ID, u.sym(stateSym[l.State]), l.State, trunc(scope, 9), c, rule)
 		rows = append(rows, map[string]any{"id": l.ID, "state": l.State, "scope": l.Scope, "caught": caught[l.ID], "rule": l.Rule, "note": l.Note})
 	}
 	parts := []string{fmt.Sprintf("%d apply here", len(out))}
@@ -130,7 +130,7 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 		}
 	}
-	u.Out("%s", strings.Join(parts, " · "))
+	u.Result("%s", strings.Join(parts, " · "))
 	return rows, nil
 }
 
@@ -159,18 +159,18 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	if scope == "repo" {
 		scope = "repo " + r.Cfg.Repo
 	}
-	u.Out("%s · %s %s · %s", l.ID, u.sym(stateSym[l.State]), l.State, scope)
-	u.Out("%s", l.Rule)
+	u.Result("%s · %s %s · %s", l.ID, u.sym(stateSym[l.State]), l.State, scope)
+	u.Result("%s", l.Rule)
 	if l.Note != "" {
-		u.Out("%s held back: %s", u.sym("!"), l.Note)
+		u.Result("%s held back: %s", u.sym("!"), l.Note)
 	}
-	u.Out("")
+	u.Result("")
 	field := func(k, v string) {
 		for i, ln := range strings.Split(v, "\n") {
 			if i == 0 {
-				u.Out("%-9s %s", k, ln)
+				u.Result("%-9s %s", k, ln)
 			} else {
-				u.Out("%-9s %s", "", ln)
+				u.Result("%-9s %s", "", ln)
 			}
 		}
 	}
@@ -204,7 +204,11 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		if t, err := time.Parse(time.RFC3339, p.VerifiedAt); err == nil {
 			when = t.Local().Format("Jan 2")
 		}
-		field("proof", fmt.Sprintf("%s %s^ fails · %s %s passes · verified %s", u.sym("✗"), p.After.Commit, u.sym("✓"), p.After.Commit, when))
+		before := p.Before.Commit
+		if before == "" {
+			before = p.After.Commit + "^"
+		}
+		field("proof", fmt.Sprintf("%s %s fails · %s %s passes · verified %s", u.sym("✗"), before, u.sym("✓"), p.After.Commit, when))
 	}
 	var ev []string
 	for _, e := range l.Evidence {
@@ -295,11 +299,30 @@ var agentFiles = []struct {
 	target, name string
 	paths        []string
 }{
-	{"claude-code", "Claude Code", []string{".claude", "CLAUDE.md"}},
-	{"codex", "Codex", []string{"AGENTS.md", "~/.codex"}},
+	{"claude-code", "Claude Code", []string{".claude", "CLAUDE.md", "~/.claude"}},
+	{"codex", "Codex", []string{"AGENTS.md", ".codex", "~/.codex"}},
 	{"cursor", "Cursor", []string{".cursor"}},
 	{"cline", "Cline", []string{".clinerules"}},
 	{"copilot", "Copilot", []string{".github/copilot-instructions.md"}},
+}
+
+// detectAgents lists the agents whose files exist in the repo or the home folder,
+// with display names. hs init and hs hooks install both use it.
+func detectAgents(root string) (targets, names []string) {
+	home, _ := os.UserHomeDir()
+	for _, a := range agentFiles {
+		for _, p := range a.paths {
+			full := filepath.Join(root, p)
+			if strings.HasPrefix(p, "~/") {
+				full = filepath.Join(home, p[2:])
+			}
+			if fileExists(full) {
+				targets, names = append(targets, a.target), append(names, a.name)
+				break
+			}
+		}
+	}
+	return targets, names
 }
 
 func cmdInit(g *Global, args []string) (any, *HSError) {
@@ -329,7 +352,6 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	branch, _ := git(root, "branch", "--show-current")
 	u.Out("%s %-12s %s · %s", u.sym("✓"), "Git repo", tilde(root), branch)
 
-	home, _ := os.UserHomeDir()
 	var targets, names []string
 	if t := f.str("targets", ""); t != "" {
 		for _, n := range strings.Split(t, ",") {
@@ -340,18 +362,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 			targets = append(targets, n)
 		}
 	} else {
-		for _, a := range agentFiles {
-			for _, p := range a.paths {
-				full := filepath.Join(root, p)
-				if strings.HasPrefix(p, "~/") {
-					full = filepath.Join(home, p[2:])
-				}
-				if fileExists(full) {
-					targets, names = append(targets, a.target), append(names, a.name)
-					break
-				}
-			}
-		}
+		targets, names = detectAgents(root)
 		if len(targets) == 0 {
 			targets, names = []string{"claude-code", "codex"}, []string{"none found, using Claude Code and Codex"}
 		}
@@ -395,7 +406,12 @@ agent_allow = false
 	if err := writeAtomic(filepath.Join(root, ".hindsight", "config.toml"), []byte(cfg), 0o644); err != nil {
 		return nil, internalErr(err)
 	}
-	writeAtomic(filepath.Join(root, ".hindsight", ".gitignore"), []byte("state/\ncache/\nconfig.local.toml\n"), 0o644)
+	if err := writeAtomic(filepath.Join(root, ".hindsight", ".gitignore"), []byte("state/\ncache/\nconfig.local.toml\n"), 0o644); err != nil {
+		return nil, internalErr(err) // without it, prompts and commands in state/ could be committed
+	}
+	if err := ensureDir(filepath.Join(root, ".hindsight", "state")); err != nil {
+		return nil, internalErr(err)
+	}
 	u.Out("%s %-12s .hindsight/config.toml, .hindsight/lessons/", u.sym("✓"), "Created")
 	r, herr := openRepo(root)
 	if herr != nil {
@@ -427,7 +443,13 @@ agent_allow = false
 	if !f.has("no-hooks") {
 		hooks := []string{}
 		if h := f.str("hooks", ""); h != "" {
-			hooks = strings.Split(h, ",")
+			for _, t := range strings.Split(h, ",") {
+				if t = strings.TrimSpace(t); t == "ci" {
+					u.Warn("Skipped the ci hook: it is not built yet", "Add hs check --ci to your CI workflow by hand")
+				} else if t != "" {
+					hooks = append(hooks, t)
+				}
+			}
 		} else {
 			for _, t := range targets {
 				if t == "claude-code" || t == "codex" {
@@ -437,7 +459,9 @@ agent_allow = false
 			hooks = append(hooks, "pre-commit")
 		}
 		ok := f.has("yes") || f.str("hooks", "") != ""
-		if !ok && u.interactive() {
+		if len(hooks) == 0 {
+			ok = false
+		} else if !ok && u.interactive() {
 			ok = u.Ask("Install hooks for " + strings.Join(hooks, ", ") + "?")
 		}
 		if ok {

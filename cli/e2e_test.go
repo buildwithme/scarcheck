@@ -19,15 +19,25 @@ func TestEndToEnd(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	bin := filepath.Join(tmp, "bin")
+	// The repo is used through a symlink, as on macOS where t.TempDir is under /var -> /private/var:
+	// git reports the resolved root, agents send the unresolved cwd. Every OS runs that case now.
 	repo := filepath.Join(tmp, "repo")
-	for _, d := range []string{home, bin, repo} {
+	for _, d := range []string{home, bin, filepath.Join(tmp, "real-repo")} {
 		os.MkdirAll(d, 0o755)
+	}
+	if err := os.Symlink(filepath.Join(tmp, "real-repo"), repo); err != nil {
+		t.Fatal(err)
 	}
 	if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "hs"), ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	t.Setenv("HOME", home) // never touch the real ~/.claude or ~/.codex
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")) // the allow key
+	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -195,11 +205,10 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("conflict compiled:\n%s", claude)
 	}
 
-	// Uninstall leaves no trace of hs in the settings file.
+	// Uninstall leaves no trace: install created the settings file, so uninstall deletes it.
 	hs(0, "hooks", "uninstall", "claude-code")
-	settings, _ := os.ReadFile(filepath.Join(repo, ".claude", "settings.json"))
-	if strings.Contains(string(settings), "hs hook") {
-		t.Fatalf("uninstall left hooks:\n%s", settings)
+	if settings, err := os.ReadFile(filepath.Join(repo, ".claude", "settings.json")); err == nil {
+		t.Fatalf("uninstall left the file install created:\n%s", settings)
 	}
 	// Nothing in this flow needed the network: no sync state was written.
 	if _, err := os.Stat(filepath.Join(home, ".config", "hindsight", "auth.json")); err == nil {
