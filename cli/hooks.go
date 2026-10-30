@@ -362,11 +362,21 @@ func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // hookBackup is a settings file as it was before the first install, so uninstall can put it
 // back byte for byte when nobody changed it since. Kept in .hindsight/state/hook-backups/.
+// It is signed with this user's allow key: a backup committed to git or planted by someone
+// else restores nothing, so it cannot write their bytes into ~/.claude or ~/.codex.
 type hookBackup struct {
 	Path    string `json:"path"`
 	Existed bool   `json:"existed"`
 	Orig    []byte `json:"orig,omitempty"`
 	Written string `json:"written"` // sha256 of what install wrote
+	MAC     string `json:"mac,omitempty"`
+}
+
+func (b hookBackup) sign(key []byte) string {
+	m := hmac.New(sha256.New, key)
+	fmt.Fprintf(m, "%s\x00%t\x00%s\x00", b.Path, b.Existed, b.Written)
+	m.Write(b.Orig)
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 func sha256hex(b []byte) string {
@@ -380,8 +390,12 @@ func backupPath(r *Repo, p string) string {
 
 func loadBackup(r *Repo, p string) (hookBackup, bool) {
 	var b hookBackup
+	key := allowKey()
 	data, err := os.ReadFile(backupPath(r, p))
-	return b, err == nil && json.Unmarshal(data, &b) == nil && b.Path == p
+	if key == nil || err != nil || json.Unmarshal(data, &b) != nil || b.Path != p {
+		return hookBackup{}, false
+	}
+	return b, hmac.Equal([]byte(b.MAC), []byte(b.sign(key)))
 }
 
 // saveBackup runs before install writes out to p. orig is p's current content.
@@ -397,6 +411,12 @@ func saveBackup(r *Repo, p string, orig []byte, hadOurs bool, out []byte) {
 		b = hookBackup{Path: p, Existed: fileExists(p), Orig: orig}
 	}
 	b.Written = sha256hex(out)
+	key := allowKey()
+	if key == nil {
+		os.Remove(backupPath(r, p)) // fail closed: no key, no exact restore later
+		return
+	}
+	b.MAC = b.sign(key)
 	data, _ := json.Marshal(b)
 	if ensureDir(filepath.Dir(backupPath(r, p))) == nil {
 		writeAtomic(backupPath(r, p), data, 0o600)
