@@ -99,3 +99,20 @@ func TestEmptyRuleRefused(t *testing.T) {
 		t.Fatal("lesson written with an empty rule")
 	}
 }
+
+// Labels come off before secrets are masked, so a secret-looking scope does not garble the rule.
+func TestScopeWithSecretWordGivesCleanRule(t *testing.T) {
+	_, l := learnSubject(t, "fix(bearer auth): send the header")
+	if l.Rule != "Send the header." {
+		t.Fatalf("rule = %q", l.Rule)
+	}
+}
+
+// A blank --rule is refused with a hint about --rule itself.
+func TestBlankRuleFlagHint(t *testing.T) {
+	tr := commitFix(t, "use dayjs")
+	_, se := tr.hs(2, "learn", "--from-commit", "HEAD", "--rule", "   ", "--check", `grep:moment\(@*.js`, "--yes")
+	if !strings.Contains(se, "Pass a --rule with text") {
+		t.Fatal(se)
+	}
+}

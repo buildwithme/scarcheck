@@ -200,12 +200,23 @@ func draftGuard(bad, good string) *Check {
 	return &c
 }
 
-func ruleFromText(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	s = regexp.MustCompile(`(?i)^(no|nope|wrong|stop)[.,!:]?\s+`).ReplaceAllString(s, "")
-	for p := regexp.MustCompile(`(?i)^(fix|chore|feat|refactor|build|ci|docs|test)(\([^)]*\))?!?:\s*`); p.MatchString(s); {
+func ruleFromText(s string) string { return tidyRule(stripRuleLabels(s)) }
+
+// stripRuleLabels drops a leading "no,"/"wrong:" and commit labels like "fix(scope):".
+// hs learn masks secrets between this and tidyRule: after the labels are gone, so a
+// secret-looking scope does not garble them, and before tidyRule capitalizes and folds spaces.
+func stripRuleLabels(s string) string {
+	const sp = `[\s\v\x{85}\p{Z}]` // what strings.TrimSpace counts as space
+	s = strings.TrimSpace(s)
+	s = regexp.MustCompile(`(?i)^(no|nope|wrong|stop)[.,!:]?`+sp+`+`).ReplaceAllString(s, "")
+	for p := regexp.MustCompile(`(?i)^(fix|chore|feat|refactor|build|ci|docs|test)(\([^)]*\))?!?:` + sp + `*`); p.MatchString(s); {
 		s = p.ReplaceAllString(s, "")
 	}
+	return s
+}
+
+func tidyRule(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
 	if s == "" {
 		return s
 	}
@@ -365,7 +376,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		rp = replay{before: full + "^", after: full, label: short(full) + "^", bad: cand.Bad, good: cand.Good}
 		l.Evidence = []Evidence{{Commit: short(full), Correction: correctionRef(cand)}}
 		if rule == "" {
-			rule = ruleFromText(redact(cand.Text))
+			rule = tidyRule(redact(stripRuleLabels(cand.Text)))
 		}
 		if len(checks) == 0 {
 			if gd := draftGuard(cand.Bad, cand.Good); gd != nil {
@@ -402,16 +413,18 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), subject)
 	l.Evidence[0].Commit += " " + subject
 	if rule == "" {
-		// Redact first: ruleFromText capitalizes and folds spaces, so a secret
-		// would no longer match the patterns afterwards.
-		rule = ruleFromText(redact(subject))
+		rule = tidyRule(redact(stripRuleLabels(subject)))
 	}
 	if fix == "" {
 		fix = subject
 	}
 	l.Rule = redact(rule)
 	if strings.TrimSpace(l.Rule) == "" { // a subject like "fix:" leaves nothing, and an empty rule fails every later load
-		return nil, usageErr("The rule is empty", "The rule comes from the correction or the commit subject: pass --rule \"<text>\"")
+		hint := "Pass a --rule with text"
+		if f.str("rule", "") == "" {
+			hint = "The rule comes from the correction or the commit subject: pass --rule \"<text>\""
+		}
+		return nil, usageErr("The rule is empty", hint)
 	}
 	fix = stripFixLabel(redact(fix))
 	l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\nFix: " + fix
