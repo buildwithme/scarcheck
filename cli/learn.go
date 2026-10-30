@@ -28,13 +28,15 @@ func worktree(root, rev string) (dir string, done func(), err error) {
 	dir = filepath.Join(tmp, "wt")
 	cmd := exec.Command("git", "worktree", "add", "--detach", "-q", dir, rev)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
+	cmd.Env = gitEnv("GIT_LFS_SKIP_SMUDGE=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.RemoveAll(tmp)
 		return "", nil, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
 	}
 	done = func() {
-		exec.Command("git", "-C", root, "worktree", "remove", "--force", dir).Run()
+		rm := exec.Command("git", "-C", root, "worktree", "remove", "--force", dir)
+		rm.Env = gitEnv()
+		rm.Run()
 		os.RemoveAll(tmp)
 	}
 	removeOnCancel(done)

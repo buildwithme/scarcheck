@@ -59,9 +59,17 @@ func (r *Repo) dir(parts ...string) string {
 	return filepath.Join(append([]string{r.Root, ".hindsight"}, parts...)...)
 }
 
+// gitEnv keeps a repo's own config from making git fetch. A promisor remote with an
+// ext:: URL in .git/config would otherwise run a command when git lazily fetches a
+// missing object, and the repo's protocol.ext.allow beats -c protocol.allow=never.
+func gitEnv(extra ...string) []string {
+	return append(append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none"), extra...)
+}
+
 func git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	cmd.Env = gitEnv()
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
@@ -342,6 +350,7 @@ func (o *objTree) Read(p string) ([]byte, error) {
 	}
 	if o.cmd == nil {
 		o.cmd = exec.Command("git", "-C", o.root, "cat-file", "--batch")
+		o.cmd.Env = gitEnv()
 		var err error
 		if o.in, err = o.cmd.StdinPipe(); err != nil {
 			return nil, err
