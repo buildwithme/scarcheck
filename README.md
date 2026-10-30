@@ -37,7 +37,7 @@ hs check --staged               # what the pre-commit hook runs
 
 `hs init` puts Codex hooks into `~/.codex/hooks.json`, which applies to every repo. It does this when the repo has `AGENTS.md` or `.codex/`, when `~/.codex` exists, or when it finds no agent at all. To install only this repo's Claude Code and pre-commit hooks, use `hs init --hooks claude-code,pre-commit`. If you set git's `core.hooksPath` globally, the pre-commit hook goes into that folder.
 
-To undo: run `hs hooks uninstall`, delete `.hindsight/`, and delete the `hindsight:start` to `hindsight:end` block in your rules files. `hs hooks uninstall` removes Hindsight's hooks from every place it uses, also the user-wide Claude Code and Codex settings, so other repos stop being checked too. To remove the CLI after that, delete `~/.local/bin/hs` and `~/Library/Application Support/hindsight/` (your sign-in and allow key).
+To undo: run `hs hooks uninstall`, delete `.hindsight/`, and delete the `hindsight:start` to `hindsight:end` block in your rules files. `hs hooks uninstall` removes Hindsight's hooks from every place it uses, also the user-wide Claude Code and Codex settings, so other repos stop being checked too. To remove the CLI after that, delete `~/.local/bin/hs`, `~/Library/Application Support/hindsight/` (your sign-in and allow key), `~/.config/hindsight/` (personal lessons from `hs sync`) and `~/Library/Caches/hindsight/` (crash reports).
 
 ### 4. Run the dashboard locally
 
@@ -79,7 +79,7 @@ hs sync
 The browser tests need Playwright's Chromium once: `(cd web && npx playwright install chromium)`.
 
 ```sh
-(cd cli && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
+(cd cli && ! gofmt -l . | grep . && go vet ./... && go test ./...)   # a listed file needs gofmt -w
 (cd web && npm test && npm run build && npm run e2e)
 python3 design/tools/check.py && node design/tools/contrast.mjs
 ```

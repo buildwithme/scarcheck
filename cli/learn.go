@@ -398,6 +398,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 	}
 	subject, _ := git(r.Root, "log", "-1", "--format=%s", rp.after)
+	subject = strings.TrimSpace(subject) // git keeps trailing Unicode spaces; wireBody trims before it redacts
 	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), subject)
 	l.Evidence[0].Commit += " " + subject
 	if rule == "" {
