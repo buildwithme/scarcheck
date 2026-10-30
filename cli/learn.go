@@ -223,11 +223,12 @@ func ruleFromText(s string) string {
 var fixLabel = regexp.MustCompile(`(?i)^fix(\([^)]*\))?!?\s*:\s*`)
 
 // stripFixLabel must be idempotent: wireBody strips the stored fix line again
-// and compares it with the stripped subject, so one label left over would send it.
+// and compares it with the stripped subject, so a leftover label or a Unicode
+// space after it (\s is ASCII only, TrimSpace is not) would send the subject.
 func stripFixLabel(s string) string {
 	s = strings.TrimSpace(s)
 	for {
-		t := fixLabel.ReplaceAllString(s, "")
+		t := strings.TrimSpace(fixLabel.ReplaceAllString(s, ""))
 		if t == "" || t == s {
 			return s
 		}

@@ -1,7 +1,8 @@
 #!/bin/bash
 # The hs loop end to end in a throwaway repo: learn a lesson from a fix commit,
 # catch the same mistake in a new commit, write the lesson into CLAUDE.md.
-# Installs no hooks and deletes the repo and the binary when it ends.
+# Installs no hooks and deletes the repo and the binary when it ends. hs still
+# makes its allow key in your user config folder, as it does on any first run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d -t hs-demo)
@@ -24,11 +25,11 @@ printf 'import { http } from "./http";\nexport const get = () => http("/api/user
 git add -A && git commit -qm "Use the http wrapper for the users API"
 git log --oneline
 
-step "2. hs init (no hooks, so nothing outside this repo changes)"
+step "2. hs init --no-hooks (installs no agent or git hooks)"
 "$hs" init --targets claude-code --no-hooks --yes
 
 step "3. hs learn: the fix commit becomes a lesson with a check"
-"$hs" learn --from-commit HEAD --rule "Use the http wrapper, not raw fetch" --check 'grep:\bfetch\(@src/**/*.ts' --yes
+"$hs" learn --from-commit HEAD --rule "Use the http wrapper, not raw fetch." --check 'grep:\bfetch\(@src/**/*.ts' --yes
 
 step "4. hs lessons ls"
 "$hs" lessons ls

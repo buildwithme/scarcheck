@@ -8,7 +8,8 @@ import (
 // A "fix(scope):" commit subject gives one Fix label, not "Fix: fix(scope): ...",
 // and sync still drops that subject-made line, also when the subject repeats the label.
 func TestFixLabelOnce(t *testing.T) {
-	for _, subject := range []string{"fix(dates): use dayjs, not moment", "Fix: fix(dates): use dayjs, not moment"} {
+	for _, subject := range []string{"fix(dates): use dayjs, not moment", "Fix: fix(dates): use dayjs, not moment",
+		"fix: use dayjs, not moment", "fix(dates):　use dayjs, not moment"} {
 		t.Run(subject, func(t *testing.T) {
 			tr := newTestRepo(t)
 			tr.init("claude-code")
