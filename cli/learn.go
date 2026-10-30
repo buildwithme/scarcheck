@@ -203,7 +203,9 @@ func draftGuard(bad, good string) *Check {
 func ruleFromText(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	s = regexp.MustCompile(`(?i)^(no|nope|wrong|stop)[.,!:]?\s+`).ReplaceAllString(s, "")
-	s = regexp.MustCompile(`^(fix|chore|feat|refactor|build|ci|docs|test)(\([^)]*\))?!?:\s*`).ReplaceAllString(s, "")
+	for p := regexp.MustCompile(`(?i)^(fix|chore|feat|refactor|build|ci|docs|test)(\([^)]*\))?!?:\s*`); p.MatchString(s); {
+		s = p.ReplaceAllString(s, "")
+	}
 	if s == "" {
 		return s
 	}
@@ -220,12 +222,17 @@ func ruleFromText(s string) string {
 // already says "Fix:", so a subject like "fix: x" would print the label twice.
 var fixLabel = regexp.MustCompile(`(?i)^fix(\([^)]*\))?!?\s*:\s*`)
 
+// stripFixLabel must be idempotent: wireBody strips the stored fix line again
+// and compares it with the stripped subject, so one label left over would send it.
 func stripFixLabel(s string) string {
 	s = strings.TrimSpace(s)
-	if t := fixLabel.ReplaceAllString(s, ""); t != "" {
-		return t
+	for {
+		t := fixLabel.ReplaceAllString(s, "")
+		if t == "" || t == s {
+			return s
+		}
+		s = t
 	}
-	return s
 }
 
 func parseCheckFlag(s string) (Check, *HSError) {
