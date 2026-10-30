@@ -102,7 +102,7 @@ func (l *Lesson) Num() int {
 func (l *Lesson) Fix() string {
 	for _, ln := range strings.Split(l.Body, "\n") {
 		if strings.HasPrefix(ln, "Fix:") {
-			return strings.TrimSpace(strings.TrimPrefix(ln, "Fix:"))
+			return stripFixLabel(strings.TrimPrefix(ln, "Fix:")) // also reads older "Fix: Fix: x" lines
 		}
 	}
 	return ""

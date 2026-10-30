@@ -216,6 +216,18 @@ func ruleFromText(s string) string {
 	return s
 }
 
+// fixLabel is a leading "Fix:" or conventional "fix(scope):". The body line
+// already says "Fix:", so a subject like "fix: x" would print the label twice.
+var fixLabel = regexp.MustCompile(`(?i)^fix(\([^)]*\))?!?\s*:\s*`)
+
+func stripFixLabel(s string) string {
+	s = strings.TrimSpace(s)
+	if t := fixLabel.ReplaceAllString(s, ""); t != "" {
+		return t
+	}
+	return s
+}
+
 func parseCheckFlag(s string) (Check, *HSError) {
 	kind, arg, ok := strings.Cut(s, ":")
 	if !ok || arg == "" {
@@ -387,7 +399,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		fix = subject
 	}
 	l.Rule = redact(rule)
-	fix = redact(fix)
+	fix = stripFixLabel(redact(fix))
 	l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\nFix: " + fix
 	// Check what hs sync sends (a pasted soft hyphen would only show up as a skipped push).
 	// wireBody drops the subject lines, so an emoji in a commit subject never blocks.
