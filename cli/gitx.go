@@ -1098,7 +1098,9 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 		b.broken = true // an answer for another object: the stream is out of step
 		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
 	}
-	if len(f) != 3 {
+	if len(f) != 3 || f[0] != obj {
+		b.broken = true // not obj's answer: the stream is out of step, and the bytes that follow are another object's
+		b.cancel()      // nobody reads what git still writes
 		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
 	}
 	size, err := strconv.Atoi(f[2])

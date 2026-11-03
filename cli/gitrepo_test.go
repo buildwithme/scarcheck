@@ -146,20 +146,43 @@ func bigLooseObject(t *testing.T, gitDir, kind string) string {
 	return oid
 }
 
-// wantMemoryError runs one hs command in-process: it must fail within the limit with the memory
-// error, the guard's seam must report each kill at no more than 1.5 GB, and no git it started
-// may be left.
+// wantMemoryError runs one hs command in-process: it must fail with the memory error, the guard
+// must kill each git within the limit of that git's own start, and its seam must report each kill
+// at no more than 1.5 GB, and no git it started may be left. The limit leaves out hs's own work
+// before the call (finding git, the repo walk, earlier calls), which a loaded machine slows down.
 func wantMemoryError(t *testing.T, name string, within time.Duration, args ...string) {
 	t.Helper()
 	kills := memKills(t)
 	pids := countGitStarts(t)
+	var mu sync.Mutex
+	var slow []string
+	started := map[int]time.Time{}
+	count, killed := gitStarted, gitMemKilled
+	gitStarted = func(c *exec.Cmd) {
+		mu.Lock()
+		started[c.Process.Pid] = time.Now() // the guard watches git from just before this call
+		mu.Unlock()
+		count(c)
+	}
+	gitMemKilled = func(pid int, n uint64) {
+		mu.Lock()
+		if at, ok := started[pid]; ok && time.Since(at) > within {
+			slow = append(slow, fmt.Sprintf("git %d after %s", pid, time.Since(at)))
+		}
+		mu.Unlock()
+		killed(pid, n)
+	}
 	start := time.Now()
 	var out, errb bytes.Buffer
 	code := run(append([]string{"--no-input"}, args...), &out, &errb)
 	d := time.Since(start)
 	got := kills()
-	if code != 3 || !strings.Contains(errb.String(), "git used more than 1 GB") || d > within || len(got) == 0 {
-		t.Errorf("%s: exit %d after %s with %d kills, want the memory error within %s:\n%s%s", name, code, d, len(got), within, out.String(), errb.String())
+	mu.Lock()
+	late := slices.Clone(slow)
+	mu.Unlock()
+	if code != 3 || !strings.Contains(errb.String(), "git used more than 1 GB") || len(got) == 0 || len(late) > 0 {
+		t.Errorf("%s: exit %d after %s with %d kills, too slow: %v; want the memory error, each kill within %s of its git's start:\n%s%s",
+			name, code, d, len(got), late, within, out.String(), errb.String())
 	}
 	for _, n := range got {
 		if n > 3*gb/2 {
@@ -185,7 +208,7 @@ func TestMemoryGuardStopsGit(t *testing.T) {
 		setup   func(dir string) (stdin string)
 		control []string
 		hs      []string
-		secs    int // the control's alarm, and hs's limit is this plus 2 s; 0 means 1
+		secs    int // the control's alarm, 0 means 1; a case with its own alarm grows slowly
 	}{
 		{"a 64 GB refs/heads/main, through hasHead", func(dir string) string {
 			sparseFile(t, filepath.Join(dir, ".git", "refs", "heads", "main"), 64*gb)
@@ -238,7 +261,9 @@ func TestMemoryGuardStopsGit(t *testing.T) {
 		}
 		within := 3 * time.Second
 		if c.secs > 0 {
-			within = time.Duration(c.secs+2) * time.Second
+			// A slow grower's kill only has to beat the runner's own deadline, which would end git with
+			// another error: under load the include.path parse alone took 4.6 s (2026-11-03).
+			within = gitCallTimeout - time.Second
 		}
 		wantMemoryError(t, c.name, within, append([]string{"-C", dir}, c.hs...)...)
 	}

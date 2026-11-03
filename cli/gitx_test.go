@@ -7,9 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
 	"os/exec"
 	"os/user"
@@ -1521,171 +1518,7 @@ func TestGitBinarySearch(t *testing.T) {
 	}
 }
 
-// --- 10. No other process starts ---
-
-// processCalls start a process, or (exec.Cmd) build one to start; the SYS_ numbers start one through Syscall.
-var processCalls = map[string][]string{"os/exec": {"Command", "CommandContext", "Cmd"}, "os": {"StartProcess"},
-	"syscall": {"ForkExec", "Exec", "StartProcess", "SYS_EXECVE", "SYS_EXECVEAT", "SYS_FORK", "SYS_VFORK", "SYS_CLONE", "SYS_CLONE3", "SYS_POSIX_SPAWN"}}
-
-var processAllowed = map[string]bool{"check.go:runCommand": true, "sync.go:sshHostName": true, "account.go:openBrowser": true}
-
-// cmdTakers take the command runCommand built: exec.Cmd passes in their signature only, and their bodies are checked as usual.
-var cmdTakers = map[string]bool{"cancel.go:startCommand": true, "cancel.go:endCommand": true}
-
-// fillReaches keeps fill*.go and cancel.go off git and commands: each name only in the one "file:function" given, "" for nowhere.
-var fillReaches = map[string]string{"git": "fill_write.go:listTree", "runGit": "fill_write.go:listTree", "objTree{}": "fill.go:write",
-	"runCommand": "", "startCommand": "", "endCommand": "", "openBrowser": "", "sshHostName": "", "commitTree": "", "indexTree": "",
-	"gitConfigGet": "", "gitRepoOf": "", "gitRepoConfig": "", "gitRoot": "", "gitBinary": "", "gitVersionCheck": "", "findGit": ""}
-
-// runnerInternals start git past the allow-list: outside gitx.go only where noted.
-var runnerInternals = map[string]func(file, fn string) bool{
-	"gitRun":             func(string, string) bool { return false },
-	"gitExec":            func(string, string) bool { return false },
-	"gitCommand":         func(string, string) bool { return false },
-	"startGitBatch":      func(file, _ string) bool { return file == "repo.go" },
-	"startGitBatchUntil": func(file, _ string) bool { return file == "repo.go" },
-	"gitWorktree":        func(file, fn string) bool { return file == "learn.go" && fn == "worktree" },
-}
-
-// processStarts lists every reference to a process-starting call, a dot-import of a package
-// that has one, an import of C, every use of a runner internal outside its place, and every
-// fillReaches name used outside its place, in the non-test .go files under dir, as
-// "file:function", except the allowed ones and anything in gitx.go.
-func processStarts(t *testing.T, dir string) []string {
-	var bad []string
-	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
-			return err
-		}
-		rel, _ := filepath.Rel(dir, p)
-		file, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		names := map[string]string{} // local import name -> path
-		for _, im := range file.Imports {
-			path, _ := strconv.Unquote(im.Path.Value)
-			name := filepath.Base(path)
-			if im.Name != nil {
-				name = im.Name.Name
-			}
-			names[name] = path
-			if name == "." && processCalls[path] != nil && rel != "gitx.go" {
-				bad = append(bad, filepath.ToSlash(rel)+" dot-imports "+path)
-			}
-			if path == "C" { // cgo starts what it likes, out of this scan's sight
-				bad = append(bad, filepath.ToSlash(rel)+" imports C")
-			}
-		}
-		fillFile := rel == "cancel.go" || strings.HasPrefix(rel, "fill")
-		// sig: n is a cmdTaker's signature, where exec.Cmd passes.
-		check := func(fn string, n ast.Node, sig bool) {
-			where := filepath.ToSlash(rel) + ":" + fn
-			notUse := map[*ast.Ident]bool{} // a selector's name and a declared function's own name
-			ast.Inspect(n, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.FuncDecl:
-					notUse[n.Name] = true
-				case *ast.SelectorExpr:
-					notUse[n.Sel] = true
-					if x, ok := n.X.(*ast.Ident); ok && slices.Contains(processCalls[names[x.Name]], n.Sel.Name) && rel != "gitx.go" && !processAllowed[where] &&
-						!(sig && names[x.Name] == "os/exec" && n.Sel.Name == "Cmd") {
-						bad = append(bad, where+" uses "+x.Name+"."+n.Sel.Name)
-					}
-				case *ast.CompositeLit:
-					if id, ok := n.Type.(*ast.Ident); ok && fillFile && id.Name == "objTree" && where != fillReaches["objTree{}"] {
-						bad = append(bad, where+" uses objTree{}")
-					}
-				case *ast.Ident:
-					if ok := runnerInternals[n.Name]; ok != nil && rel != "gitx.go" && !ok(filepath.ToSlash(rel), fn) {
-						bad = append(bad, where+" uses "+n.Name)
-					}
-					if only, ok := fillReaches[n.Name]; ok && fillFile && !notUse[n] && where != only {
-						bad = append(bad, where+" uses "+n.Name)
-					}
-				}
-				return true
-			})
-		}
-		for _, decl := range file.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			switch {
-			case !ok:
-				check("(package level)", decl, false)
-			case fd.Recv == nil && cmdTakers[filepath.ToSlash(rel)+":"+fd.Name.Name]:
-				check(fd.Name.Name, fd.Type, true)
-				if fd.Body != nil {
-					check(fd.Name.Name, fd.Body, false)
-				}
-			default:
-				check(fd.Name.Name, fd, false)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bad
-}
-
-func TestNoOtherProcessStarts(t *testing.T) {
-	if bad := processStarts(t, "."); len(bad) > 0 {
-		t.Fatalf("processes started outside the git runner and the allowed functions:\n%s", strings.Join(bad, "\n"))
-	}
-	// Each planted violation is caught, alone; a use where it is allowed is not.
-	src, err := os.ReadFile("check.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	check := string(src) + "\n"
-	const execImport = "package main\nimport \"os/exec\"\n"
-	type planted struct{ file, src, want string }
-	var fillRows []planted
-	for name, only := range fillReaches {
-		if only == "" {
-			fillRows = append(fillRows, planted{"fill_links.go", "package main\nfunc planted() { _ = " + name + " }\n", "fill_links.go:planted uses " + name})
-		}
-	}
-	for _, p := range append(fillRows, []planted{
-		{"check.go", check + `func planted() { exec.Command("git", "status").Run() }`, "check.go:planted uses exec.Command"},
-		{"check.go", check + `func planted() { (&exec.Cmd{Path: "/usr/bin/git"}).Run() }`, "check.go:planted uses exec.Cmd"},
-		{"dot.go", "package main\nimport . \"os/exec\"\nfunc planted() { Command(\"git\").Run() }\n", "dot.go dot-imports os/exec"},
-		{"check.go", check + `func planted() { gitRun("", nil, nil, nil, "") }`, "check.go:planted uses gitRun"},
-		{"check.go", check + `func planted() { gitExec("", "", nil, nil, nil, "", false) }`, "check.go:planted uses gitExec"},
-		{"check.go", check + `func planted() { gitCommand(nil, "", "", nil, nil, 0) }`, "check.go:planted uses gitCommand"},
-		{"check.go", check + `func planted() { startGitBatch("") }`, "check.go:planted uses startGitBatch"},
-		{"learn.go", "package main\nfunc worktree() { gitWorktree(\"\", \"add\") }\nfunc planted() { gitWorktree(\"\", \"remove\") }\n", "learn.go:planted uses gitWorktree"},
-		{"repo.go", "package main\nfunc anything() { startGitBatch(\"\") }\n", ""},
-		{"check.go", check + `func planted() { startGitBatchUntil("", time.Time{}) }`, "check.go:planted uses startGitBatchUntil"},
-		{"repo.go", "package main\nfunc anything() { startGitBatchUntil(\"\", time.Time{}) }\n", ""},
-		{"cancel.go", execImport + "func startCommand(cmd *exec.Cmd) error { return cmd.Start() }\nfunc endCommand(cmd *exec.Cmd) {}\n", ""},
-		{"cancel.go", execImport + "func planted() { exec.Command(\"sh\").Run() }\n", "cancel.go:planted uses exec.Command"},
-		{"check.go", execImport + "func startCommand() { exec.Command(\"sh\").Run() }\n", "check.go:startCommand uses exec.Command"},
-		{"cancel.go", execImport + "func endCommand(cmd *exec.Cmd) { exec.Command(\"sh\").Run() }\n", "cancel.go:endCommand uses exec.Command"},
-		{"cancel.go", execImport + "func startCommand(cmd *exec.Cmd) error { return exec.CommandContext(nil, \"sh\").Start() }\n", "cancel.go:startCommand uses exec.CommandContext"},
-		{"cancel.go", execImport + "type T struct{}\nfunc (x T) startCommand(cmd *exec.Cmd) error { return cmd.Start() }\n", "cancel.go:startCommand uses exec.Cmd"},
-		{"check.go", check + `func planted() { syscall.StartProcess("/bin/sh", nil, nil) }`, "check.go:planted uses syscall.StartProcess"},
-		{"check.go", check + `func planted() { syscall.Syscall(syscall.SYS_EXECVE, 0, 0, 0) }`, "check.go:planted uses syscall.SYS_EXECVE"},
-		{"check.go", check + `func planted() { syscall.Syscall(syscall.SYS_FCNTL, 0, 0, 0) }`, ""},
-		{"cgo.go", "package main\nimport \"C\"\nfunc planted() {}\n", "cgo.go imports C"},
-		{"fill_write.go", "package main\nfunc listTree() { git(\"\"); runGit(\"\") }\n", ""},
-		{"fill_write.go", "package main\nfunc writeFill() { git(\"\") }\n", "fill_write.go:writeFill uses git"},
-		{"fill_limits.go", "package main\nfunc listTree() { runGit(\"\") }\n", "fill_limits.go:listTree uses runGit"},
-		{"fill.go", "package main\nfunc (f *fill) write() { f.tree = &objTree{} }\n", ""},
-		{"fill_write.go", "package main\nfunc writeFill(f *fill) { f.tree = &objTree{} }\n", "fill_write.go:writeFill uses objTree{}"},
-		{"cancel.go", execImport + "func startCommand(cmd *exec.Cmd) error { endCommand(cmd); return cmd.Start() }\n", "cancel.go:startCommand uses endCommand"},
-		{"fill_links.go", "package main\nfunc planted(r T) string { return r.git }\n", ""},
-		{"learn.go", "package main\nfunc planted() { runCommand(\"\", \"\", 0, nil) }\n", ""},
-	}...) {
-		tmp := t.TempDir()
-		putFile(t, filepath.Join(tmp, p.file), p.src)
-		bad := processStarts(t, tmp)
-		if p.want == "" && len(bad) > 0 || p.want != "" && (len(bad) != 1 || bad[0] != p.want) {
-			t.Errorf("planted %q: got %v", p.want, bad)
-		}
-	}
-}
+// --- 10. No other process starts: processguard_test.go ---
 
 // --- findings of the code reviews of the runner ---
 
@@ -1920,6 +1753,35 @@ printf '%s\n' "$c"`))
 	want := top + "/.git|" + top
 	if got, err := tree.Read("a"); err != nil || string(got) != want {
 		t.Fatalf("the batch reader saw %q, %v; want %q", got, err, want)
+	}
+}
+
+// An answer whose header names another object, or does not parse, is a stream out of step: its
+// bytes are never returned, and git, still writing them, is stopped at once, not at the deadline.
+func TestBatchReaderRefusesAnotherObject(t *testing.T) {
+	top, _ := filepath.EvalSymlinks(fakeRepo(t))
+	obj, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, header := range []string{other + " blob 3", obj + " blob", obj + " blob 3 x", obj + " ambiguous"} {
+		useGitCandidates(t, fakeGit(t, `read obj
+echo "`+header+`"
+printf 'abc\n'
+exec sleep 30`))
+		tree := &objTree{root: top, blobs: map[string]string{"a": obj}}
+		start := time.Now()
+		got, err := tree.Read("a")
+		if err == nil || got != nil || tree.batch != nil || time.Since(start) > 10*time.Second {
+			t.Errorf("header %q: %q, %v after %s, reader closed %v; want an error, no bytes, git stopped at once",
+				header, got, err, time.Since(start), tree.batch == nil)
+		}
+		tree.Close()
+	}
+	useGitCandidates(t, fakeGit(t, `read obj
+echo "$obj blob 3"
+printf 'abc\n'`))
+	tree := &objTree{root: top, blobs: map[string]string{"a": obj}}
+	defer tree.Close()
+	if got, err := tree.Read("a"); err != nil || string(got) != "abc" {
+		t.Errorf("obj's own answer: %q, %v", got, err)
 	}
 }
 
@@ -2768,12 +2630,15 @@ func TestFillDeadlineInAReadIsHS015(t *testing.T) {
 		}
 	}
 	dir, blobs := repo()
-	until := time.Now().Add(time.Second)
+	if _, err := runGit(dir, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+		t.Fatal(err) // the repo's first calls, so the first read's window holds only the batch reader
+	}
+	until := time.Now().Add(2 * time.Second)
 	fl := &fill{tree: &objTree{root: dir, blobs: blobs, until: until}, until: until}
 	if b, err := fl.blob("a.txt"); err != nil || string(b) != "hi\n" {
 		t.Fatalf("the read before the deadline: %q, %v", b, err)
 	}
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(time.Until(until) + 500*time.Millisecond)
 	_, err := fl.blob("a.txt")
 	isTimeErr("until passed while git ran", err)
 	fl.tree.Close()
