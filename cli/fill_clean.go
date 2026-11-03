@@ -16,6 +16,9 @@ import (
 // fillAge is how long ago a fill's folder must have changed before a sweep may remove it; tests set it.
 var fillAge = 10 * time.Minute
 
+// Test seams: walkSeam runs before a walk opens a folder, sweepSeam once a fill passed every sweep rule.
+var walkSeam, sweepSeam func(name string)
+
 // sweepFills removes fills that earlier hs runs left behind and nothing holds any more.
 func sweepFills() {
 	dir, err := filepath.Abs(os.TempDir())
@@ -50,31 +53,33 @@ func sweepOne(r *os.Root, d *os.File, name string) {
 	if err != nil || !sweepable(fi, time.Now()) {
 		return
 	}
-	sub, err := r.OpenRoot(name)
+	sub, sd, err := openIn(r, name, fi)
 	if err != nil {
 		return
 	}
 	defer sub.Close()
-	if now, err := sub.Stat("."); err != nil || !os.SameFile(fi, now) {
-		return
-	}
+	defer sd.Close()
 	lfi, err := sub.Lstat("lock")
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-	case err != nil || !lfi.Mode().IsRegular():
+	case err != nil:
 		return
 	default:
-		// O_NONBLOCK: a FIFO put there after the Lstat must not block the sweep.
-		lock, err := sub.OpenFile("lock", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		// Root.OpenFile follows a link even with O_NOFOLLOW, so the file opened must be the entry itself; O_NONBLOCK keeps a FIFO from blocking.
+		lock, err := sub.OpenFile("lock", os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return
 		}
 		defer lock.Close()
-		if now, err := lock.Stat(); err != nil || !os.SameFile(lfi, now) || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		now, err := lock.Stat()
+		if err != nil || !os.SameFile(lfi, now) || !now.Mode().IsRegular() || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 			return
 		}
 	}
-	removeIn(r, d, name, statDev(fi), false)
+	if sweepSeam != nil {
+		sweepSeam(name)
+	}
+	removeTop(r, d, name, fi)
 }
 
 // sweepable: a real folder, not a link, owned by this user, that changed over fillAge ago.
@@ -100,21 +105,27 @@ func makeTemp(f *fill) error {
 	if err != nil {
 		return fillMachine("the temp folder cannot be made: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 	}
+	made, err := os.Lstat(tmp)
+	if err != nil {
+		os.Remove(tmp)
+		return fillMachine("the temp folder cannot be read: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+	}
 	lock, err := os.OpenFile(tmp+"/lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		removeTemp(tmp)
+		removeTemp(tmp, made)
 		return fillMachine("the temp folder's lock cannot be made: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	// Shared: the command gets its own shared lock (commandLock), so dropping its lock never drops hs's; the sweep needs LOCK_EX.
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		lock.Close()
-		removeTemp(tmp)
+		removeTemp(tmp, made)
 		return fillMachine("the temp folder's lock cannot be taken: "+errnoText(err), "Set TMPDIR to a folder on a disk that supports file locks")
 	}
 	f.tmp, f.lock = tmp, lock
 	var once sync.Once
 	f.done = func() {
 		once.Do(func() {
-			removeTemp(tmp)
+			removeTemp(tmp, made)
 			lock.Close()
 		})
 	}
@@ -122,8 +133,31 @@ func makeTemp(f *fill) error {
 	return nil
 }
 
-// removeTemp removes the folder path with the walk; its parent is only read.
-func removeTemp(path string) {
+// commandLock opens the fill's lock again for the command, with its own shared lock on its own open file.
+func commandLock(f *fill) (*os.File, error) {
+	l, err := os.OpenFile(f.tmp+"/lock", os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	a, err := l.Stat()
+	if err == nil {
+		var b fs.FileInfo
+		if b, err = f.lock.Stat(); err == nil && !os.SameFile(a, b) {
+			err = syscall.ESTALE
+		}
+	}
+	if err == nil {
+		err = syscall.Flock(int(l.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	}
+	if err != nil {
+		l.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+// removeTemp removes the fill folder at path while it is still the folder made; its parent is only read.
+func removeTemp(path string, made fs.FileInfo) {
 	r, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return
@@ -134,14 +168,18 @@ func removeTemp(path string) {
 		return
 	}
 	defer d.Close()
-	name := filepath.Base(path)
-	if fi, err := r.Lstat(name); err == nil {
-		removeIn(r, d, name, statDev(fi), false)
+	removeTop(r, d, filepath.Base(path), made)
+}
+
+// removeTop removes the fill folder name from r (open as d) while it is the folder want, on d's own device.
+func removeTop(r *os.Root, d *os.File, name string, want fs.FileInfo) {
+	if pfi, err := d.Stat(); err == nil && statDev(want) == statDev(pfi) { // a mount at the top is never crossed
+		removeIn(r, d, name, want, statDev(want), false)
 	}
 }
 
-// removeIn removes name from the folder r (open as d), a folder's entries first; fix says d is inside the fill.
-func removeIn(r *os.Root, d *os.File, name string, dev uint64, fix bool) error {
+// removeIn removes name from the folder r (open as d), a folder's entries first; want, when set, is what name must still be; fix says d is inside the fill.
+func removeIn(r *os.Root, d *os.File, name string, want fs.FileInfo, dev uint64, fix bool) error {
 	fi, err := r.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -149,9 +187,12 @@ func removeIn(r *os.Root, d *os.File, name string, dev uint64, fix bool) error {
 	if err != nil {
 		return err
 	}
+	if want != nil && !os.SameFile(fi, want) {
+		return syscall.ESTALE
+	}
 	if fi.IsDir() {
 		if statDev(fi) != dev {
-			return syscall.EXDEV // a mount inside the fill is never crossed
+			return syscall.EXDEV // a mount point on another device inside the fill is never crossed
 		}
 		if err := emptyIn(r, d, name, fi, dev); err != nil {
 			return err
@@ -170,12 +211,12 @@ func removeIn(r *os.Root, d *os.File, name string, dev uint64, fix bool) error {
 	return err
 }
 
-// emptyIn removes every entry of the folder name, opened only if it is still the folder fi describes.
+// emptyIn removes every entry of the folder name, opened only if it is still the folder fi.
 func emptyIn(r *os.Root, d *os.File, name string, fi fs.FileInfo, dev uint64) error {
 	sub, sd, err := openIn(r, name, fi)
 	if errors.Is(err, fs.ErrPermission) {
 		clearFlags(int(d.Fd()), name, false)
-		r.Chmod(name, 0o700)
+		chmodDir(int(d.Fd()), name, fi, 0o700)
 		sub, sd, err = openIn(r, name, fi)
 	}
 	if err != nil {
@@ -189,35 +230,44 @@ func emptyIn(r *os.Root, d *os.File, name string, fi fs.FileInfo, dev uint64) er
 	}
 	var first error
 	for _, n := range names {
-		if err := removeIn(sub, sd, n, dev, true); err != nil && first == nil {
+		if err := removeIn(sub, sd, n, nil, dev, true); err != nil && first == nil {
 			first = err
 		}
 	}
 	return first
 }
 
-// openIn opens the folder name in r as a root and a file; os.Root follows a link inside r, so the result must be fi itself.
+// openIn opens the folder name in r only if it is still the folder fi (Root.OpenFile follows a link), with O_DIRECTORY and O_NONBLOCK so a FIFO put there never blocks; the root comes from that same open folder.
 func openIn(r *os.Root, name string, fi fs.FileInfo) (*os.Root, *os.File, error) {
-	sub, err := r.OpenRoot(name)
+	if walkSeam != nil {
+		walkSeam(name)
+	}
+	sd, err := r.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
 	}
-	sd, err := sub.Open(".")
-	if err == nil {
-		now, serr := sd.Stat()
-		if serr == nil && os.SameFile(fi, now) {
-			return sub, sd, nil
-		}
-		sd.Close()
+	sub, err := fdRoot(sd)
+	if now, serr := sd.Stat(); err == nil && (serr != nil || !os.SameFile(fi, now)) {
+		sub.Close()
 		err = syscall.ESTALE
 	}
-	sub.Close()
-	return nil, nil, err
+	if err != nil {
+		sd.Close()
+		return nil, nil, err
+	}
+	return sub, sd, nil
 }
 
-func statDev(fi fs.FileInfo) uint64 {
+// statDev is the device of fi; a var so tests can fake a mount.
+var statDev = func(fi fs.FileInfo) uint64 {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Dev)
 	}
 	return 0
+}
+
+// sameInode says st is the file fi describes.
+func sameInode(st *syscall.Stat_t, fi fs.FileInfo) bool {
+	o, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && o.Dev == st.Dev && o.Ino == st.Ino
 }

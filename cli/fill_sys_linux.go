@@ -3,6 +3,9 @@
 package main
 
 import (
+	"io/fs"
+	"os"
+	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
@@ -11,6 +14,31 @@ import (
 // clearFlags has nothing to clear: Linux's immutable and append-only flags need CAP_LINUX_IMMUTABLE, which a command run as this user lacks.
 func clearFlags(dirfd int, name string, link bool) error {
 	return nil
+}
+
+// oPath is O_PATH on every Linux Go builds for; amd64's syscall package lacks the constant.
+const oPath = 0x200000
+
+// chmodDir sets the mode of the folder name while it is still the folder fi: an O_PATH open never follows a link and needs no rights on the folder.
+func chmodDir(dirfd int, name string, fi fs.FileInfo, mode uint32) error {
+	fd, err := syscall.Openat(dirfd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR || !sameInode(&st, fi) {
+		return syscall.ESTALE
+	}
+	return syscall.Chmod("/proc/self/fd/"+strconv.Itoa(fd), mode)
+}
+
+// fdRoot is a root on the folder d is open on: /proc/self/fd/N leads to that open folder, not to a new lookup by name.
+func fdRoot(d *os.File) (*os.Root, error) {
+	return os.OpenRoot("/proc/self/fd/" + strconv.Itoa(int(d.Fd())))
 }
 
 // deathSignal asks the kernel to kill the command when hs dies, where the system has a way.

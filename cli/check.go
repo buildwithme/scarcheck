@@ -236,7 +236,7 @@ var errCantRun = errors.New("could not run")
 
 // f is the replay's fill the command runs in, or nil (hs check).
 func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, msg string, err error) {
-	if f != nil && dir != f.dir {
+	if f != nil && (dir != f.dir || !filepath.IsAbs(f.dir)) {
 		return false, "", fmt.Errorf("%w: a replay's command runs only in its fill", errCantRun)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -249,7 +249,13 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if f != nil {
 		deathSignal(cmd.SysProcAttr)
-		cmd.ExtraFiles = []*os.File{f.lock} // no sweep takes the fill while the command's own process lives, hs dead or not
+		lock, err := commandLock(f)
+		if err != nil {
+			return false, "", fmt.Errorf("%w: the replay's lock cannot be passed on: %s", errCantRun, errnoText(err))
+		}
+		defer lock.Close()
+		// The command holds its own shared lock: no sweep takes the fill while its process lives, hs dead or not.
+		cmd.ExtraFiles = []*os.File{lock}
 	}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
@@ -270,6 +276,7 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
+		// Only sh's own death shows here: a child killed by a signal (an OOM kill) makes sh exit 128+n, read as a failing check.
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 			return false, "", fmt.Errorf("%w: \"%s\" was stopped by a signal (%s)", errCantRun, command, ws.Signal())
 		}
@@ -286,11 +293,12 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 
 // searchPaths name folders a program loads code from; a relative or empty entry would load the commit's.
 var searchPaths = map[string]bool{"PATH": true, "PYTHONPATH": true, "NODE_PATH": true, "PERL5LIB": true, "PERLLIB": true,
-	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true}
+	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true, "XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true}
 
 // commandEnv is hs's environment without GIT_* (the commit in progress); in a fill, git stops at the fill and refuses bare repos, and no loader path points into it.
 func commandEnv(environ []string, f *fill) []string {
 	env := []string{}
+	path := false
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
 		switch {
@@ -299,10 +307,6 @@ func commandEnv(environ []string, f *fill) []string {
 		case f == nil:
 		case strings.HasPrefix(k, "LD_") || strings.HasPrefix(k, "DYLD_"):
 			continue
-		case k == "HOME" || strings.HasPrefix(k, "XDG_"):
-			if !strings.HasPrefix(v, "/") {
-				continue
-			}
 		case searchPaths[k]:
 			var keep []string
 			for _, e := range strings.Split(v, ":") {
@@ -314,10 +318,18 @@ func commandEnv(environ []string, f *fill) []string {
 				continue
 			}
 			kv = k + "=" + strings.Join(keep, ":")
+			path = path || k == "PATH"
+		case k == "HOME" || strings.HasPrefix(k, "XDG_"):
+			if !strings.HasPrefix(v, "/") {
+				continue
+			}
 		}
 		env = append(env, kv)
 	}
 	if f != nil {
+		if !path {
+			env = append(env, "PATH=/usr/bin:/bin") // sh's own default for an unset PATH can end in "."
+		}
 		env = append(env, "GIT_CEILING_DIRECTORIES="+f.tmp+":"+filepath.Dir(f.tmp),
 			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit")
 	}

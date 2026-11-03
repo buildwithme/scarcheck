@@ -34,7 +34,16 @@ var commands = map[string]command{
 var later = []string{"review", "status", "doctor", "config", "upgrade"}
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	code := run(os.Args[1:], os.Stdout, os.Stderr)
+	afterCancel()
+	os.Exit(code)
+}
+
+// afterCancel blocks once a signal cancelled the run: only the signal handler ends hs then, with 130.
+func afterCancel() {
+	if cancelled() {
+		select {}
+	}
 }
 
 func run(args []string, stdout, stderr io.Writer) (exit int) {
@@ -158,6 +167,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	stopSig := handleInterrupt(u, hookCall)
 	defer stopSig()
 	data, herr := cmd(g, cmdArgs)
+	afterCancel() // an error a cancel caused is never printed
 	if merr := takeMemoryHit(); merr != nil {
 		// The memory guard killed git: the command ends with that error, whatever its code did
 		// with it. A hook run fails open, as on any git error.
@@ -360,17 +370,28 @@ func handleInterrupt(u *UI, hook bool) func() {
 			sigs = append(sigs, s)
 		}
 	}
-	signal.Notify(ch, sigs...) // with SIGPIPE caught, a write to a closed pipe returns EPIPE instead of killing hs past its cleanup
+	notifyCancel(ch, sigs) // with SIGPIPE caught, a write to a closed pipe returns EPIPE instead of killing hs past its cleanup
+	idle := make(chan struct{})
 	go func() {
-		waitCancel(ch)
-		go func() { waitCancel(ch); killGroups(); os.Exit(130) }() // twice: quit at once
-		dones := cancelAll()
+		if !waitCancel(ch, true) {
+			close(idle)
+			return
+		}
+		// Twice: quit at once. hs's own writes to the closed pipe after a SIGPIPE cancel raise more SIGPIPEs, which are not a second signal.
+		go func() {
+			if waitCancel(ch, false) {
+				killGroups()
+				os.Exit(130)
+			}
+		}()
+		writeMu.Lock() // let a write in flight finish; no further write starts
+		dones, wait := cancelAll()
+		wait()
 		// A worktree replay's git runs in its own process group, which the terminal's Ctrl-C misses.
 		interruptGitGroups()
 		for _, fn := range dones {
 			fn()
 		}
-		writeMu.Lock() // let a write in flight finish; no further write starts
 		if hook {
 			os.Exit(130) // a hook's output belongs to the agent that runs it
 		}
@@ -384,14 +405,23 @@ func handleInterrupt(u *UI, hook bool) func() {
 		}
 		os.Exit(130)
 	}()
-	return func() { signal.Stop(ch) }
+	// Stop hands every signal raised so far to ch; waiting for the handler to read them all means a cancel that hs's own last output raised still ends hs with 130.
+	return func() { signal.Stop(ch); close(ch); <-idle }
 }
 
-// waitCancel returns on a signal that cancels: on Linux a git that died under the batch reader raises SIGPIPE too.
-func waitCancel(ch chan os.Signal) {
+// notifyCancel relays sigs to ch; with none it relays nothing, where Notify would relay every signal.
+func notifyCancel(ch chan<- os.Signal, sigs []os.Signal) {
+	if len(sigs) > 0 {
+		signal.Notify(ch, sigs...)
+	}
+}
+
+// waitCancel waits for a signal that cancels, false once ch is closed. A SIGPIPE cancels only with pipe set and hs's own output broken: on Linux a git that died under the batch reader raises it too.
+func waitCancel(ch <-chan os.Signal, pipe bool) bool {
 	for s := range ch {
-		if s != syscall.SIGPIPE || stdioBroken() {
-			return
+		if s != syscall.SIGPIPE || pipe && stdioBroken() {
+			return true
 		}
 	}
+	return false
 }

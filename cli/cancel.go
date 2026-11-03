@@ -74,30 +74,33 @@ func setWriting(on bool) {
 // writerStopped tells the signal handler the writer saw the cancel and stopped.
 func writerStopped() { setWriting(false) }
 
-// cancelAll is the handler's pass: the mutex is released before any wait, and done runs in the handler, not here.
-func cancelAll() []func() {
+// cancelAll is the handler's locked pass (cancel, kill, copy the dones); wait then polls the writer and the killed groups with the mutex released.
+func cancelAll() (dones []func(), wait func()) {
 	cancelReg.Lock()
 	cancelReg.on = true
 	pgids := killGroupsLocked()
-	dones := slices.Clone(cancelReg.dones)
-	writing := cancelReg.writing
+	dones = slices.Clone(cancelReg.dones)
 	cancelReg.Unlock()
-	for end := time.Now().Add(time.Second); writing && time.Now().Before(end); {
-		time.Sleep(10 * time.Millisecond)
-		cancelReg.Lock()
-		writing = cancelReg.writing
-		cancelReg.Unlock()
+	return dones, func() {
+		for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			cancelReg.Lock()
+			writing := cancelReg.writing
+			cancelReg.Unlock()
+			if !writing {
+				break
+			}
+		}
+		groupsGone(pgids)
 	}
-	groupsGone(pgids)
-	return dones
 }
 
-// killGroups is a second signal's pass before hs exits at once.
+// killGroups is a second signal's pass before hs exits at once; it never waits for the mutex, whose holder (makeTemp, startCommand) may be stuck on the disk.
 func killGroups() {
-	cancelReg.Lock()
-	defer cancelReg.Unlock()
-	cancelReg.on = true
-	killGroupsLocked()
+	if cancelReg.TryLock() {
+		cancelReg.on = true
+		killGroupsLocked()
+		cancelReg.Unlock()
+	}
 }
 
 func killGroupsLocked() []int {

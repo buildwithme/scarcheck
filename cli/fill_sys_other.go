@@ -4,6 +4,8 @@ package main
 
 import (
 	"errors"
+	"io/fs"
+	"os"
 	"syscall"
 	"time"
 )
@@ -11,6 +13,16 @@ import (
 // clearFlags clears the user flags of name in dirfd (the link itself when link), so done can remove it.
 func clearFlags(dirfd int, name string, link bool) error {
 	return nil
+}
+
+// chmodDir fails closed: no fill is ever made where hs runs no git (memwatch_other.go).
+func chmodDir(dirfd int, name string, fi fs.FileInfo, mode uint32) error {
+	return errors.ErrUnsupported
+}
+
+// fdRoot fails closed, so a walk removes nothing here.
+func fdRoot(d *os.File) (*os.Root, error) {
+	return nil, errors.ErrUnsupported
 }
 
 // deathSignal asks the kernel to kill the command when hs dies, where the system has a way.
