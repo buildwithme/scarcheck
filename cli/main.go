@@ -13,7 +13,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 )
 
@@ -155,7 +155,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 			exit = finish(u, name, nil, crash(name, fmt.Sprint(p), debug.Stack()))
 		}
 	}()
-	stopSig := handleInterrupt(u)
+	stopSig := handleInterrupt(u, hookCall)
 	defer stopSig()
 	data, herr := cmd(g, cmdArgs)
 	if merr := takeMemoryHit(); merr != nil {
@@ -342,36 +342,38 @@ func editDistance(a, b string) int {
 	return prev[len(b)]
 }
 
-// --- Ctrl-C ---
+// --- Signals ---
 
-var (
-	cancelMu  sync.Mutex
-	cancelFns []func()
-)
-
-// removeOnCancel registers cleanup (a temp worktree) for Ctrl-C.
+// removeOnCancel registers cleanup (a temp worktree) for a cancel; after one, it runs the cleanup at once.
 func removeOnCancel(fn func()) {
-	cancelMu.Lock()
-	cancelFns = append(cancelFns, fn)
-	cancelMu.Unlock()
+	if onCancel(fn) {
+		fn()
+	}
 }
 
-func handleInterrupt(u *UI) func() {
+// handleInterrupt cancels on SIGINT, SIGTERM, SIGHUP and SIGPIPE: commands' groups killed, fills removed, exit 130.
+func handleInterrupt(u *UI, hook bool) func() {
 	ch := make(chan os.Signal, 2)
-	signal.Notify(ch, os.Interrupt)
-	go func() {
-		if _, ok := <-ch; !ok {
-			return
+	var sigs []os.Signal
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE} {
+		if !signal.Ignored(s) { // under nohup SIGHUP stays ignored, which Notify would undo
+			sigs = append(sigs, s)
 		}
-		go func() { <-ch; os.Exit(130) }() // twice: quit at once
+	}
+	signal.Notify(ch, sigs...) // with SIGPIPE caught, a write to a closed pipe returns EPIPE instead of killing hs past its cleanup
+	go func() {
+		waitCancel(ch)
+		go func() { waitCancel(ch); killGroups(); os.Exit(130) }() // twice: quit at once
+		dones := cancelAll()
 		// A worktree replay's git runs in its own process group, which the terminal's Ctrl-C misses.
 		interruptGitGroups()
-		cancelMu.Lock()
-		for _, fn := range cancelFns {
+		for _, fn := range dones {
 			fn()
 		}
-		cancelMu.Unlock()
 		writeMu.Lock() // let a write in flight finish; no further write starts
+		if hook {
+			os.Exit(130) // a hook's output belongs to the agent that runs it
+		}
 		if u.errTTY {
 			fmt.Fprint(u.err, "\r\x1b[2K\x1b[?25h") // clear a spinner line and show the cursor it hid
 		}
@@ -383,4 +385,13 @@ func handleInterrupt(u *UI) func() {
 		os.Exit(130)
 	}()
 	return func() { signal.Stop(ch) }
+}
+
+// waitCancel returns on a signal that cancels: on Linux a git that died under the batch reader raises SIGPIPE too.
+func waitCancel(ch chan os.Signal) {
+	for s := range ch {
+		if s != syscall.SIGPIPE || stdioBroken() {
+			return
+		}
+	}
 }

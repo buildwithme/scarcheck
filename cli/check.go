@@ -236,31 +236,43 @@ var errCantRun = errors.New("could not run")
 
 // f is the replay's fill the command runs in, or nil (hs check).
 func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, msg string, err error) {
+	if f != nil && dir != f.dir {
+		return false, "", fmt.Errorf("%w: a replay's command runs only in its fill", errCantRun)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
-	// hs's environment without GIT_*: a GIT_DIR or GIT_INDEX_FILE from the commit in progress
-	// would point the command's own git at another repo or index.
-	cmd.Env = []string{}
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
+	cmd.Env = commandEnv(os.Environ(), f)
 	// Kill the whole process group on timeout, so a test runner's children die too.
 	// shortcut: unix only (Setpgid, Kill); add a windows build file when we ship windows binaries.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if f != nil {
+		deathSignal(cmd.SysProcAttr)
+		cmd.ExtraFiles = []*os.File{f.lock} // no sweep takes the fill while the command's own process lives, hs dead or not
+	}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err = cmd.Run()
+	// Stdout and Stderr stay nil, so /dev/null: a buffer nothing reads held 2 GB of `yes`.
+	if err := startCommand(cmd); err != nil {
+		if errors.Is(err, errCancelled) {
+			select {} // the signal handler removes the fills and exits 130
+		}
+		return false, "", fmt.Errorf("%w: %v", errCantRun, err)
+	}
+	err = cmd.Wait()
+	endCommand(cmd)
+	if cancelled() {
+		select {} // killed by the cancel, not failed: nothing after a cancel is reported or saved
+	}
 	if ctx.Err() != nil {
 		return false, "", fmt.Errorf("%w: \"%s\" ran past its %s timeout", errCantRun, command, ms(timeout))
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return false, "", fmt.Errorf("%w: \"%s\" was stopped by a signal (%s)", errCantRun, command, ws.Signal())
+		}
 		if ee.ExitCode() == 127 {
 			return false, "", fmt.Errorf("%w: \"%s\": command not found", errCantRun, command)
 		}
@@ -270,6 +282,46 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 		return false, "", fmt.Errorf("%w: %v", errCantRun, err)
 	}
 	return true, "", nil
+}
+
+// searchPaths name folders a program loads code from; a relative or empty entry would load the commit's.
+var searchPaths = map[string]bool{"PATH": true, "PYTHONPATH": true, "NODE_PATH": true, "PERL5LIB": true, "PERLLIB": true,
+	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true}
+
+// commandEnv is hs's environment without GIT_* (the commit in progress); in a fill, git stops at the fill and refuses bare repos, and no loader path points into it.
+func commandEnv(environ []string, f *fill) []string {
+	env := []string{}
+	for _, kv := range environ {
+		k, v, _ := strings.Cut(kv, "=")
+		switch {
+		case strings.HasPrefix(k, "GIT_"):
+			continue
+		case f == nil:
+		case strings.HasPrefix(k, "LD_") || strings.HasPrefix(k, "DYLD_"):
+			continue
+		case k == "HOME" || strings.HasPrefix(k, "XDG_"):
+			if !strings.HasPrefix(v, "/") {
+				continue
+			}
+		case searchPaths[k]:
+			var keep []string
+			for _, e := range strings.Split(v, ":") {
+				if strings.HasPrefix(e, "/") {
+					keep = append(keep, e)
+				}
+			}
+			if len(keep) == 0 {
+				continue
+			}
+			kv = k + "=" + strings.Join(keep, ":")
+		}
+		env = append(env, kv)
+	}
+	if f != nil {
+		env = append(env, "GIT_CEILING_DIRECTORIES="+f.tmp+":"+filepath.Dir(f.tmp),
+			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit")
+	}
+	return env
 }
 
 // --- hs check ---
