@@ -920,10 +920,6 @@ type gitBatch struct {
 	killErr error // the memory guard's error, once git has stopped
 }
 
-func startGitBatch(dir string) (*gitBatch, error) {
-	return startGitBatchUntil(dir, time.Time{})
-}
-
 // startGitBatchUntil also ends at until (zero: no end of its own), so a fill's reads stop with its writes.
 func startGitBatchUntil(dir string, until time.Time) (*gitBatch, error) {
 	if !until.IsZero() && !time.Now().Before(until) {
@@ -1004,6 +1000,7 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 			return nil, fmt.Errorf("cat-file: %s: %w", obj, errObjectMissing)
 		}
 		b.broken = true // an answer for another object: the stream is out of step
+		b.cancel()
 		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
 	}
 	if len(f) != 3 || f[0] != obj {
@@ -1014,6 +1011,7 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 	size, err := strconv.Atoi(f[2])
 	if err != nil || size < 0 {
 		b.broken = true
+		b.cancel()
 		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
 	}
 	if size > gitOutCap {

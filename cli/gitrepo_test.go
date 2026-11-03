@@ -416,7 +416,7 @@ func TestMemoryGuardUnit(t *testing.T) {
 	n := len(*pids)
 	for _, call := range []func() error{
 		func() error { _, err := runGit(dir, "status", "--porcelain"); return err },
-		func() error { _, err := startGitBatch(dir); return err },
+		func() error { _, err := startGitBatchUntil(dir, time.Time{}); return err },
 		func() error { _, err := gitHooksDir(dir); return err },
 	} {
 		if err := call(); !errors.As(err, &herr) || !strings.Contains(herr.Message, "more than 1 GB") {
@@ -474,6 +474,28 @@ func TestMemoryGuardUnit(t *testing.T) {
 		}
 		if len(*pids) != 1 || !processGone((*pids)[0]) {
 			t.Errorf("a memory read failing with %s: git processes %v, want one, killed", name, *pids)
+		}
+	}
+}
+
+// A batch answer out of step (another object's "missing", a size that is not one) stops git at
+// once: nobody reads what it writes next, so closing the reader does not wait for the deadline.
+func TestBatchOutOfStepStopsGit(t *testing.T) {
+	old := gitBatchTimeout
+	t.Cleanup(func() { gitBatchTimeout = old })
+	gitBatchTimeout = 20 * time.Second
+	obj := strings.Repeat("a", 40)
+	for name, answer := range map[string]string{"another object's missing": strings.Repeat("b", 40) + " missing", "a size that is not one": obj + " blob x"} {
+		useGitCandidates(t, fakeGit(t, "read obj; echo '"+answer+"'; exec yes"))
+		tree := &objTree{root: fakeRepo(t), blobs: map[string]string{"a": obj}}
+		pids := countGitStarts(t)
+		start := time.Now()
+		_, err := tree.Read("a") // a stream out of step closes the reader
+		if err == nil || !strings.Contains(err.Error(), answer) || time.Since(start) > 5*time.Second {
+			t.Errorf("%s: %v after %s, want the answer as the error and git stopped well before the 20 s deadline", name, err, time.Since(start))
+		}
+		if len(*pids) == 0 || slices.ContainsFunc(*pids, func(pid int) bool { return !processGone(pid) }) {
+			t.Errorf("%s: git processes %v, want all gone", name, *pids)
 		}
 	}
 }

@@ -2714,7 +2714,7 @@ func TestMissingBlobIsHS012InAFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer devNull.Close()
-	b := &gitBatch{in: devNull, out: bufio.NewReader(strings.NewReader(strings.Repeat("0", len(gone)) + " missing\n"))}
+	b := &gitBatch{in: devNull, out: bufio.NewReader(strings.NewReader(strings.Repeat("0", len(gone)) + " missing\n")), cancel: func() {}}
 	if _, err := b.read(gone); errors.Is(err, errObjectMissing) || err == nil || !b.broken {
 		t.Errorf("a missing answer for another object: %v, broken %v; want a stream out of step", err, b.broken)
 	}
