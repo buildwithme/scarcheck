@@ -59,6 +59,17 @@ const (
 
 // statEntry opens name in dirfd, a link itself (O_SYMLINK), and stats it, so the change that follows acts on the entry checked; fd is -1 when the entry refuses the open (0000, a socket), and st is then read by name.
 func statEntry(dirfd int, name string, st *syscall.Stat_t) (fd int, err error) {
+	if name == "." { // dirfd itself: a lookup of "." needs search, which a 0600 or 0400 folder lacks
+		r, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(dirfd), syscall.F_DUPFD_CLOEXEC, 0)
+		if e != 0 {
+			return -1, e
+		}
+		if err := syscall.Fstat(int(r), st); err != nil {
+			syscall.Close(int(r))
+			return -1, err
+		}
+		return int(r), nil
+	}
 	p, err := syscall.BytePtrFromString(name)
 	if err != nil {
 		return -1, err

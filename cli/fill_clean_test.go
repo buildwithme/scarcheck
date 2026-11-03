@@ -84,27 +84,35 @@ func waitFile(t *testing.T, p string) int {
 
 func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) != syscall.ESRCH }
 
+// addDone registers fn for the signal handler as makeTemp registers a fill's done.
+func addDone(fn func()) {
+	cancelReg.Lock()
+	cancelReg.dones = append(cancelReg.dones, fn)
+	cancelReg.Unlock()
+}
+
 // --- 4. The command's git and environment ---
 
 func TestCommandEnvironment(t *testing.T) {
 	environ := []string{"GIT_DIR=/r/.git", "GIT_CONFIG_COUNT=3", "KEEP=1", "LD_LIBRARY_PATH=:", "LD_PRELOAD=/x.so",
 		"DYLD_INSERT_LIBRARIES=/x.dylib", "PATH=:/bin:bin:./x:~/bin:/usr/bin:", "PYTHONPATH=:", "NODE_PATH=node_modules",
 		"PERL5LIB=/p:lib", "PERLLIB=.", "RUBYLIB=/r:lib", "LD_AUDIT=x", "DYLD_LIBRARY_PATH=/x", "CLASSPATH=:", "GCONV_PATH=g", "HOME=home", "XDG_CONFIG_HOME=.config",
-		"XDG_DATA_HOME=/data", "NOT_A_PATH=a:b"}
+		"XDG_DATA_HOME=/data", "NOT_A_PATH=a:b", "BASH_ENV=env.sh", "ENV=.shrc", "ZDOTDIR=.", "PYTHONUSERBASE=py", "PYTHONSTARTUP=",
+		"TMPDIR=tmp", "GEM_HOME=~/gems", "GEM_PATH=/g:gems:", "BUNDLE_GEMFILE=Gemfile"}
 	got := commandEnv(environ, nil)
 	if want := environ[2:]; !slices.Equal(got, want) {
 		t.Errorf("outside a fill: %q, want hs's environment without GIT_*", got)
 	}
 	f := &fill{tmp: "/t/hs-verify-1"}
 	got = commandEnv(environ, f)
-	want := []string{"KEEP=1", "PATH=/bin:/usr/bin", "PERL5LIB=/p", "RUBYLIB=/r", "XDG_DATA_HOME=/data", "NOT_A_PATH=a:b",
+	want := []string{"KEEP=1", "PATH=/bin:/usr/bin", "PERL5LIB=/p", "RUBYLIB=/r", "XDG_DATA_HOME=/data", "NOT_A_PATH=a:b", "GEM_PATH=/g",
 		"GIT_CEILING_DIRECTORIES=/t/hs-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
 	if !slices.Equal(got, want) {
 		t.Errorf("in a fill:\n%q\nwant\n%q", got, want)
 	}
 	// XDG_*_DIRS are lists, judged entry by entry; with no PATH left, sh would use its own default, which can end in ".".
-	environ = []string{"PATH=bin:.", "XDG_CONFIG_DIRS=/etc/xdg:.config:", "XDG_DATA_DIRS=share", "HOME=/h"}
-	want = []string{"XDG_CONFIG_DIRS=/etc/xdg", "HOME=/h", "PATH=/usr/bin:/bin",
+	environ = []string{"PATH=bin:.", "XDG_CONFIG_DIRS=/etc/xdg:.config:", "XDG_DATA_DIRS=share", "HOME=/h", "BASH_ENV=/b", "TMPDIR=/tmp/x"}
+	want = []string{"XDG_CONFIG_DIRS=/etc/xdg", "HOME=/h", "BASH_ENV=/b", "TMPDIR=/tmp/x", "PATH=/usr/bin:/bin",
 		"GIT_CEILING_DIRECTORIES=/t/hs-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
 	if got = commandEnv(environ, f); !slices.Equal(got, want) {
 		t.Errorf("list variables in a fill:\n%q\nwant\n%q", got, want)
@@ -385,6 +393,10 @@ func TestDoneRemovesWhatTheCommandLeft(t *testing.T) {
 		putFile(t, filepath.Join(wt, "both", "f"), "x\n")
 		putFile(t, filepath.Join(wt, "uchgdir", "f"), "x\n")
 		putFile(t, filepath.Join(wt, "ro", "f"), "x\n") // 0500 and uchg: its flags must go before its mode
+		// read but no search, and a flag: its flags are cleared on the open folder, where a lookup of "." fails
+		putFile(t, filepath.Join(wt, "nosearchuchg", "f"), "x\n")
+		putFile(t, filepath.Join(wt, "readonlynosearchuchg", "f"), "x\n")
+		putFile(t, filepath.Join(wt, "nosearchuappnd", "f"), "x\n")
 		if err := os.Symlink("uchg", filepath.Join(wt, "uchglink")); err != nil {
 			t.Fatal(err)
 		}
@@ -401,8 +413,12 @@ func TestDoneRemovesWhatTheCommandLeft(t *testing.T) {
 		os.Chmod(filepath.Join(wt, "lockedfile"), 0)
 		os.Chmod(filepath.Join(wt, "both"), 0)
 		os.Chmod(filepath.Join(wt, "ro"), 0o500)
+		os.Chmod(filepath.Join(wt, "nosearchuchg"), 0o600)
+		os.Chmod(filepath.Join(wt, "readonlynosearchuchg"), 0o400)
+		os.Chmod(filepath.Join(wt, "nosearchuappnd"), 0o600)
 		for _, args := range [][]string{{"uchg", "uchg"}, {"uappnd", "uappnd"}, {"uchg", "lockedfile"}, {"uchg", "both"}, {"uchg", "uchgdir"}, {"uchg", "ro"},
-			{"-h", "uchg", "uchglink"}, {"uchg", "uchgsock"}, {"uchg", "."}} {
+			{"-h", "uchg", "uchglink"}, {"uchg", "uchgsock"}, {"uchg", "nosearchuchg"}, {"uchg", "readonlynosearchuchg"}, {"uappnd", "nosearchuappnd"},
+			{"uchg", "."}} {
 			cmd := exec.Command("chflags", args...)
 			cmd.Dir = wt
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -524,6 +540,49 @@ func TestSweepRemovesOnlyFillsNothingHolds(t *testing.T) {
 	}
 }
 
+// A dead fill whose command took rights away from its lock (chmod 400, chflags uchg or uappnd) or
+// from the fill's own folder (chmod 000 .., chmod 600 ..) is still swept.
+func TestSweepRemovesFillsTheCommandTookRightsFrom(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores the modes this test sets")
+	}
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+	in := func(n string) string { return filepath.Join(tmpdir, n) }
+	locks := map[string]func(p string) error{"hs-verify-lock400": func(p string) error { return os.Chmod(p, 0o400) }}
+	if runtime.GOOS == "darwin" {
+		for _, fl := range []string{"uchg", "uappnd"} {
+			locks["hs-verify-lock"+fl] = func(p string) error { return exec.Command("chflags", fl, p).Run() }
+		}
+	}
+	for name, set := range locks {
+		putFile(t, in(name+"/wt/f"), "f\n")
+		putFile(t, in(name+"/lock"), "")
+		if err := set(in(name + "/lock")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tops := map[string]os.FileMode{"hs-verify-top000": 0, "hs-verify-top600": 0o600}
+	for name, mode := range tops {
+		putFile(t, in(name+"/wt/f"), "f\n")
+		putFile(t, in(name+"/lock"), "")
+		if err := os.Chmod(in(name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		exec.Command("chflags", "-R", "nouchg,nouappnd", tmpdir).Run()
+		exec.Command("chmod", "-R", "u+rwx", tmpdir).Run()
+	})
+	old := fillAge
+	t.Cleanup(func() { fillAge = old })
+	fillAge = 0
+	sweepFills()
+	if left := fillsIn(t, tmpdir); len(left) > 0 {
+		t.Errorf("the sweep left %v", left)
+	}
+}
+
 // sweepWithin runs a sweep that must not block on the FIFO at fifo; on a hang it opens the FIFO's other end to free the sweep.
 func sweepWithin(t *testing.T, fifo string) {
 	t.Helper()
@@ -597,7 +656,7 @@ func fillChild(t *testing.T, mode string) {
 	case "cancelled":
 		childCancelled(out)
 		return
-	case "gitkilled", "gitpending":
+	case "gitkilled", "batchkilled", "gitpending", "treekilled", "readkilled", "runpending", "nohupfill":
 		childGitDied(t, mode)
 		return
 	case "unlock3": // a command that drops the lock it got as fd 3
@@ -612,7 +671,7 @@ func fillChild(t *testing.T, mode string) {
 		select {}
 	case "errorafter": // a command that fails because of the cancel, while the handler is still busy
 		commands["hs-test-cancel"] = func(g *Global, args []string) (any, *HSError) {
-			onCancel(func() { time.Sleep(300 * time.Millisecond) })
+			addDone(func() { time.Sleep(300 * time.Millisecond) })
 			syscall.Kill(os.Getpid(), syscall.SIGINT)
 			for !cancelled() {
 				time.Sleep(time.Millisecond)
@@ -620,7 +679,7 @@ func fillChild(t *testing.T, mode string) {
 			return nil, fillMachine("the temp folder cannot be opened: an error", "Set TMPDIR to a folder you can write to")
 		}
 		os.Exit(run([]string{"hs-test-cancel"}, os.Stdout, os.Stderr))
-	case "groupgone": // a cleanup registered with onCancel must start only once the command's group is gone
+	case "groupgone": // a registered cleanup must start only once the command's group is gone
 		handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, false)
 		lead := exec.Command("sleep", "300")
 		lead.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -641,12 +700,12 @@ func fillChild(t *testing.T, mode string) {
 			time.Sleep(300 * time.Millisecond)
 			member.Wait()
 		}()
-		onCancel(func() { os.WriteFile(out+"/alive", []byte(fmt.Sprintln(groupAlive(pgid))), 0o644) })
+		addDone(func() { os.WriteFile(out+"/alive", []byte(fmt.Sprintln(groupAlive(pgid))), 0o644) })
 		syscall.Kill(os.Getpid(), syscall.SIGINT)
 		select {}
 	case "lateexit": // run returns after a cancel that its own output raised, while the handler is still busy
 		commands["hs-test-late"] = func(g *Global, args []string) (any, *HSError) {
-			onCancel(func() {
+			addDone(func() {
 				if os.Getenv("HS_FILL_LATE") == "slow" { // a cleanup only a second signal ends
 					os.WriteFile(out+"/ready", []byte("1\n"), 0o644)
 					time.Sleep(10 * time.Minute)
@@ -707,7 +766,7 @@ func fillChild(t *testing.T, mode string) {
 	}
 	handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, os.Getenv("HS_FILL_HOOK") == "1")
 	if mode == "pipe" {
-		onCancel(func() { time.Sleep(300 * time.Millisecond) }) // runs before the fill's done, so a pass cut short leaves the fill
+		addDone(func() { time.Sleep(300 * time.Millisecond) }) // runs before the fill's done, so a pass cut short leaves the fill
 	}
 	f := &fill{made: map[string]bool{}}
 	if err := makeTemp(f); err != nil {
@@ -733,7 +792,7 @@ func fillChild(t *testing.T, mode string) {
 			}
 		}()
 	case "slowdone":
-		onCancel(func() { time.Sleep(10 * time.Minute) })
+		addDone(func() { time.Sleep(10 * time.Minute) })
 	case "orphan":
 		command = "echo $$ > '" + out + "/pgid'; sleep 300 & echo $! > '" + out + "/pid'; wait"
 	}
@@ -741,10 +800,14 @@ func fillChild(t *testing.T, mode string) {
 	os.Exit(3) // the cancel must never let runCommand return
 }
 
-// childGitDied: git dies of a cancelling signal before the handler sets the flag, and the fill
-// waits for the cancel instead of failing first. gitkilled: the terminal's SIGINT reaches
-// ls-tree a moment before hs. gitpending: hs has the SIGINT, its handler is held up, and the
-// batch reader dies under the fill.
+// childGitDied: git dies of a cancelling signal before the handler sets the flag, and fillTree
+// waits for the cancel instead of returning, without run's own wait. gitkilled: the terminal's
+// SIGINT reaches ls-tree a moment before hs; batchkilled: the same for the batch reader.
+// gitpending: hs has the SIGINT, its handler is held up, and the batch reader dies under the
+// fill. treekilled, readkilled and runpending: the same outside a fill, where run waits for the
+// handler: the replay's ls-tree, a grep check's batch reader, and a command that fails while the
+// handler is held up. nohupfill: under nohup, a SIGHUP to the group in the reads, which hs and
+// git ignore.
 func childGitDied(t *testing.T, mode string) {
 	fx := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -752,37 +815,67 @@ func childGitDied(t *testing.T, mode string) {
 	rev := fx.git(dir, "rev-parse", "HEAD")
 	var batch *exec.Cmd
 	gitStarted = func(c *exec.Cmd) {
+		tree, read := slices.Contains(c.Args, "ls-tree"), slices.Contains(c.Args, "cat-file")
 		switch {
-		case mode == "gitkilled" && slices.Contains(c.Args, "ls-tree"):
+		case tree && (mode == "gitkilled" || mode == "treekilled"), read && (mode == "batchkilled" || mode == "readkilled"):
 			c.Process.Signal(syscall.SIGINT)
 			go func() {
 				time.Sleep(300 * time.Millisecond)
 				syscall.Kill(os.Getpid(), syscall.SIGINT)
 			}()
-		case slices.Contains(c.Args, "cat-file"):
+		case read:
 			batch = c
 		}
 	}
 	fillBlobSeam = func(path string) {
-		if mode != "gitpending" || path != "b" {
-			return
+		switch {
+		case mode == "gitpending" && path == "b":
+			writeMu.Lock() // the handler takes it before it sets the flag
+			syscall.Kill(os.Getpid(), syscall.SIGINT)
+			time.Sleep(200 * time.Millisecond)
+			batch.Process.Kill()
+			go func() {
+				time.Sleep(500 * time.Millisecond)
+				writeMu.Unlock()
+			}()
+		case mode == "nohupfill" && path == "b": // the batch reader runs since a's read
+			syscall.Kill(0, syscall.SIGHUP)
+			time.Sleep(300 * time.Millisecond)
 		}
-		writeMu.Lock() // the handler takes it before it sets the flag
-		syscall.Kill(os.Getpid(), syscall.SIGINT)
-		time.Sleep(200 * time.Millisecond)
-		batch.Process.Kill()
-		go func() {
-			time.Sleep(500 * time.Millisecond)
-			writeMu.Unlock()
-		}()
 	}
-	commands["hs-test-fill"] = func(g *Global, args []string) (any, *HSError) {
-		if _, err := fillTree(dir, rev); err != nil {
+	if mode != "treekilled" && mode != "readkilled" && mode != "runpending" {
+		handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, false)
+		f, err := fillTree(dir, rev)
+		if err != nil {
+			fmt.Println("fillTree returned:", visible(err.Error()))
+			os.Exit(3)
+		}
+		f.done()
+		os.Exit(0)
+	}
+	commands["hs-test-git"] = func(g *Global, args []string) (any, *HSError) {
+		var err error
+		if mode == "runpending" {
+			writeMu.Lock()
+			go func() {
+				time.Sleep(500 * time.Millisecond)
+				writeMu.Unlock()
+			}()
+			syscall.Kill(os.Getpid(), syscall.SIGINT)
+			time.Sleep(100 * time.Millisecond) // the signal reaches hs's channels
+			err = errors.New("failed by the cancel")
+		} else if tree, terr := commitTree(dir, rev); terr != nil {
+			err = terr
+		} else {
+			_, err = tree.Read("a")
+			tree.Close()
+		}
+		if err != nil {
 			return nil, &HSError{Code: "HS002", Exit: 3, Message: visible(err.Error())}
 		}
 		return nil, nil
 	}
-	code := run([]string{"hs-test-fill"}, os.Stdout, os.Stderr)
+	code := run([]string{"hs-test-git"}, os.Stdout, os.Stderr)
 	afterCancel() // as main does
 	os.Exit(code)
 }
@@ -803,9 +896,6 @@ func childCancelled(out string) {
 	}
 	if len(dones) != 1 || !cancelled() {
 		report(fmt.Sprintf("after the cancel: %d dones, cancelled %v", len(dones), cancelled()))
-	}
-	if !onCancel(func() {}) {
-		report("onCancel after the cancel did not say so")
 	}
 	returned := make(chan string, 2)
 	go func() {
@@ -1016,7 +1106,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 			t.Errorf("exit %d, want 130", code)
 		}
 		if got := readOut(t, out+"/alive"); got != "false" {
-			t.Errorf("a cleanup registered with onCancel started while the command's group was alive (%q)", got)
+			t.Errorf("a registered cleanup started while the command's group was alive (%q)", got)
 		}
 	})
 
@@ -1034,6 +1124,29 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		cmd.Process.Signal(syscall.SIGINT)
 		if code := childExit(t, cmd); code != 130 || time.Since(start) > time.Minute {
 			t.Errorf("a second signal during a slow cleanup: exit %d after %v, want 130 at once", code, time.Since(start))
+		}
+	})
+
+	// The second signal's channel is there before the first comes, so one sent right after it is never lost.
+	t.Run("second signal right after the first", func(t *testing.T) {
+		for range 3 {
+			cmd, _, out := startChild(t, "slowdone")
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pgid := waitFile(t, out+"/pgid")
+			start := time.Now()
+			cmd.Process.Signal(syscall.SIGINT)
+			cmd.Process.Signal(syscall.SIGTERM)
+			timer := time.AfterFunc(30*time.Second, func() { cmd.Process.Kill() })
+			code := childExit(t, cmd)
+			timer.Stop()
+			if groupAlive(pgid) {
+				syscall.Kill(-pgid, syscall.SIGKILL)
+			}
+			if code != 130 {
+				t.Fatalf("SIGINT then SIGTERM at once, during a slow cleanup: exit %d after %v, want 130 at once", code, time.Since(start))
+			}
 		}
 	})
 
@@ -1183,7 +1296,11 @@ func TestSignalsCancelTheFill(t *testing.T) {
 
 	for _, c := range []struct{ how, mode string }{
 		{"git killed by the terminal's SIGINT before hs", "gitkilled"},
+		{"the batch reader killed by the terminal's SIGINT before hs", "batchkilled"},
 		{"the batch reader dead while the handler is held up", "gitpending"},
+		{"outside a fill, ls-tree killed by the terminal's SIGINT before hs", "treekilled"},
+		{"outside a fill, the batch reader killed by the terminal's SIGINT before hs", "readkilled"},
+		{"outside a fill, a command failed while the handler is held up", "runpending"},
 	} {
 		t.Run(c.how, func(t *testing.T) {
 			cmd, tmpdir, _ := startChild(t, c.mode)
@@ -1200,6 +1317,29 @@ func TestSignalsCancelTheFill(t *testing.T) {
 			}
 		})
 	}
+
+	// Under nohup a SIGHUP to the whole group stays ignored by hs and by the git it started during a fill.
+	t.Run("nohup, SIGHUP in the reads", func(t *testing.T) {
+		p, err := exec.LookPath("nohup")
+		if err != nil {
+			t.Skip("no nohup")
+		}
+		cmd, tmpdir, _ := startChild(t, "nohupfill")
+		cmd.Args = append([]string{p}, cmd.Args...)
+		cmd.Path = p
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // the SIGHUP goes to the child's group only
+		var output strings.Builder
+		cmd.Stdout, cmd.Stderr = &output, &output
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if code := childExit(t, cmd); code != 0 || output.String() != "" {
+			t.Errorf("exit %d, want the fill to pass:\n%s", code, output.String())
+		}
+		if left := fillsIn(t, tmpdir); len(left) > 0 {
+			t.Errorf("the fill left %v", left)
+		}
+	})
 
 	t.Run("after the cancel", func(t *testing.T) {
 		cmd, _, _ := startChild(t, "cancelled")
@@ -1218,11 +1358,21 @@ func TestDoneLeavesAFIFOPutInPlaceOfAFolder(t *testing.T) {
 	putFile(t, filepath.Join(f.dir, "sub", "f"), "f\n")
 	sub, moved := filepath.Join(f.dir, "sub"), filepath.Join(t.TempDir(), "moved")
 	t.Cleanup(func() { walkSeam = nil; os.RemoveAll(f.tmp) })
+	// A writer waits on the FIFO: only an open of it by the walk lets the writer's own open return.
+	opened := make(chan bool, 1)
 	walkSeam = func(name string) {
 		if name == "sub" { // after the walk's Lstat saw a folder, before it opens it
 			walkSeam = nil
 			os.Rename(sub, moved)
 			syscall.Mkfifo(sub, 0o600)
+			go func() {
+				w, err := os.OpenFile(sub, os.O_WRONLY, 0)
+				if err == nil {
+					w.Close()
+				}
+				opened <- err == nil
+			}()
+			time.Sleep(200 * time.Millisecond) // the writer waits in its open
 		}
 	}
 	returned := make(chan bool)
@@ -1236,8 +1386,38 @@ func TestDoneLeavesAFIFOPutInPlaceOfAFolder(t *testing.T) {
 		<-returned
 		t.Fatal("done blocked on a FIFO put in place of a folder")
 	}
+	select {
+	case <-opened:
+		t.Error("the walk opened the FIFO put in place of a folder")
+	case <-time.After(500 * time.Millisecond):
+		if r, err := os.OpenFile(sub, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil { // frees the writer
+			<-opened
+			r.Close()
+		}
+	}
 	if fi, err := os.Lstat(sub); err != nil || fi.Mode()&fs.ModeNamedPipe == 0 {
 		t.Errorf("done did not leave the FIFO (%v)", err)
+	}
+}
+
+// The walk judges a folder's search right by the folder it opened, not by its look before the open.
+func TestDoneTakesTheModeOfTheOpenFolder(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores the mode this test sets")
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	f := newTestFill(t)
+	d := filepath.Join(f.dir, "d")
+	putFile(t, filepath.Join(d, "f"), "f\n")
+	t.Cleanup(func() { walkSeam = nil; os.Chmod(d, 0o700); os.RemoveAll(f.tmp) })
+	walkSeam = func(name string) {
+		if name == "d" { // after the walk's Lstat saw 0755
+			os.Chmod(d, 0o600)
+		}
+	}
+	f.done()
+	if _, err := os.Lstat(f.tmp); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("done left a folder made 0600 between its look and its open: %v", err)
 	}
 }
 
@@ -1590,6 +1770,22 @@ func TestCommandHoldsItsOwnLock(t *testing.T) {
 	}
 }
 
+// A lock that cannot be passed on is the fill's HS015, never the Fix about a missing tool.
+func TestCommandLockErrorIsTheFills(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	f := newTestFill(t)
+	if err := os.Remove(f.tmp + "/lock"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runCommand("true", f.dir, time.Minute, f)
+	got := cantRunErr(&Lesson{ID: "L-001"}, err)
+	want := &HSError{Code: "HS015", Exit: 1, Message: "The replay could not fill its files: the temp folder's lock cannot be passed to the command: no such file or directory",
+		Why: "A replay writes the commit's files into a temp folder on this machine.", Fix: []string{"Set TMPDIR to a folder you can write to"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("a lock that cannot be passed on:\n%#v\nwant\n%#v", got, want)
+	}
+}
+
 func TestEndCommandWaitsForTheGroup(t *testing.T) {
 	lead := exec.Command("sleep", "300")
 	lead.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -1626,12 +1822,12 @@ func TestSignalRelayAndWait(t *testing.T) {
 	wait := make(chan os.Signal, 2)
 	wait <- syscall.SIGPIPE
 	wait <- syscall.SIGTERM
-	if !waitCancel(wait, false) || len(wait) != 0 {
-		t.Error("the second pass did not skip a SIGPIPE and stop at SIGTERM")
+	if s := waitCancel(wait, false); s != syscall.SIGTERM || len(wait) != 0 {
+		t.Errorf("the second pass returned %v, want it to skip a SIGPIPE and stop at SIGTERM", s)
 	}
 	close(wait)
-	if waitCancel(wait, true) {
-		t.Error("a closed channel reads as a cancel")
+	if s := waitCancel(wait, true); s != nil {
+		t.Errorf("a closed channel reads as a cancel by %v", s)
 	}
 }
 

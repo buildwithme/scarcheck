@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// clearFlags clears the user flags of name in dirfd (a link itself), so done can remove it.
+// clearFlags does nothing here: fdRoot fails closed, so no walk runs.
 func clearFlags(dirfd int, name string) error {
 	return nil
 }

@@ -53,17 +53,6 @@ func endCommand(cmd *exec.Cmd) {
 	cancelReg.Unlock()
 }
 
-// onCancel registers done for the signal handler; alreadyCancelled means the caller runs it itself.
-func onCancel(done func()) (alreadyCancelled bool) {
-	cancelReg.Lock()
-	defer cancelReg.Unlock()
-	if cancelReg.on {
-		return true
-	}
-	cancelReg.dones = append(cancelReg.dones, done)
-	return false
-}
-
 // setWriting tells the signal handler a fill is writing, so it waits for the writer before done.
 func setWriting(on bool) {
 	cancelReg.Lock()

@@ -166,7 +166,13 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	}()
 	stopSig := handleInterrupt(u, hookCall)
 	defer stopSig()
+	gitCancelKill.Store(false) // a test's earlier command in this process must not hold this one up
+	sigs := watchSignals()
+	defer signal.Stop(sigs)
 	data, herr := cmd(g, cmdArgs)
+	if len(sigs) > 0 || gitCancelKill.Load() {
+		awaitHandler() // the terminal's Ctrl-C can kill git, and fail the command, before the handler sets the flag
+	}
 	afterCancel() // an error a cancel caused is never printed
 	if merr := takeMemoryHit(); merr != nil {
 		// The memory guard killed git: the command ends with that error, whatever its code did
@@ -357,6 +363,8 @@ func editDistance(a, b string) int {
 // handleInterrupt cancels on SIGINT, SIGTERM, SIGHUP and SIGPIPE: commands' groups killed, fills removed, exit 130.
 func handleInterrupt(u *UI, hook bool) func() {
 	ch := make(chan os.Signal, 2)
+	// Twice: quit at once. Its own channel, since stopSig stops and closes ch once run returns; registered now, so no signal falls between the two.
+	again := make(chan os.Signal, 2)
 	var sigs, twice []os.Signal
 	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE} {
 		if !signal.Ignored(s) { // under nohup SIGHUP stays ignored, which Notify would undo
@@ -367,19 +375,25 @@ func handleInterrupt(u *UI, hook bool) func() {
 		}
 	}
 	notifyCancel(ch, sigs) // with SIGPIPE caught, a write to a closed pipe returns EPIPE instead of killing hs past its cleanup
+	notifyCancel(again, twice)
 	idle := make(chan struct{})
 	go func() {
-		if !waitCancel(ch, true) {
+		first := waitCancel(ch, true)
+		if first == nil {
 			close(idle)
 			return
 		}
 		// From here hs's own writes to a closed pipe, the cancel line too, return EPIPE even once stopSig has stopped ch.
+		// Ignore waits for the signal relay's pass, so again already holds its copy of the first signal: take it out.
 		signal.Ignore(syscall.SIGPIPE)
-		// Twice: quit at once. Its own channel, since stopSig stops and closes ch once run returns.
-		again := make(chan os.Signal, 1)
-		notifyCancel(again, twice)
+		if first != syscall.SIGPIPE {
+			select {
+			case <-again:
+			default:
+			}
+		}
 		go func() {
-			if waitCancel(again, false) {
+			if waitCancel(again, false) != nil {
 				killGroups()
 				os.Exit(130)
 			}
@@ -404,7 +418,7 @@ func handleInterrupt(u *UI, hook bool) func() {
 		os.Exit(130)
 	}()
 	// Stop hands every signal raised so far to ch; waiting for the handler to read them all means a cancel that hs's own last output raised still ends hs with 130.
-	return func() { signal.Stop(ch); close(ch); <-idle }
+	return func() { signal.Stop(ch); close(ch); <-idle; signal.Stop(again) }
 }
 
 // notifyCancel relays sigs to ch; with none it relays nothing, where Notify would relay every signal.
@@ -414,12 +428,12 @@ func notifyCancel(ch chan<- os.Signal, sigs []os.Signal) {
 	}
 }
 
-// waitCancel waits for a signal that cancels, false once ch is closed. A SIGPIPE cancels only with pipe set and hs's own output broken: on Linux a git that died under the batch reader raises it too.
-func waitCancel(ch <-chan os.Signal, pipe bool) bool {
+// waitCancel waits for a signal that cancels and returns it, nil once ch is closed. A SIGPIPE cancels only with pipe set and hs's own output broken: on Linux a git that died under the batch reader raises it too.
+func waitCancel(ch <-chan os.Signal, pipe bool) os.Signal {
 	for s := range ch {
 		if s != syscall.SIGPIPE || pipe && stdioBroken() {
-			return true
+			return s
 		}
 	}
-	return false
+	return nil
 }

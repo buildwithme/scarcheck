@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -784,6 +785,18 @@ func gitOutCapFor(args []string) int {
 	return gitOutCap
 }
 
+// gitCancelKill: a git of this command died of a cancelling signal hs did not send, maybe before the handler set the flag (run waits for it).
+var gitCancelKill atomic.Bool
+
+// diedOfCancel: the process died of one of the cancelSignals; SIGKILL and SIGPIPE come from elsewhere and cancel nothing.
+func diedOfCancel(ps *os.ProcessState) bool {
+	if ps == nil {
+		return false
+	}
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && slices.Contains(cancelSignals, os.Signal(ws.Signal()))
+}
+
 // exitCode is git's exit code for a call that ran and exited, or -1.
 func exitCode(err error) int {
 	var ee *exec.ExitError
@@ -831,6 +844,9 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	}
 	err = cmd.Wait()
 	watch.end()
+	if ctx.Err() == nil && diedOfCancel(cmd.ProcessState) { // not the SIGTERM of the deadline or the cap
+		gitCancelKill.Store(true)
+	}
 	if kerr := watch.killErr(cmd.ProcessState, pin, name); kerr != nil {
 		return nil, kerr
 	}
@@ -918,6 +934,7 @@ type gitBatch struct {
 	broken  bool // out of step with the stream; close it
 	stopped bool
 	killErr error // the memory guard's error, once git has stopped
+	waitErr error // Wait's result, once git has stopped: how git ended
 }
 
 // startGitBatchUntil also ends at until (zero: no end of its own), so a fill's reads stop with its writes.
@@ -1037,10 +1054,26 @@ func (b *gitBatch) fail(err error) error {
 	if errors.Is(b.ctx.Err(), context.DeadlineExceeded) {
 		return gitTimeErr("git cat-file --batch", true)
 	}
-	return &HSError{Code: "HS002", Exit: 3, Message: "git stopped halfway through a file in this repo",
+	herr := &HSError{Code: "HS002", Exit: 3, Message: "git stopped halfway through a file in this repo",
 		Why: visible(strings.TrimSpace("git cat-file --batch: " + err.Error() + " " + cleanStderr(b.errb.bytes()))),
 		Fix: []string{"Look for a broken object with git fsck, or try again"}}
+	var ee *exec.ExitError
+	if errors.As(b.waitErr, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return &gitSignalled{herr, ee}
+		}
+	}
+	return herr
 }
+
+// gitSignalled is fail's error for a git killed by a signal: errors.As finds the HSError, and a fill the exit, to tell a cancel from a broken repo.
+type gitSignalled struct {
+	herr *HSError
+	exit *exec.ExitError
+}
+
+func (e *gitSignalled) Error() string   { return e.herr.Error() }
+func (e *gitSignalled) Unwrap() []error { return []error{e.herr, e.exit} }
 
 // stop ends git once (stdin closed, then Wait) and the memory watch with it. It returns the
 // guard's error when the guard killed git; that error sticks to the repo either way.
@@ -1048,8 +1081,11 @@ func (b *gitBatch) stop() error {
 	if !b.stopped {
 		b.stopped = true
 		b.in.Close()
-		b.cmd.Wait()
+		b.waitErr = b.cmd.Wait()
 		b.watch.end()
+		if b.ctx.Err() == nil && diedOfCancel(b.cmd.ProcessState) { // not the SIGTERM of the deadline or an out-of-step answer
+			gitCancelKill.Store(true)
+		}
 		b.cancel()
 		b.killErr = b.watch.killErr(b.cmd.ProcessState, &b.pin, "git cat-file --batch")
 	}

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -188,16 +187,17 @@ func watchSignals() chan os.Signal {
 // stopIfSignalled is stopIfCancelled for a fill that failed when git died of a cancelling signal, or while one is on its way to the handler: git can die before the handler sets the flag.
 func stopIfSignalled(f *fill, err error, sigs chan os.Signal) {
 	var ee *exec.ExitError
-	var ws syscall.WaitStatus
-	if errors.As(err, &ee) {
-		ws, _ = ee.Sys().(syscall.WaitStatus)
-	}
-	if len(sigs) > 0 || ws.Signaled() && slices.Contains(cancelSignals, os.Signal(ws.Signal())) {
-		for end := time.Now().Add(time.Second); !cancelled() && time.Now().Before(end); {
-			time.Sleep(10 * time.Millisecond)
-		}
+	if len(sigs) > 0 || errors.As(err, &ee) && diedOfCancel(ee.ProcessState) {
+		awaitHandler()
 	}
 	stopIfCancelled(f)
+}
+
+// awaitHandler gives the signal handler up to 1 s to set the cancelled flag.
+func awaitHandler() {
+	for end := time.Now().Add(time.Second); !cancelled() && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // mulSat is a*b, or the largest uint64 where that overflows, as Bavail*Bsize can on an odd file system.

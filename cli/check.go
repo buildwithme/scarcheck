@@ -251,7 +251,7 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 		deathSignal(cmd.SysProcAttr)
 		lock, err := commandLock(f)
 		if err != nil {
-			return false, "", fmt.Errorf("%w: the replay's lock cannot be passed on: %s", errCantRun, errnoText(err))
+			return false, "", fillMachine("the temp folder's lock cannot be passed to the command: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 		}
 		defer lock.Close()
 		// The command holds its own shared lock: no sweep takes the fill while its process lives, hs dead or not.
@@ -293,7 +293,11 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 
 // searchPaths name folders a program loads code from; a relative or empty entry would load the commit's.
 var searchPaths = map[string]bool{"PATH": true, "PYTHONPATH": true, "NODE_PATH": true, "PERL5LIB": true, "PERLLIB": true,
-	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true, "XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true}
+	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true, "XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true, "GEM_PATH": true}
+
+// absPaths name one file or folder a program reads config or code from; a relative one would be the commit's.
+var absPaths = map[string]bool{"HOME": true, "BASH_ENV": true, "ENV": true, "ZDOTDIR": true, "PYTHONUSERBASE": true,
+	"PYTHONSTARTUP": true, "TMPDIR": true, "GEM_HOME": true, "BUNDLE_GEMFILE": true}
 
 // commandEnv is hs's environment without GIT_* (the commit in progress); in a fill, git stops at the fill and refuses bare repos, and no loader path points into it.
 func commandEnv(environ []string, f *fill) []string {
@@ -319,7 +323,7 @@ func commandEnv(environ []string, f *fill) []string {
 			}
 			kv = k + "=" + strings.Join(keep, ":")
 			path = path || k == "PATH"
-		case k == "HOME" || strings.HasPrefix(k, "XDG_"):
+		case absPaths[k] || strings.HasPrefix(k, "XDG_"):
 			if !strings.HasPrefix(v, "/") {
 				continue
 			}

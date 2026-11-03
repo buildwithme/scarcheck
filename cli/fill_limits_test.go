@@ -691,6 +691,111 @@ func limitChild(t *testing.T, mode string) {
 	os.Exit(0)
 }
 
+// Only a cancelling signal holds a failed fill up for the handler: a git killed by SIGKILL, and on
+// Linux the SIGPIPE a write to the dead batch reader raises, fail it at once.
+func TestLimitOtherSignalsDoNotWait(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	fx := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	fx.repo(dir, map[string]string{"a": "a\n"})
+	rev := fx.git(dir, "rev-parse", "HEAD")
+	limitSeam(t, &gitStarted, nil)
+	for _, target := range []string{"ls-tree", "cat-file"} {
+		var killed time.Time
+		gitStarted = func(c *exec.Cmd) {
+			if slices.Contains(c.Args, target) {
+				c.Process.Kill()
+				killed = time.Now()
+			}
+		}
+		f, err := fillTree(dir, rev)
+		if err == nil {
+			f.done()
+			t.Fatalf("%s killed: the fill passed", target)
+		}
+		if took := time.Since(killed); killed.IsZero() || took > 500*time.Millisecond {
+			t.Errorf("%s killed by SIGKILL: the fill failed %v later, want at once (%v)", target, took, err)
+		}
+	}
+}
+
+// A batch reader killed by a signal fails with the runner's HSError, which every caller finds,
+// and with git's exit, which the fill reads to tell a cancel from a broken repo.
+func TestLimitBatchErrorKeepsHowGitDied(t *testing.T) {
+	fx := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	fx.repo(dir, map[string]string{"a": "a\n"})
+	tree, err := commitTree(dir, fx.git(dir, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tree.Close()
+	limitSeam(t, &gitStarted, func(c *exec.Cmd) {
+		if slices.Contains(c.Args, "cat-file") {
+			c.Process.Signal(syscall.SIGINT)
+		}
+	})
+	_, err = tree.Read("a")
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || !diedOfCancel(ee.ProcessState) {
+		t.Errorf("the read's error %#v holds no exit by SIGINT", err)
+	}
+	limitErr(t, "the read", err, "HS002", "git stopped halfway through a file in this repo")
+	if got := replayErr(err); got.Code != "HS002" || got.Message != "git stopped halfway through a file in this repo" {
+		t.Errorf("replayErr: %#v, want the runner's HS002", got)
+	}
+}
+
+// The SIGTERM hs sends git itself, past the output cap or for an out-of-step answer, is no cancel:
+// run then prints its error at once instead of waiting for a handler.
+func TestLimitOwnSIGTERMIsNoCancel(t *testing.T) {
+	t.Run("a call past the cap", func(t *testing.T) {
+		limitSeam(t, &gitOutCap, 1024)
+		useGitCandidates(t, fakeGit(t, "printf '%070000d' 0\nexec sleep 30\n"))
+		gitCancelKill.Store(false)
+		if _, err := runGit(fakeRepo(t), "ls-tree", "-r", "-z", "--full-tree", "HEAD"); err == nil {
+			t.Fatal("a call past the cap passed")
+		}
+		if gitCancelKill.Load() {
+			t.Error("the SIGTERM at the cap counts as a cancel")
+		}
+	})
+	t.Run("the batch reader past the cap", func(t *testing.T) {
+		fx := newFixture(t)
+		dir := filepath.Join(t.TempDir(), "r")
+		fx.repo(dir, map[string]string{"big": strings.Repeat("x", 1<<20)})
+		tree, err := commitTree(dir, fx.git(dir, "rev-parse", "HEAD"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		limitSeam(t, &gitOutCap, gitOutCap)
+		limitSeam(t, &gitStarted, func(c *exec.Cmd) {
+			if slices.Contains(c.Args, "cat-file") {
+				gitOutCap = 1024 // only now: the config reads before it print more
+			}
+		})
+		gitCancelKill.Store(false)
+		if _, err := tree.Read("big"); !errors.Is(err, errObjectTooBig) {
+			t.Fatalf("a blob past the cap: %v", err)
+		}
+		tree.Close()
+		if gitCancelKill.Load() {
+			t.Error("the SIGTERM for a blob nobody reads counts as a cancel")
+		}
+	})
+	t.Run("run starts with no kill recorded", func(t *testing.T) {
+		gitCancelKill.Store(true)
+		start := time.Now()
+		var out, errb strings.Builder
+		if code := run([]string{"lessons", "--no-such-flag"}, &out, &errb); code != 2 {
+			t.Fatalf("exit %d, want the usage error:\n%s", code, errb.String())
+		}
+		if took := time.Since(start); took > 500*time.Millisecond {
+			t.Errorf("an earlier command's kill held this one up %v", took)
+		}
+	})
+}
+
 // After a cancel no step of the fill returns, so main never prints an error or exits before the
 // signal handler's 130: fillStep (also past the deadline), a blob read that fails (also past the
 // deadline), and fillTree before and after the temp folder exists, which is then gone.

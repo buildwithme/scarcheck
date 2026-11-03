@@ -53,20 +53,39 @@ func sweepOne(r *os.Root, d *os.File, name string) {
 	if err != nil || !sweepable(fi, time.Now()) {
 		return
 	}
-	sub, sd, err := openIn(r, name, fi)
+	var sub *os.Root
+	var sd *os.File
+	var lfi fs.FileInfo
+	look := func() error { // the folder, and its lock when there is one
+		var err error
+		if sub, sd, err = openIn(r, name, fi); err != nil {
+			return err
+		}
+		if lfi, err = sub.Lstat("lock"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			sub.Close()
+			sd.Close()
+			return err
+		}
+		return nil
+	}
+	err = look()
+	if errors.Is(err, fs.ErrPermission) {
+		// the command can take its fill's own rights away (chmod 000 .., chmod 600 ..) before hs is killed
+		clearFlags(int(d.Fd()), name)
+		chmodDir(int(d.Fd()), name, fi, 0o700)
+		err = look()
+	}
 	if err != nil {
 		return
 	}
 	defer sub.Close()
 	defer sd.Close()
-	lfi, err := sub.Lstat("lock")
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return
-	default:
-		// Root.OpenFile follows a link even with O_NOFOLLOW, so the file opened must be the entry itself; O_NONBLOCK keeps a FIFO from blocking.
+	if lfi != nil {
+		// Read-write as every open of the lock, read-only once the command took writing away (0400, uchg, uappnd); Root.OpenFile follows a link, so the file opened must be the entry itself, and O_NONBLOCK keeps a read-only open of a FIFO from blocking.
 		lock, err := sub.OpenFile("lock", os.O_RDWR|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+			lock, err = sub.OpenFile("lock", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		}
 		if err != nil {
 			return
 		}
@@ -219,16 +238,17 @@ func emptyIn(r *os.Root, d *os.File, name string, fi fs.FileInfo, dev uint64) er
 		clearFlags(int(d.Fd()), name)
 		chmodDir(int(d.Fd()), name, fi, 0o700)
 		sub, sd, err = openIn(r, name, fi)
-	} else if err == nil && fi.Mode().Perm()&0o700 != 0o700 {
-		// A folder with read but no search (0600, 0400) opens, yet no entry in it can be looked up.
-		clearFlags(int(sd.Fd()), ".")
-		sd.Chmod(0o700)
 	}
 	if err != nil {
 		return err
 	}
 	defer sub.Close()
 	defer sd.Close()
+	// A folder with read but no search (0600, 0400) opens, yet no entry in it can be looked up; the mode is the open folder's own.
+	if now, err := sd.Stat(); err == nil && now.Mode().Perm()&0o700 != 0o700 {
+		clearFlags(int(sd.Fd()), ".")
+		sd.Chmod(0o700)
+	}
 	names, err := sd.Readdirnames(-1)
 	if err != nil {
 		return err
@@ -242,7 +262,7 @@ func emptyIn(r *os.Root, d *os.File, name string, fi fs.FileInfo, dev uint64) er
 	return first
 }
 
-// openIn opens the folder name in r only if it is still the folder fi (Root.OpenFile follows a link), with O_DIRECTORY and O_NONBLOCK so a FIFO put there never blocks; the root comes from that same open folder.
+// openIn opens the folder name in r only if it is still the folder fi (Root.OpenFile follows a link); O_DIRECTORY refuses a FIFO put there without opening it (on Linux fdRoot's plain reopen through /proc/self/fd would block on one), and the root comes from that same open folder.
 func openIn(r *os.Root, name string, fi fs.FileInfo) (*os.Root, *os.File, error) {
 	if walkSeam != nil {
 		walkSeam(name)
