@@ -42,7 +42,6 @@ var runnerInternals = map[string]func(file, fn string) bool{
 	"gitCommand":         func(string, string) bool { return false },
 	"startGitBatch":      func(file, _ string) bool { return file == "repo.go" },
 	"startGitBatchUntil": func(file, _ string) bool { return file == "repo.go" },
-	"gitWorktree":        func(file, fn string) bool { return file == "learn.go" && fn == "worktree" },
 }
 
 // fillWays are the fill's only ways to git: listTree's one runner call, and the fill's own batch reader.
@@ -637,7 +636,6 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		one("x.go", "package main\nfunc planted() { startGitBatchUntil(\"\", time.Time{}) }\n", "x.go:planted uses startGitBatchUntil"),
 		one("+repo.go", "func planted() { startGitBatch(\"\"); startGitBatchUntil(\"\", time.Time{}) }\n"),
 		one("x.go", "package main\nfunc planted(gitRun func()) { gitRun() }\n"),
-		one("learn.go", "package main\nfunc worktree() { gitWorktree(\"\", \"add\") }\nfunc planted() { gitWorktree(\"\", \"remove\") }\n", "learn.go:planted uses gitWorktree"),
 		one("+learn.go", "func planted() { runGit(\"x\"); runCommand(\"\", \"\", 0, nil) }\n"),
 		// The fill reaches git only through listTree and its own reader, also through helpers.
 		one("+fill_links.go", "func planted(f *fill) { insideRoot(f.dir, \"x\") }\n", "fill_links.go:planted uses insideRoot"),

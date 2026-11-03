@@ -23,7 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -284,7 +283,7 @@ func gitVersionCheck(bin string) string {
 	if versionCheckStarted != nil {
 		versionCheckStarted()
 	}
-	out, err := gitExec(bin, "/", nil, []string{"version"}, []string{"version"}, gitConfig(nil), "", false)
+	out, err := gitExec(bin, "/", nil, []string{"version"}, []string{"version"}, gitConfig(nil), "")
 	if err != nil {
 		return err.Error()
 	}
@@ -398,9 +397,8 @@ type gitIndex struct {
 
 // repoConfig is what the runner reads once per git dir from the config git sees there.
 type repoConfig struct {
-	off       [][2]string // overrides that turn off each filter driver and config hook it names
-	includeIf bool        // the repo's own config (local or worktree scope) has a conditional include
-	origins   []string    // where the repo's own config entries come from, like "file:<path>", once each
+	off     [][2]string // overrides that turn off each filter driver and config hook it names
+	origins []string    // where the repo's own config entries come from, like "file:<path>", once each
 }
 
 var (
@@ -504,9 +502,6 @@ func parseRepoConfig(out []byte) (repoConfig, error) {
 		sect, rest, _ := strings.Cut(key, ".")
 		i := strings.LastIndex(rest, ".")
 		switch {
-		case sect == "includeif":
-			// The person's global and system includes are trusted; the repo's own are not.
-			c.includeIf = c.includeIf || scope == "local" || scope == "worktree"
 		case sect != "filter" && sect != "hook" || i < 0 || seen[sect+"."+rest[:i]]:
 		default:
 			seen[sect+"."+rest[:i]] = true
@@ -798,49 +793,18 @@ func exitCode(err error) int {
 	return -1
 }
 
-// gitWorktree runs `worktree add` and `worktree remove` for the replay in cli/learn.go, the only
-// caller outside the allow-list until piece 1c removes them. It gets the runner's binary,
-// environment, overrides and deadline, never GIT_INDEX_FILE: the new worktree's checkout would
-// write the index it names. Its child `git reset --hard` has its own git dir
-// (.git/worktrees/<id>), so a conditional include in the repo's config can add a filter or hook
-// there that the runner never read: such a repo is refused. Git runs in its own process group,
-// so the deadline and Ctrl-C reach that child too.
-func gitWorktree(root string, args ...string) error {
-	r, err := gitRepoOf(root)
-	if err != nil {
-		return err
-	}
-	rc, err := gitRepoConfig(root, r)
-	if err != nil {
-		return err
-	}
-	if rc.includeIf {
-		return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not replay commits in this repo: its git config has a conditional include",
-			Why: "A replay checks the commit out in a temporary worktree. An includeIf section in the repo's own git config\ncan add settings there, like a filter or hook that runs a command, which Hindsight never sees.",
-			Fix: []string{"Move the includeIf section out of the repo's git config, then run this again"}}
-	}
-	bin, err := gitBinary()
-	if err != nil {
-		return err
-	}
-	args = append([]string{"worktree"}, args...)
-	_, err = gitExec(bin, root, &r, args, args, append(gitConfig(args), rc.off...), "", true)
-	return err
-}
-
 func gitRun(dir string, pin *gitRepo, args, shown []string, config [][2]string, index string) ([]byte, error) {
 	bin, err := gitBinary()
 	if err != nil {
 		return nil, err
 	}
-	return gitExec(bin, dir, pin, args, shown, config, index, false)
+	return gitExec(bin, dir, pin, args, shown, config, index)
 }
 
 // gitExec streams stdout into a capped buffer; past the cap git is stopped and the call fails.
 // pin is the repo the call works on (nil for `git version`): git is told it, and the call starts
 // no process once the repo fails pin.usable. The memory guard watches git until Wait returns.
-// group runs git in its own process group, for a git that starts git children (worktree add).
-func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]string, index string, group bool) ([]byte, error) {
+func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]string, index string) ([]byte, error) {
 	name := "git " + strings.Join(shown, " ")
 	if pin != nil {
 		if err := pin.usable(); err != nil {
@@ -858,24 +822,12 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	errb := &capBuffer{max: gitErrCap}
 	cmd := gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, pin, index, config), wait)
 	cmd.Stdout, cmd.Stderr = out, errb
-	var termAt atomic.Int64 // when the group got SIGTERM, in unix nanoseconds
-	if group {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error {
-			termAt.Store(time.Now().UnixNano())
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		}
-	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	watch := watchMemory(cmd.Process)
 	if gitStarted != nil {
 		gitStarted(cmd)
-	}
-	if group {
-		g := addGitGroup(cmd.Process.Pid)
-		defer stopGitGroup(g, &termAt, wait)
 	}
 	err = cmd.Wait()
 	watch.end()
@@ -891,50 +843,6 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 		return nil, fmt.Errorf("%s: %w: %s", name, err, cleanStderr(errb.bytes()))
 	}
 	return out.bytes(), nil
-}
-
-// gitGroups are the process groups of git runs in flight, so Ctrl-C can reach them: they are
-// not in the terminal's foreground group.
-var (
-	gitGroupsMu sync.Mutex
-	gitGroups   = map[int]bool{}
-)
-
-func addGitGroup(pgid int) int {
-	gitGroupsMu.Lock()
-	gitGroups[pgid] = true
-	gitGroupsMu.Unlock()
-	return pgid
-}
-
-// stopGitGroup ends what is left of a git run's process group once git itself has exited: a
-// child the deadline's SIGTERM did not stop gets SIGKILL after wait, and one still running
-// after git exited on its own gets SIGTERM first.
-func stopGitGroup(pgid int, termAt *atomic.Int64, wait time.Duration) {
-	gitGroupsMu.Lock()
-	delete(gitGroups, pgid)
-	gitGroupsMu.Unlock()
-	t := termAt.Load()
-	if t == 0 {
-		if syscall.Kill(-pgid, syscall.SIGTERM) != nil {
-			return // the group is gone
-		}
-		t = time.Now().UnixNano()
-	}
-	for time.Since(time.Unix(0, t)) < wait && syscall.Kill(-pgid, 0) == nil {
-		time.Sleep(20 * time.Millisecond)
-	}
-	syscall.Kill(-pgid, syscall.SIGKILL)
-}
-
-// interruptGitGroups passes Ctrl-C on to the git runs in flight (main.go's handler calls it), as
-// SIGTERM: a SIGINT that hs's own parent ignored would be ignored by git too.
-func interruptGitGroups() {
-	gitGroupsMu.Lock()
-	defer gitGroupsMu.Unlock()
-	for pgid := range gitGroups {
-		syscall.Kill(-pgid, syscall.SIGTERM)
-	}
 }
 
 // gitCommand: at the deadline git gets SIGTERM, so it removes its lock files, then SIGKILL after

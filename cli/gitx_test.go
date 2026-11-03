@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -667,14 +671,6 @@ func TestParseRepoConfig(t *testing.T) {
 	if !slices.Equal(c.off, want) {
 		t.Errorf("overrides:\n%v\nwant:\n%v", c.off, want)
 	}
-	if c.includeIf {
-		t.Error("a global or system includeIf counted as the repo's own")
-	}
-	for _, scope := range []string{"local", "worktree"} {
-		if c, _ := parseRepoConfig([]byte(scope + "\x00file:/r/.git/config\x00includeif.gitdir:**/worktrees/**.path\n/x\x00")); !c.includeIf {
-			t.Errorf("an includeIf in %s config was missed", scope)
-		}
-	}
 
 	// The cap stops the read at the 257th name: 100,000 names once took seconds.
 	var b strings.Builder
@@ -925,7 +921,7 @@ func TestGitEnvironmentIsExact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := gitExec(exe, dir, pin, []string{"hs-print-env"}, []string{"env"}, gitConfig([]string{"status"}), "/x/.git/index", false)
+	out, err := gitExec(exe, dir, pin, []string{"hs-print-env"}, []string{"env"}, gitConfig([]string{"status"}), "/x/.git/index")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1293,80 +1289,6 @@ func TestHookBudgetIsShared(t *testing.T) {
 	}
 }
 
-// worktree add starts `git reset --hard`, which hangs on a FIFO at .git/info/attributes. At the
-// deadline the runner stops that child too, not only git itself.
-func TestWorktreeDeadlineStopsItsChild(t *testing.T) {
-	f := newFixture(t)
-	tmp := t.TempDir()
-	dir := filepath.Join(tmp, "r")
-	f.repo(dir, map[string]string{"f": "f\n"})
-	if err := syscall.Mkfifo(filepath.Join(dir, ".git", "info", "attributes"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Positive control: plain git worktree add hangs.
-	plainWT := filepath.Join(tmp, "plain-wt")
-	plain := f.cmd(dir, "worktree", "add", "--detach", "-q", plainWT, "HEAD")
-	plain.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := plain.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- plain.Wait() }()
-	select {
-	case err := <-done:
-		t.Fatalf("positive control: plain git worktree add finished (%v) with a FIFO attributes file", err)
-	case <-time.After(2 * time.Second):
-	}
-	syscall.Kill(-plain.Process.Pid, syscall.SIGKILL)
-	<-done
-	time.Sleep(100 * time.Millisecond)
-	killFound(gitCwds(t, dir, plainWT))
-
-	wt := filepath.Join(tmp, "wt")
-	setHookRun(true)
-	start := time.Now()
-	err := gitWorktree(dir, "add", "--detach", "-q", wt, "HEAD")
-	d := time.Since(start)
-	setHookRun(false)
-	if err == nil || d > 3500*time.Millisecond {
-		t.Fatalf("worktree add with a FIFO attributes file: %v after %s", err, d)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if left := gitCwds(t, dir, wt); len(left) > 0 {
-		killFound(left)
-		t.Fatalf("a git process of the fixture is left: %v", left)
-	}
-
-	// Ctrl-C reaches git in its own process group (main.go's handler calls interruptGitGroups).
-	useGitCandidates(t, fakeGit(t, "exec sleep 30"))
-	fake := fakeRepo(t)
-	pids := countGitStarts(t)
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		// Ctrl-C once the worktree add's git is in its group: on a busy machine the git lookup
-		// and repo checks before it can outlast the sleep.
-		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-			gitGroupsMu.Lock()
-			n := len(gitGroups)
-			gitGroupsMu.Unlock()
-			if n > 0 {
-				break
-			}
-		}
-		interruptGitGroups()
-	}()
-	start = time.Now()
-	if err := gitWorktree(fake, "add", "--detach", "-q", filepath.Join(tmp, "wt2"), "HEAD"); err == nil {
-		t.Fatal("the interrupted worktree add returned no error")
-	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("Ctrl-C did not reach the worktree add: it returned after %s", d)
-	}
-	if d := time.Since(start); len(*pids) < 2 || d < 400*time.Millisecond {
-		t.Fatalf("%d git processes after %s: the worktree add must have started and run until Ctrl-C", len(*pids), d)
-	}
-}
-
 // --- 8. Output cap ---
 
 func TestGitOutputCap(t *testing.T) {
@@ -1522,100 +1444,275 @@ func TestGitBinarySearch(t *testing.T) {
 
 // --- findings of the code reviews of the runner ---
 
-// worktree add runs post-checkout and reference-transaction. Config hooks ignore
-// core.hooksPath, so the runner turns each one off by name, in the replay's worktree too.
-func TestWorktreeRunsNoConfigHook(t *testing.T) {
-	f := newFixture(t)
-	tmp := t.TempDir()
-	markers := filepath.Join(tmp, "markers")
-	os.MkdirAll(markers, 0o755)
-	dir := filepath.Join(tmp, "r")
-	f.repo(dir, map[string]string{"f": "f\n"})
-	hook := writeScript(t, filepath.Join(tmp, "hook"), `cat >/dev/null; touch "`+markers+`/$$"`)
-	for _, ev := range []string{"post-checkout", "reference-transaction", "post-index-change"} {
-		f.git(dir, "config", "--add", "hook.wt.event", ev)
-	}
-	f.git(dir, "config", "hook.wt.command", hook)
-	ran := func() int {
-		ents, _ := os.ReadDir(markers)
-		for _, e := range ents {
-			os.Remove(filepath.Join(markers, e.Name()))
+// Check 1 of piece 1c: a replay runs no code the repo chose. A worktree's git dir is
+// .git/worktrees/<id>, so an includeIf on it, here in a file inside the git dir, adds a smudge
+// and a process filter that a checkout runs, and core.hooksPath a post-checkout hook. Plain git
+// worktree add runs them; the replay of hs learn (refused before piece 1c) runs none, and its
+// command reads every file as the commit stores it.
+func TestReplayRunsNoRepoCode(t *testing.T) {
+	cond := "gitdir" + ":**/worktrees/**"
+	for _, how := range []string{"direct", "via-include"} {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tmp := t.TempDir()
+		markers := filepath.Join(tmp, "markers")
+		os.MkdirAll(markers, 0o755)
+		smudge := writeScript(t, filepath.Join(tmp, "smudge"), "touch '"+markers+"/smudge'\ncat >/dev/null\necho smudged")
+		process := writeScript(t, filepath.Join(tmp, "process"), "touch '"+markers+"/process'")
+		writeScript(t, filepath.Join(tmp, "hooks", "post-checkout"), "touch '"+markers+"/post-checkout'")
+		gitDir := filepath.Join(tr.root, ".git")
+		wtOnly := filepath.Join(gitDir, "wt-only.gitconfig") // in the git dir: an include from outside it is refused first
+		putFile(t, wtOnly, "[filter \"x\"]\n\tsmudge = "+smudge+"\n\tprocess = "+process+"\n")
+		if how == "direct" {
+			tr.git("config", "includeIf."+cond+".path", wtOnly)
+		} else {
+			putFile(t, filepath.Join(gitDir, "inc.gitconfig"), "[includeIf \""+cond+"\"]\n\tpath = "+wtOnly+"\n")
+			tr.git("config", "include.path", filepath.Join(gitDir, "inc.gitconfig"))
 		}
-		return len(ents)
-	}
-	f.git(dir, "worktree", "add", "--detach", "-q", filepath.Join(tmp, "plain"), "HEAD")
-	if ran() == 0 {
-		t.Fatal("positive control: plain git worktree add ran no config hook")
-	}
-	f.git(dir, "worktree", "remove", "--force", filepath.Join(tmp, "plain"))
-	ran()
-	wt := filepath.Join(tmp, "wt")
-	if err := gitWorktree(dir, "add", "--detach", "-q", wt, "HEAD"); err != nil {
-		t.Fatal(err)
-	}
-	if err := gitWorktree(dir, "remove", "--force", wt); err != nil {
-		t.Fatal(err)
-	}
-	if n := ran(); n > 0 {
-		t.Fatalf("the runner's worktree add and remove ran %d config hooks", n)
+		tr.git("config", "core.hooksPath", filepath.Join(tmp, "hooks"))
+		tr.write(".gitattributes", "* filter=x\n")
+		tr.write("a.txt", "bad\n")
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "bad a")
+		tr.write("a.txt", "good\n")
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "fix a")
+		fix := tr.git("rev-parse", "HEAD")
+		ran := func() []string {
+			ents, _ := os.ReadDir(markers)
+			var names []string
+			for _, e := range ents {
+				names = append(names, e.Name())
+				os.Remove(filepath.Join(markers, e.Name()))
+			}
+			return names
+		}
+
+		// Positive control: plain git runs each. The process stub cannot talk to git, so that
+		// checkout stops; without it, the smudge filter and the hook run.
+		control := func(want ...string) {
+			wt := filepath.Join(tmp, "control")
+			out, _ := exec.Command("git", "-C", tr.root, "worktree", "add", "--detach", "-q", wt, fix+"^").CombinedOutput()
+			exec.Command("git", "-C", tr.root, "worktree", "remove", "--force", wt).Run()
+			tr.git("worktree", "prune")
+			if got := ran(); !slices.Equal(got, want) {
+				t.Fatalf("%s: positive control: plain git worktree add ran %q, want %q:\n%s", how, got, want, out)
+			}
+		}
+		control("process")
+		tr.git("config", "--file", wtOnly, "--unset", "filter.x.process")
+		control("post-checkout", "smudge")
+		tr.git("config", "--file", wtOnly, "filter.x.process", process)
+
+		fills := t.TempDir()
+		t.Setenv("TMPDIR", fills)
+		seen := filepath.Join(tmp, "seen")
+		var out, errb bytes.Buffer
+		code := run([]string{"-C", tr.root, "--no-input", "learn", "--from-commit", fix, "--rule", "A is good.", "--yes",
+			"--check", "command:cat a.txt .gitattributes >> '" + seen + "'; test \"$(cat a.txt)\" = good"}, &out, &errb)
+		if got := ran(); len(got) > 0 {
+			t.Errorf("%s: the replay ran %q", how, got)
+		}
+		if code != 0 {
+			t.Errorf("%s: hs learn exited %d:\n%s%s", how, code, out.String(), errb.String())
+		}
+		// before the fix, the fix and HEAD
+		if b, _ := os.ReadFile(seen); string(b) != "bad\n* filter=x\n"+strings.Repeat("good\n* filter=x\n", 2) {
+			t.Errorf("%s: the replay's command read %q, not the files as stored", how, b)
+		}
+		if ents, _ := os.ReadDir(fills); len(ents) > 0 {
+			t.Errorf("%s: the replay left %v in TMPDIR", how, ents)
+		}
 	}
 }
 
-// The replay's `git reset --hard` has the git dir .git/worktrees/<id>, so a conditional include
-// on that git dir in the repo's own config adds a filter the runner never read there.
-func TestReplayRefusesConditionalInclude(t *testing.T) {
-	f := newFixture(t)
-	tmp := t.TempDir()
-	marker := filepath.Join(tmp, "smudged")
-	smudge := writeScript(t, filepath.Join(tmp, "smudge"), "touch '"+marker+"'\ncat")
-	wtOnly := filepath.Join(tmp, "wt-only.gitconfig")
-	putFile(t, wtOnly, "[filter \"q\"]\n\tsmudge = "+smudge+"\n")
-	cond := "gitdir" + ":**/worktrees/**"
-	// The person's own global includes stay trusted.
-	global, _ := os.ReadFile(filepath.Join(f.home, ".gitconfig"))
-	putFile(t, filepath.Join(f.home, ".gitconfig"), string(global)+"[includeIf \"gitdir"+":/nowhere/\"]\n\tpath = /nowhere.gitconfig\n")
-	repo := func(name string, config func(dir string)) string {
-		dir := filepath.Join(tmp, name)
-		f.repo(dir, map[string]string{".gitattributes": "*.txt filter=q\n", "a.txt": "a\n"})
-		config(dir)
-		return dir
-	}
-	direct := repo("direct", func(dir string) { f.git(dir, "config", "includeIf."+cond+".path", wtOnly) })
-	viaInclude := repo("via-include", func(dir string) {
-		inc := filepath.Join(dir, ".git", "inc.gitconfig") // in the git dir: an include from outside it is refused first
-		putFile(t, inc, "[includeIf \""+cond+"\"]\n\tpath = "+wtOnly+"\n")
-		f.git(dir, "config", "include.path", inc)
-	})
-	plain := repo("plain", func(string) {})
-
-	f.git(direct, "worktree", "add", "--detach", "-q", filepath.Join(tmp, "control"), "HEAD")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatal("positive control: plain git worktree add did not run the worktree-only filter")
-	}
-	os.Remove(marker)
-
-	for _, dir := range []string{direct, viaInclude} {
-		_, _, err := worktree(dir, "HEAD")
-		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "conditional include") {
-			t.Errorf("%s: want HS002 for a conditional include, got %v", filepath.Base(dir), err)
-		}
-		// hs learn and hs lessons verify show it as it is, not as a check that could not run.
-		if herr := cantRunErr(&Lesson{ID: "L-001"}, err); herr.Code != "HS002" {
-			t.Errorf("%s: the replay reports %s", filepath.Base(dir), herr.Code)
+// After a replay's line comes what its fills left out: how many of each kind, each path once
+// however many command checks fill that commit, the first 5 escaped. --json lists them raw on
+// that replay.
+func TestReplayNotesWhatItSkipped(t *testing.T) {
+	old := fillMaxFile
+	t.Cleanup(func() { fillMaxFile = old })
+	fillMaxFile = 32 << 10
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	t.Setenv("TMPDIR", t.TempDir())
+	big := strings.Repeat("x", 40<<10)
+	skipped := []skippedFile{{"bi\ng.bin", "file over 50 MB"}, {"big1.bin", "file over 50 MB"}, {"big2.bin", "file over 50 MB"},
+		{"big3.bin", "file over 50 MB"}, {".hg/hgrc", ".hg file"}, {".hg/store/x", ".hg file"}}
+	for _, s := range skipped {
+		if s.Reason == ".hg file" {
+			tr.write(s.Path, "[hooks]\n")
+		} else {
+			tr.write(s.Path, big)
 		}
 	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Error("the runner's replay ran the worktree-only filter")
+	tr.write("a.txt", "bad\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "bad a")
+	for _, s := range skipped {
+		os.Remove(filepath.Join(tr.root, s.Path))
 	}
-	wt, done, err := worktree(plain, "HEAD")
-	if err != nil {
-		t.Fatalf("a repo without an includeIf of its own: %v", err)
+	tr.write("a.txt", "good\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "fix a")
+	fix := tr.git("rev-parse", "HEAD")
+	before := tr.git("rev-parse", "--short=7", "HEAD^")
+
+	_, se := tr.hs(0, "learn", "--from-commit", fix, "--rule", "A is good.", "--yes",
+		"--check", "command:test \"$(cat a.txt)\" = good", "--check", "command:true")
+	lines := strings.Split(se, "\n")
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "check fails, as it should") })
+	want := "              Skipped in the replay: 4 files over 50 MB, 2 .hg files · bi\\ng.bin, big1.bin, big2.bin, big3.bin, .hg/hgrc"
+	if i < 0 || i+1 == len(lines) || lines[i+1] != want || strings.Count(se, "Skipped in the replay") != 1 {
+		t.Errorf("hs learn: want the line after the replay of %s to be\n%q\ngot:\n%s", before, want, se)
 	}
-	defer done()
-	if _, err := os.Stat(filepath.Join(wt, "a.txt")); err != nil {
+
+	so, se := tr.hs(0, "--json", "lessons", "verify", "L-001")
+	var doc struct{ Data struct{ Replays []replayed } }
+	if err := json.Unmarshal([]byte(so), &doc); err != nil {
 		t.Fatal(err)
 	}
+	wantJSON := []replayed{{before, skipped}, {short(fix), []skippedFile{}}, {"HEAD", []skippedFile{}}}
+	if !reflect.DeepEqual(doc.Data.Replays, wantJSON) || strings.Contains(se, "Skipped in the replay") {
+		t.Errorf("hs lessons verify --json: replays %+v, want %+v; stderr:\n%s", doc.Data.Replays, wantJSON, se)
+	}
+}
+
+// A replay that cannot run keeps its own error: a fill's HSError with its code and Fix, a grep
+// that reads a blob the clone lacks is HS012 naming the file, and a git failure no fill rule
+// sorts is shown escaped. None gets cantRunErr's Fix about the check's tool.
+func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.txt", "bad\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "bad a")
+	tr.write("a.txt", "good\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "fix a")
+	fix := tr.git("rev-parse", "HEAD")
+	colon := filepath.Join(t.TempDir(), "a:b")
+	os.Mkdir(colon, 0o700)
+	t.Setenv("TMPDIR", colon)
+	_, se := tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is good.", "--yes", "--check", "command:test \"$(cat a.txt)\" = good")
+	if !strings.Contains(se, "The replay could not fill its files: the temp folder's path holds a \":\"") || !strings.Contains(se, "› Set TMPDIR to a folder whose path has no \":\"") ||
+		!strings.Contains(se, "› Saved as draft L-001") || !strings.Contains(se, "HS015") || strings.Contains(se, "Install the tool") {
+		t.Errorf("a fill's HS015: want its own Fix after the draft line:\n%s", se)
+	}
+
+	// A commit whose tree names a blob this clone does not have, read by a grep check.
+	gitIn := func(stdin string, args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", tr.root}, args...)...)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gone := gitIn("never written\n", "hash-object", "--stdin")
+	bad := gitIn("", "commit-tree", gitIn("100644 blob "+gone+"\tgo\x1bne.js\n", "mktree", "--missing"), "-p", "HEAD", "-m", "bad")
+	fixed := gitIn("", "commit-tree", "HEAD^{tree}", "-p", bad, "-m", "fixed")
+	_, se = tr.hs(2, "learn", "--from-commit", fixed, "--rule", "No x.", "--yes", "--check", "grep:x")
+	if !strings.Contains(se, `A file of this commit is not in this clone: go\x1bne.js`) || !strings.Contains(se, "› Re-clone the repo from a source you trust") ||
+		!strings.Contains(se, "HS012") || strings.Contains(se, "\x1b") || strings.Contains(se, "Install the tool") {
+		t.Errorf("a grep that reads a blob the clone lacks: want HS012 naming it, escaped:\n%s", se)
+	}
+
+	// A git failure no fill rule sorts: escaped, and never the Fix about the check's tool.
+	e := replayErr(errors.New("git ls-tree: exit status 128: fatal: bad \x1b[2J\nname"))
+	if e.Code != "HS015" || e.Message != `The replay could not fill its files: git failed: git ls-tree: exit status 128: fatal: bad \x1b[2J\nname` ||
+		slices.ContainsFunc(e.Fix, func(s string) bool { return strings.Contains(s, "Install the tool") }) {
+		t.Errorf("an unsorted git failure: %#v", e)
+	}
+	own := fillMissing("x")
+	if e := replayErr(fmt.Errorf("wrapped: %w", own)); e.Code != "HS012" || e.Message != own.Message || !slices.Equal(e.Fix, own.Fix) {
+		t.Errorf("a fill's own error: %#v, want %#v", e, own)
+	}
+}
+
+// Check 13 of piece 1c: the worktree replay is gone. No call hands "worktree" to git, and the
+// names it needed are not declared.
+func TestWorktreeReplayIsGone(t *testing.T) {
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var bad []string
+	for _, n := range names {
+		if strings.HasSuffix(n, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, n, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad = append(bad, worktreeLeft(fset, f)...)
+	}
+	if len(bad) > 0 {
+		t.Errorf("the worktree replay is still there:\n%s", strings.Join(bad, "\n"))
+	}
+	// Each planted source breaks the rule; a comparison with a scope git printed does not.
+	for src, want := range map[string]string{
+		`func f() { git(".", "worktree", "add") }`:                      `"worktree" outside a comparison`,
+		`func f() { _ = append([]string{"worktree"}, "add") }`:          `"worktree" outside a comparison`,
+		`const sub = "worktree"`:                                        `"worktree" outside a comparison`,
+		`func gitWorktree() {}`:                                         "gitWorktree is declared",
+		`func interruptGitGroups() {}`:                                  "interruptGitGroups is declared",
+		`type repoConfig struct{ off, includeIf bool }`:                 "repoConfig has includeIf",
+		`func gitExec(bin string, group bool) {}`:                       "gitExec takes group",
+		`func gitExec(bin string, g bool) {}`:                           "gitExec takes a bool",
+		`func f(scope string) bool { return scope == "worktree" }`:      "",
+		`func gitExec(bin, dir string, args []string, index string) {}`: "",
+	} {
+		f, err := parser.ParseFile(fset, "planted.go", "package main\n"+src+"\n", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(worktreeLeft(fset, f), "\n")
+		if want == "" && got != "" || !strings.HasSuffix(got, want) {
+			t.Errorf("planted %q: got %q, want %q", src, got, want)
+		}
+	}
+}
+
+// worktreeLeft lists what of the worktree replay is left in f.
+func worktreeLeft(fset *token.FileSet, f *ast.File) []string {
+	var bad []string
+	inspect(f, func(n ast.Node, parents []ast.Node) {
+		at := fset.Position(n.Pos()).String() + ": "
+		switch n := n.(type) {
+		case *ast.BasicLit:
+			v, err := strconv.Unquote(n.Value)
+			if b, ok := parents[len(parents)-1].(*ast.BinaryExpr); n.Kind == token.STRING && err == nil && v == "worktree" && (!ok || b.Op != token.EQL && b.Op != token.NEQ) {
+				bad = append(bad, at+`"worktree" outside a comparison`)
+			}
+		case *ast.FuncDecl:
+			switch n.Name.Name {
+			case "gitWorktree", "interruptGitGroups":
+				bad = append(bad, at+n.Name.Name+" is declared")
+			case "gitExec":
+				for _, p := range n.Type.Params.List {
+					group := slices.ContainsFunc(p.Names, func(id *ast.Ident) bool { return id.Name == "group" })
+					if group {
+						bad = append(bad, at+"gitExec takes group")
+					} else if id, ok := p.Type.(*ast.Ident); ok && id.Name == "bool" {
+						bad = append(bad, at+"gitExec takes a bool")
+					}
+				}
+			}
+		case *ast.TypeSpec:
+			if st, ok := n.Type.(*ast.StructType); ok && n.Name.Name == "repoConfig" {
+				for _, fl := range st.Fields.List {
+					if slices.ContainsFunc(fl.Names, func(id *ast.Ident) bool { return id.Name == "includeIf" }) {
+						bad = append(bad, at+"repoConfig has includeIf")
+					}
+				}
+			}
+		}
+	})
+	return bad
 }
 
 func TestGitRunnerFlags(t *testing.T) {
@@ -2076,12 +2173,22 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	if fix := cols[len(cols)-1]; fix != hs009Fix {
 		t.Errorf("HS009 fix in cli.md %q, in gitx.go %q", fix, hs009Fix)
 	}
-	for _, msg := range []string{"too many filter drivers and hooks", "cannot read the index git is committing", "does not replay commits in this repo",
+	for _, msg := range []string{"too many filter drivers and hooks", "cannot read the index git is committing",
 		strings.TrimSuffix(refuseRepo("").Message, " "), memoryErr().Message, strings.TrimSuffix(gitStopped("", "").Message, ": "),
 		"git took longer than", "the hook's 2 s for git ran out", "git output passed", repoCheckSlow, "pack-refs --all", "git gc", "25000 refs and object folders in all"} {
 		if !strings.Contains(rows["HS002"], msg) {
 			t.Errorf("the HS002 row in cli.md does not name %q", msg)
 		}
+	}
+	// The replay's own errors (fill.go), and the refusal the worktree replay needed is gone.
+	for code, msg := range map[string]string{"HS002": strings.TrimSuffix(fillRefused("").Message, " "),
+		"HS012": strings.TrimSuffix(fillMissing("").Message, " "), "HS015": strings.TrimSuffix(fillMachine("", "").Message, " ")} {
+		if !strings.Contains(rows[code], msg) {
+			t.Errorf("the %s row in cli.md does not name %q", code, msg)
+		}
+	}
+	if strings.Contains(rows["HS002"], "conditional include") || strings.Contains(rows["HS002"], "includeIf section") {
+		t.Error("the HS002 row in cli.md still names the conditional include refusal")
 	}
 }
 

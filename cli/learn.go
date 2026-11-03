@@ -3,8 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -18,63 +16,135 @@ const version = "0.1.0-dev"
 
 // --- verification replay ---
 
-// worktree checks out rev under $TMPDIR/hs-verify-*/wt without touching the user's working tree.
-// The checkout goes one level down so the private temp folder is never deleted and recreated.
-func worktree(root, rev string) (dir string, done func(), err error) {
-	tmp, err := os.MkdirTemp("", "hs-verify-")
-	if err != nil {
-		return "", nil, err
-	}
-	dir = filepath.Join(tmp, "wt")
-	// Filter drivers are off (gitx.go), so LFS files check out as their pointers.
-	if err := gitWorktree(root, "add", "--detach", "-q", dir, rev); err != nil {
-		os.RemoveAll(tmp)
-		return "", nil, err
-	}
-	done = func() {
-		gitWorktree(root, "remove", "--force", dir)
-		os.RemoveAll(tmp)
-	}
-	removeOnCancel(done)
-	return dir, done, nil
-}
-
-// evalAt runs code checks against a commit: blobs from the object database, commands in a worktree.
-// It also returns the files skipped for being over the batch reader's cap.
-func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string, error) {
+// evalAt runs code checks against a commit: blobs from the object database, each command in a
+// fill of the commit's files (fill.go), never in the person's working tree. It also returns the
+// files skipped for being over the batch reader's cap, and what the fills left out.
+func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string, []skippedFile, error) {
 	tree, err := commitTree(r.Root, rev)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer tree.Close()
 	files, _ := tree.Files()
-	cr := &checkRun{tree: tree, files: files, dir: r.Root, timeout: time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond}
+	missing := ""
+	cr := &checkRun{tree: missingTree{tree, &missing}, files: files, timeout: time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond}
 	var out []Finding
+	var skips []fillSkips
 	for _, c := range checks {
 		if c.Kind() == "block-command" {
 			continue
 		}
 		if c.Kind() == "command" {
-			dir, done, err := worktree(r.Root, rev)
+			f, err := fillTree(r.Root, rev)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, replayErr(err)
 			}
-			cr.dir = dir
+			defer f.done() // a panic in the check still removes the fill
+			cr.dir, cr.fill = f.dir, f
 			fs, err := evalCheck(c, l, cr)
-			done()
+			f.done()
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
+			skips = append(skips, f.skips)
 			out = append(out, fs...)
 			continue
 		}
 		fs, err := evalCheck(c, l, cr)
 		if err != nil {
-			return nil, nil, err
+			if missing != "" && errors.Is(err, errObjectMissing) {
+				return nil, nil, nil, fillMissing(visible(missing))
+			}
+			return nil, nil, nil, err
 		}
 		out = append(out, fs...)
 	}
-	return out, cr.tooBig, nil
+	return out, cr.tooBig, skippedOf(skips), nil
+}
+
+// missingTree remembers the first file the clone does not have, so a replay's grep names it in HS012.
+type missingTree struct {
+	Tree
+	missing *string
+}
+
+func (t missingTree) Read(p string) ([]byte, error) {
+	b, err := t.Tree.Read(p)
+	if errors.Is(err, errObjectMissing) && *t.missing == "" {
+		*t.missing = p
+	}
+	return b, err
+}
+
+// replayErr is a fill's error as it is; any other error is a git failure no fill rule sorts,
+// shown escaped, never with cantRunErr's Fix about the check's tool.
+func replayErr(err error) *HSError {
+	var herr *HSError
+	if errors.As(err, &herr) && herr.Code != "" {
+		e := *herr
+		return &e
+	}
+	return fillMachine("git failed: "+visible(err.Error()), "Run it again; if git fails the same way, re-clone the repo from a source you trust")
+}
+
+// skippedFile is one entry a replay's fills left out; the path is raw, escaped where a line is built.
+type skippedFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// skipKinds are the fills' skip lists in the note's order: the reason for one, then for more.
+var skipKinds = [][2]string{{"file over 50 MB", "files over 50 MB"}, {"link that was refused", "links that were refused"},
+	{"HEAD file of a repo-shaped folder", "HEAD files of repo-shaped folders"}, {".hg file", ".hg files"}}
+
+// skippedOf lists what one commit's fills left out, each path once: every command check fills the same commit.
+func skippedOf(fills []fillSkips) []skippedFile {
+	out := []skippedFile{}
+	seen := map[skippedFile]bool{}
+	for i, k := range skipKinds {
+		for _, s := range fills {
+			for _, p := range [][]string{s.big, s.links, s.heads, s.hg}[i] {
+				if e := (skippedFile{p, k[0]}); !seen[e] {
+					seen[e] = true
+					out = append(out, e)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// skipNote is the line after a replay's line: how many of each kind were left out, and the first 5 paths.
+func skipNote(skipped []skippedFile) string {
+	var parts, paths []string
+	for _, k := range skipKinds {
+		n := 0
+		for _, s := range skipped {
+			if s.Reason == k[0] {
+				n++
+				if len(paths) < 5 {
+					paths = append(paths, visible(s.Path))
+				}
+			}
+		}
+		if n > 0 {
+			parts = append(parts, plural(n, k[0], k[1]))
+		}
+	}
+	return "Skipped in the replay: " + strings.Join(parts, ", ") + " · " + strings.Join(paths, ", ")
+}
+
+// replayed is one commit's replay for --json: the commit and what its fills left out.
+type replayed struct {
+	Commit  string        `json:"commit"`
+	Skipped []skippedFile `json:"skipped"`
+}
+
+// replayData is lessonData with the replays that ran.
+func replayData(l *Lesson, replays []replayed) map[string]any {
+	d := lessonData(l)
+	d["replays"] = replays
+	return d
 }
 
 type replay struct {
@@ -83,9 +153,10 @@ type replay struct {
 	bad, good     string // commands from the session, for guards
 }
 
-// verify replays a lesson's checks and guards. On success it returns the proof.
+// verify replays a lesson's checks and guards. On success it returns the proof. Either way it
+// returns the replays that ran, for --json.
 // checks are the ones to prove (a draft's proposed checks, or the lesson's own).
-func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *HSError) {
+func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, []replayed, *HSError) {
 	u := g.ui
 	u.Line("  Verifying without touching your working tree")
 	var code, guards []Check
@@ -106,33 +177,45 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *
 			}
 		}
 	}
+	replays := []replayed{}
+	// noted follows a replay's line with what its fills left out.
+	noted := func(commit string, skipped []skippedFile) {
+		replays = append(replays, replayed{Commit: commit, Skipped: skipped})
+		if len(skipped) > 0 {
+			u.Line("  %-11s %s", "", skipNote(skipped))
+		}
+	}
 	before, _ := git(r.Root, "rev-parse", "--short=7", rp.before) // "abc^" is shown as the parent sha
 	proof := &Proof{Before: ProofStep{Commit: before}, After: ProofStep{Commit: short(rp.after)},
 		VerifiedAt: time.Now().UTC().Format(time.RFC3339), HS: version}
 	if len(code) > 0 {
-		bf, big, err := evalAt(r, &tmp, code, rp.before)
+		bf, big, skipped, err := evalAt(r, &tmp, code, rp.before)
 		if err != nil {
-			return nil, cantRunErr(l, err)
+			return nil, replays, cantRunErr(l, err)
 		}
 		tooBig(big)
 		if len(bf) == 0 {
 			u.Line("  %s %-9s check passes, but it must fail here", u.sym("✗"), rp.label)
-			return nil, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the check does not catch the mistake",
+			noted(before, skipped)
+			return nil, replays, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the check does not catch the mistake",
 				Why: "Before the fix it finds nothing, so it would miss a repeat too."}
 		}
 		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, visible(firstPlace(bf)))
-		af, big, err := evalAt(r, &tmp, code, rp.after)
+		noted(before, skipped)
+		af, big, skipped, err := evalAt(r, &tmp, code, rp.after)
 		if err != nil {
-			return nil, cantRunErr(l, err)
+			return nil, replays, cantRunErr(l, err)
 		}
 		tooBig(big)
 		if len(af) > 0 {
 			u.Line("  %s %-9s check fails, but it must pass here", u.sym("✗"), short(rp.after))
-			return nil, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
+			noted(short(rp.after), skipped)
+			return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
 				Why: fmt.Sprintf("It matches %s the fix kept, like %s.\nA check that fails on good code would block your team for nothing.",
 					plural(len(af), "place", "places"), visible(firstPlace(af)))}
 		}
 		u.Line("  %s %-9s check passes", u.sym("✓"), short(rp.after))
+		noted(short(rp.after), skipped)
 		proof.Before.Result, proof.After.Result = "fail", "pass"
 	}
 	for _, gd := range guards {
@@ -143,12 +226,12 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *
 				what = fmt.Sprintf("it does not match %q, the command the agent ran", rp.bad)
 			}
 			u.Line("  %s %-9s %s", u.sym("✗"), "guard", what)
-			return nil, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the guard does not catch the mistake",
+			return nil, replays, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the guard does not catch the mistake",
 				Why: "A guard must match the bad command recorded in the session (" + what + ")."}
 		}
 		if rp.good != "" && re.MatchString(rp.good) {
 			u.Line("  %s %-9s also blocks %q", u.sym("✗"), "guard", rp.good)
-			return nil, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the guard also blocks the fix",
+			return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the guard also blocks the fix",
 				Why: fmt.Sprintf("It matches %q, the command that replaced the mistake.", rp.good)}
 		}
 		allows := ""
@@ -158,9 +241,9 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *
 		u.Line("  %s %-9s blocks %q%s", u.sym("✓"), "guard", rp.bad, allows)
 	}
 	if len(code) > 0 && hasHead(r.Root) {
-		hf, big, err := evalAt(r, &tmp, code, "HEAD")
+		hf, big, skipped, err := evalAt(r, &tmp, code, "HEAD")
 		if err != nil {
-			return nil, cantRunErr(l, err)
+			return nil, replays, cantRunErr(l, err)
 		}
 		tooBig(big)
 		if len(hf) == 0 {
@@ -170,8 +253,9 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *
 			u.Line("  %s %-9s %s, like %s · held back from rules files until fixed", u.sym("!"), "HEAD",
 				plural(len(hf), "existing violation", "existing violations"), visible(firstPlace(hf)))
 		}
+		noted("HEAD", skipped)
 	}
-	return proof, nil
+	return proof, replays, nil
 }
 
 func cantRunErr(l *Lesson, err error) *HSError {
@@ -523,15 +607,18 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			unproven = nil // only guards: verify reports HS010
 		}
 	}
-	proof, herr := verify(g, r, l, checks, rp)
+	proof, replays, herr := verify(g, r, l, checks, rp)
 	if herr != nil {
 		l.Status, l.ProposedChecks = "draft", append(checks, unproven...)
 		if err := r.saveLesson(l); err != nil {
 			return nil, internalErr(err)
 		}
-		herr.Fix = append([]string{"Saved as draft " + l.ID + ". Drafts stay out of rules files and never block."},
-			"Fix the check in "+relTo(r.Root, l.Path)+", then hs lessons verify "+l.ID)
-		return lessonData(l), herr
+		fix := herr.Fix // a replay that could not run keeps its own way out (a fill's HS002, HS012, HS015)
+		if len(fix) == 0 {
+			fix = []string{"Fix the check in " + relTo(r.Root, l.Path) + ", then hs lessons verify " + l.ID}
+		}
+		herr.Fix = append([]string{"Saved as draft " + l.ID + ". Drafts stay out of rules files and never block."}, fix...)
+		return replayData(l, replays), herr
 	}
 	l.Checks, l.ProposedChecks, l.Proof = checks, unproven, proof
 	for _, c := range unproven {
@@ -546,10 +633,10 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	u.Out("%s %s verified · %s", u.sym("✓"), l.ID, relTo(r.Root, l.Path))
 	if f.has("compile") {
-		return lessonData(l), runCompile(g, r, compileOpts{budget: r.Cfg.Compile.Budget})
+		return replayData(l, replays), runCompile(g, r, compileOpts{budget: r.Cfg.Compile.Budget})
 	}
 	u.Hint("hs compile to write it into %s", plural(len(r.Cfg.Compile.Targets), "rules file", "rules files"))
-	return lessonData(l), nil
+	return replayData(l, replays), nil
 }
 
 func inChecks(list []Check, c Check) bool {
@@ -692,12 +779,12 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 			toVerify = code
 		}
 	}
-	proof, herr := verify(g, r, l, toVerify, rp)
+	proof, replays, herr := verify(g, r, l, toVerify, rp)
 	if herr != nil {
-		if l.Status == "draft" {
+		if l.Status == "draft" && len(herr.Fix) == 0 { // a replay that could not run keeps its own way out
 			herr.Fix = []string{"Some rules have no reliable check. " + l.ID + " stays a draft: out of rules files, never blocks. Or archive it: hs lessons archive " + l.ID}
 		}
-		return lessonData(l), herr
+		return replayData(l, replays), herr
 	}
 	if l.Status == "draft" {
 		// A draft guard without its session commands was not replayed, so it stays proposed.
@@ -719,7 +806,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	}
 	warnTrust(u, l.ID, r.trust(l.Checks))
 	u.Out("%s %s verified · review after %s", u.sym("✓"), l.ID, l.ReviewAfter)
-	return lessonData(l), nil
+	return replayData(l, replays), nil
 }
 
 // idCapErr: the workspace counter (next_id) or a lesson here reached L-999999, the server's

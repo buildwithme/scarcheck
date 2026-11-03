@@ -354,7 +354,7 @@ func editDistance(a, b string) int {
 
 // --- Signals ---
 
-// removeOnCancel registers cleanup (a temp worktree) for a cancel; after one, it runs the cleanup at once.
+// removeOnCancel registers cleanup for a cancel; after one, it runs the cleanup at once.
 func removeOnCancel(fn func()) {
 	if onCancel(fn) {
 		fn()
@@ -387,8 +387,6 @@ func handleInterrupt(u *UI, hook bool) func() {
 		writeMu.Lock() // let a write in flight finish; no further write starts
 		dones, wait := cancelAll()
 		wait()
-		// A worktree replay's git runs in its own process group, which the terminal's Ctrl-C misses.
-		interruptGitGroups()
 		for _, fn := range dones {
 			fn()
 		}
