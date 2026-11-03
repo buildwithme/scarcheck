@@ -3,6 +3,7 @@ package main
 // Replays without a checkout (docs/specs/hands-off-p1c-no-checkout.md): no code the repo chose runs, and the command's git finds no repo.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"syscall"
@@ -41,7 +42,7 @@ type fill struct {
 // fillBlobSeam is a test seam: called before each blob read.
 var fillBlobSeam func(path string)
 
-// fillTree checks every entry before it makes anything; once the temp folder exists, every error removes it.
+// fillTree checks every entry before it makes anything; once the temp folder exists, every error or panic removes it.
 func fillTree(repo, rev string) (*fill, error) {
 	sweepFills()
 	var skips fillSkips
@@ -59,10 +60,16 @@ func fillTree(repo, rev string) (*fill, error) {
 	if err := makeTemp(f); err != nil {
 		return nil, err
 	}
+	filled := false
+	defer func() {
+		if !filled {
+			f.done() // main recovers a panic, so a deferred done is what removes tmp then
+		}
+	}()
 	if err := f.write(entries); err != nil {
-		f.done()
 		return nil, err
 	}
+	filled = true
 	return f, nil
 }
 
@@ -87,6 +94,10 @@ func (f *fill) write(entries []fillEntry) error {
 	}()
 	setWriting(true)
 	defer setWriting(false)
+	// a cancel or the deadline that came before the first write stops the fill here
+	if err := fillStep(f); err != nil {
+		return err
+	}
 	if err := writeFill(f, entries); err != nil {
 		return err
 	}
@@ -102,8 +113,11 @@ func (f *fill) blob(path string) ([]byte, error) {
 		fillBlobSeam(path)
 	}
 	b, err := f.tree.Read(path)
-	if errors.Is(err, errObjectMissing) {
+	switch {
+	case errors.Is(err, errObjectMissing):
 		return nil, fillMissing(visible(path))
+	case err != nil && (errors.Is(err, context.DeadlineExceeded) || !f.until.IsZero() && !time.Now().Before(f.until)):
+		return nil, fillTimeErr() // the reader ends at until with the runner's HS002, which blames the repo
 	}
 	return b, err
 }
@@ -127,6 +141,11 @@ func fillMachine(reason, fix string) *HSError {
 	return &HSError{Code: "HS015", Exit: 1, Message: "The replay could not fill its files: " + reason,
 		Why: "A replay writes the commit's files into a temp folder on this machine.",
 		Fix: []string{fix}}
+}
+
+// fillTimeErr is HS015 for the fill's 60 s deadline, which fillStep and blob both meet.
+func fillTimeErr() *HSError {
+	return fillMachine("filling the files took longer than 60 s", "Use a smaller commit, or set TMPDIR to a folder on a faster disk")
 }
 
 // errnoText is the OS error number's text only: a PathError or LinkError's text holds raw paths and link targets.

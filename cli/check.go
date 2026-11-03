@@ -53,7 +53,7 @@ type checkRun struct {
 	files      []string
 	staged     bool
 	dir        string          // where command checks run
-	fill       *fill           // the replay's files dir holds; nil outside a replay
+	fill       *fill           // the fill whose wt is dir; nil outside a replay
 	timeout    time.Duration   // per command check
 	commands   bool            // run command checks at all
 	ci         bool            // run commands of reviewed lessons even if this machine has not trusted them

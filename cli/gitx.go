@@ -1057,6 +1057,9 @@ func startGitBatchUntil(dir string, until time.Time) (*gitBatch, error) {
 	}
 	if err != nil {
 		cancel()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, gitTimeErr("git cat-file --batch", true) // the deadline passed after the check above
+		}
 		return nil, fmt.Errorf("git cat-file --batch: %w", err)
 	}
 	b.watch = watchMemory(b.cmd.Process)
@@ -1089,7 +1092,11 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 	}
 	f := strings.Fields(header)
 	if len(f) == 2 && f[1] == "missing" {
-		return nil, fmt.Errorf("cat-file: %s: %w", obj, errObjectMissing)
+		if f[0] == obj {
+			return nil, fmt.Errorf("cat-file: %s: %w", obj, errObjectMissing)
+		}
+		b.broken = true // an answer for another object: the stream is out of step
+		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
 	}
 	if len(f) != 3 {
 		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))

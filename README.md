@@ -4,7 +4,7 @@ Lesson memory that carries across sessions for AI coding agents.
 
 ## Try it on your Mac
 
-You need git, Go 1.22 or later and Node 22.12 or later. Details: [cli/README.md](cli/README.md) and [web/README.md](web/README.md).
+You need git, Go 1.25 or later and Node 22.12 or later. Details: [cli/README.md](cli/README.md) and [web/README.md](web/README.md).
 
 Run each block from this folder (the Hindsight repo root) unless it says otherwise.
 

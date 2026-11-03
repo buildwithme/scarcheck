@@ -8,7 +8,7 @@ Everything except `login`, `logout`, `whoami` and `sync` runs locally with zero 
 
 ```sh
 cd cli
-go build -o hs .        # Go 1.22+; two deps: yaml.v3, BurntSushi/toml
+go build -o hs .        # Go 1.25+; two deps: yaml.v3, BurntSushi/toml
 go test -tags hstest ./...   # unit tests + an end-to-end run on a temp git repo; without the tag it stops at once
 ./demo.sh               # demo: learn a lesson, catch a repeat, write CLAUDE.md, in a throwaway repo (no hooks)
 ```
