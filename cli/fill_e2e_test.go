@@ -404,7 +404,6 @@ func TestFillEndToEndSignals(t *testing.T) {
 	})
 
 	t.Run("SIGPIPE from head -1", func(t *testing.T) {
-		t.Skip("bug: once run's deferred signal.Stop has run, the cancel line to the closed pipe kills hs with SIGPIPE, not exit 130 (cli/main.go handleInterrupt)")
 		r, before := verified(t, 2000)
 		cmd := r.child(t, "", "lessons", "verify", "L-001")
 		pr, pw, err := os.Pipe()
@@ -583,15 +582,14 @@ func TestFillEndToEndBigFileIsNotRead(t *testing.T) {
 	}
 }
 
-// Over the size cap, HS002 comes before the temp folder: with TMPDIR closed to writes, under the cap is HS015.
+// Over the size cap, HS002 comes before the temp folder: with TMPDIR a file, where not even root can make a folder, under the cap is HS015.
 func TestFillEndToEndSizeCapBeforeTheTempFolder(t *testing.T) {
 	r := newE2ERepo(t, 3000, map[string]string{"b.txt": strings.Repeat("b", 2048)})
-	if err := os.Chmod(r.fills, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(r.fills, 0o700) })
+	notDir := filepath.Join(r.fills, "file")
+	putFile(t, notDir, "x")
+	t.Setenv("TMPDIR", notDir)
 	_, se := r.hs(1, r.learn(`test "$(cat a.txt)" = good`)...)
-	if !strings.Contains(se, "The replay could not fill its files: the temp folder cannot be made: permission denied") {
+	if !strings.Contains(se, "The replay could not fill its files: the temp folder cannot be made: "+syscall.ENOTDIR.Error()) {
 		t.Fatalf("positive control: under the cap, the fill does not try to make its folder:\n%s", se)
 	}
 	limitSeam(t, &fillMaxBytes, 1024)

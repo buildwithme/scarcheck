@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,7 @@ const version = "0.1.0-dev"
 func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string, []skippedFile, error) {
 	tree, err := commitTree(r.Root, rev)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, replayErr(treeListErr(err))
 	}
 	defer tree.Close()
 	files, _ := tree.Files()
@@ -84,7 +85,9 @@ func replayErr(err error) *HSError {
 		e := *herr
 		return &e
 	}
-	return fillMachine("git failed: "+visible(err.Error()), "Run it again; if git fails the same way, re-clone the repo from a source you trust")
+	e := fillMachine("git failed: "+visible(err.Error()), "Run it again; if git fails the same way, re-clone the repo from a source you trust")
+	e.Why = "git failed while reading this commit from the clone."
+	return e
 }
 
 // skippedFile is one entry a replay's fills left out; the path is raw, escaped where a line is built.
@@ -241,6 +244,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		u.Line("  %s %-9s blocks %q%s", u.sym("✓"), "guard", rp.bad, allows)
 	}
 	if len(code) > 0 && hasHead(r.Root) {
+		head, _ := git(r.Root, "rev-parse", "--short=7", "HEAD")
 		hf, big, skipped, err := evalAt(r, &tmp, code, "HEAD")
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
@@ -253,7 +257,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 			u.Line("  %s %-9s %s, like %s · held back from rules files until fixed", u.sym("!"), "HEAD",
 				plural(len(hf), "existing violation", "existing violations"), visible(firstPlace(hf)))
 		}
-		noted("HEAD", skipped)
+		noted(head, skipped)
 	}
 	return proof, replays, nil
 }
@@ -268,8 +272,18 @@ func cantRunErr(l *Lesson, err error) *HSError {
 	if errors.Is(err, errCantRun) {
 		why = visibleSource(err.Error()) // a command
 	}
-	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: why,
-		Fix: []string{"Install the tool or raise check.timeout_ms in .hindsight/config.toml"}}
+	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: why, Fix: []string{toolFix}}
+}
+
+// toolFix is cantRunErr's Fix for a check that could not run; a draft's own way out replaces it.
+const toolFix = "Install the tool or raise check.timeout_ms in .hindsight/config.toml"
+
+// replayFix is a failed verify's own way out: a replay that could not run (a fill's or the runner's error) has one; cantRunErr's generic Fix does not count.
+func replayFix(herr *HSError) []string {
+	if slices.Equal(herr.Fix, []string{toolFix}) {
+		return nil
+	}
+	return herr.Fix
 }
 
 // --- drafting, local and deterministic ---
@@ -613,10 +627,11 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		if err := r.saveLesson(l); err != nil {
 			return nil, internalErr(err)
 		}
-		fix := herr.Fix // a replay that could not run keeps its own way out (a fill's HS002, HS012, HS015)
+		fix := slices.Clone(replayFix(herr)) // a replay that could not run keeps its own way out (a fill's HS002, HS012, HS015)
 		if len(fix) == 0 {
-			fix = []string{"Fix the check in " + relTo(r.Root, l.Path) + ", then hs lessons verify " + l.ID}
+			fix = []string{"Fix the check in " + relTo(r.Root, l.Path)}
 		}
+		fix[len(fix)-1] += ", then hs lessons verify " + l.ID
 		herr.Fix = append([]string{"Saved as draft " + l.ID + ". Drafts stay out of rules files and never block."}, fix...)
 		return replayData(l, replays), herr
 	}
@@ -781,7 +796,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	}
 	proof, replays, herr := verify(g, r, l, toVerify, rp)
 	if herr != nil {
-		if l.Status == "draft" && len(herr.Fix) == 0 { // a replay that could not run keeps its own way out
+		if l.Status == "draft" && len(replayFix(herr)) == 0 { // a replay that could not run keeps its own way out
 			herr.Fix = []string{"Some rules have no reliable check. " + l.ID + " stays a draft: out of rules files, never blocks. Or archive it: hs lessons archive " + l.ID}
 		}
 		return replayData(l, replays), herr

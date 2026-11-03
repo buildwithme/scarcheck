@@ -214,28 +214,29 @@ func TestFillRefusesUnsafeNames(t *testing.T) {
 	}
 }
 
-// Check 2: entries under a folder named .hg (any ASCII case, HFS+ ignorables dropped) are
-// skipped and listed, and so is a link named .hg (to a folder with an hgrc, Mercurial's repo);
-// the rest of the commit fills.
+// Check 2: entries under a folder named .hg (any ASCII case, HFS+ ignorables dropped, trailing
+// dots and spaces or an NTFS stream, which some disks drop) are skipped and listed, and so is a
+// link named .hg (to a folder with an hgrc, Mercurial's repo); the rest of the commit fills.
 func TestFillSkipsHgFolders(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
 	fillBox(t)
 	fl, err := fillTree(dir, f.commitOf(dir, tfile{".hg/hgrc", "100644", "[hooks]\n"}, tfile{"sub/.H\u200cg/store/x", "100644", "x"},
-		tfile{".hgignore", "100644", "y"}, tfile{"a.txt", "100644", "a"}, tfile{"lnk/.hg", "120000", "../hgdir"}, tfile{"hgdir/hgrc", "100644", "[hooks]\n"}))
+		tfile{".hgignore", "100644", "y"}, tfile{"a.txt", "100644", "a"}, tfile{"lnk/.hg", "120000", "../hgdir"}, tfile{"hgdir/hgrc", "100644", "[hooks]\n"},
+		tfile{"x/.hg./hgrc", "100644", "[hooks]\n"}, tfile{"y/.hg /hgrc", "100644", "[hooks]\n"}, tfile{"z/.hg:x/hgrc", "100644", "[hooks]\n"}, tfile{"z/.hgx", "100644", "z"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fl.done()
-	if want := []string{".hg/hgrc", "lnk/.hg", "sub/.H\u200cg/store/x"}; !slices.Equal(fl.skips.hg, want) {
+	if want := []string{".hg/hgrc", "lnk/.hg", "sub/.H\u200cg/store/x", "x/.hg./hgrc", "y/.hg /hgrc", "z/.hg:x/hgrc"}; !slices.Equal(fl.skips.hg, want) {
 		t.Errorf("skipped .hg entries %q, want %q", fl.skips.hg, want)
 	}
-	for _, p := range []string{".hg", "sub/.H\u200cg", "lnk"} {
+	for _, p := range []string{".hg", "sub/.H\u200cg", "lnk", "x", "y", "z/.hg:x"} {
 		if _, err := os.Lstat(filepath.Join(fl.dir, p)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%q in the fill: %v", p, err)
 		}
 	}
-	for _, p := range []string{".hgignore", "a.txt"} {
+	for _, p := range []string{".hgignore", "a.txt", "z/.hgx"} {
 		if _, err := os.Lstat(filepath.Join(fl.dir, p)); err != nil {
 			t.Errorf("%q is not in the fill: %v", p, err)
 		}
@@ -553,9 +554,9 @@ func countIn(dir string) int {
 }
 
 // Step 1: git's own words sort a list that fails, after an exit or a crash. A commit or tree git
-// will not read, or one past core.maxTreeDepth, is HS002; an object this clone lacks or holds
-// damaged is HS012 (the id from git's last line); any other failure is the runner's error as it
-// came, never blamed on the commit.
+// will not read, one past core.maxTreeDepth, or a list past the runner's output cap is HS002; an
+// object this clone lacks or holds damaged is HS012 (the id from git's last line); any other
+// failure is the runner's error as it came, never blamed on the commit.
 func TestListTreeErrorKinds(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -601,6 +602,8 @@ func TestListTreeErrorKinds(t *testing.T) {
 	seed := f.git(dir, "rev-parse", "HEAD")
 	treeIsBlob := literalCommit("tree " + blob + "\nauthor a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n\nc\n")
 	garbage := literalCommit("garbage\n")
+	badTreeLine := literalCommit("tree " + strings.Repeat("z", 40) + "\nauthor a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n\nc\n")
+	badParentLine := literalCommit("tree " + f.git(dir, "rev-parse", "HEAD^{tree}") + "\nparent nothex\nauthor a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n\nc\n")
 	deep := tree("100644 x\x00" + raw(blob))
 	for range 5 {
 		deep = tree("40000 d\x00" + raw(deep))
@@ -616,9 +619,11 @@ func TestListTreeErrorKinds(t *testing.T) {
 		{"an empty name", commit(tree("100644 \x00" + raw(blob))), "HS002", listErr + "fatal: empty filename in tree entry"},
 		{"a commit whose tree line names a file", treeIsBlob, "HS002", listErr + "error: object " + blob + " is a tree, not a blob fatal: not a tree object"},
 		{"a commit holding garbage", garbage, "HS002", listErr + "error: bogus commit object " + garbage + " fatal: not a tree object"},
+		{"a commit whose tree line is not an id", badTreeLine, "HS002", listErr + "error: bad tree pointer in commit " + badTreeLine + " fatal: not a tree object"},
+		{"a commit whose parent line is not an id", badParentLine, "HS002", listErr + "error: bad parents in commit " + badParentLine + " fatal: not a tree object"},
 		// git has parsed the parent as a commit, then segfaults on the folder entry naming it
 		{"a folder entry that names the parent commit", f.git(dir, "commit-tree", tree("40000 d\x00"+raw(seed)), "-p", seed, "-m", "c"), "HS002", listErr + "error: object " + seed + " is a commit, not a tree"},
-		{"a tree deeper than core.maxTreeDepth", commit(deep), "HS002", refused + "a path in this commit is too deep"},
+		{"a tree deeper than core.maxTreeDepth", commit(deep), "HS002", refused + "a path in this commit is deeper than this clone's core.maxTreeDepth allows"},
 	}
 	f.git(dir, "config", "core.maxTreeDepth", "3")
 	damage(notZlibTop, false)
@@ -629,7 +634,21 @@ func TestListTreeErrorKinds(t *testing.T) {
 			t.Logf("this git lists a tree holding an empty name (%q); the name rule refuses it", es)
 			continue
 		}
+		if c.how == "a tree deeper than core.maxTreeDepth" && err == nil {
+			t.Logf("skipped the core.maxTreeDepth row: this git lists the 6-deep tree (git 2.46 or later has that setting)")
+			continue
+		}
 		isHS(t, c.how, err, c.code, c.msg)
+		var herr *HSError
+		if c.code == "HS002" && errors.As(err, &herr) {
+			want := []string{"Use a grep or file-absent check for this lesson: they read the commit without writing its files"}
+			if c.how == "a tree deeper than core.maxTreeDepth" {
+				want = []string{"Check core.maxTreeDepth in this repo's git config, or use a grep or file-absent check for this lesson"}
+			}
+			if !slices.Equal(herr.Fix, want) {
+				t.Errorf("%s: Fix %q, want %q", c.how, herr.Fix, want)
+			}
+		}
 	}
 	// a packed tree damaged at its type byte: git's first line names the pack, whose checksum and the 40-hex folder come before the tree's id
 	packed := filepath.Join(t.TempDir(), strings.Repeat("ef", 20), "r")
@@ -657,8 +676,12 @@ func TestListTreeErrorKinds(t *testing.T) {
 	if err := os.WriteFile(pack[0], b, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// git 2.47 reads the damaged type byte as an unknown type and says only "Could not read <id>": the same HS012, also naming the id
 	_, err = listTree(packed, f.git(packed, "rev-parse", "HEAD"))
-	isHS(t, "a packed tree damaged", err, "HS012", missing+"a damaged git object "+sub)
+	var herr *HSError
+	if !errors.As(err, &herr) || herr.Code != "HS012" || herr.Message != missing+"a damaged git object "+sub && herr.Message != missing+"the folder with git object "+sub {
+		t.Errorf("a packed tree damaged: %#v, want HS012 naming %s", err, sub)
+	}
 	for _, c := range []struct{ how, repo, rev string }{
 		{"a name git cannot resolve", dir, "nope"},
 		{"a folder that is no repo", t.TempDir(), gone},
@@ -670,6 +693,14 @@ func TestListTreeErrorKinds(t *testing.T) {
 			t.Errorf("%s: %v, want the runner's own error %v", c.how, err, want)
 		}
 	}
+	// a list past the runner's output cap: the commit's files, not this repo's git
+	limitSeam(t, &gitOutCap, 1024)
+	many := make([]string, 40)
+	for i := range many {
+		many[i] = fmt.Sprintf("100644 f%02d\x00%s", i, raw(blob))
+	}
+	_, err = listTree(dir, commit(tree(strings.Join(many, ""))))
+	isHS(t, "a list over the output cap", err, "HS002", refused+"its list of files is over 1 KB")
 }
 
 // Steps 4 and 5: the writer makes every link's folders, so the links step makes none and a link's

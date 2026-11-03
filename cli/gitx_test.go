@@ -1527,8 +1527,9 @@ func TestReplayRunsNoRepoCode(t *testing.T) {
 }
 
 // After a replay's line comes what its fills left out: how many of each kind, each path once
-// however many command checks fill that commit, the first 5 escaped. --json lists them raw on
-// that replay.
+// however many command checks fill that commit, the first 5 escaped, also after a replay line that
+// fails the proof (before the fix or after it). --json lists them raw on that replay, each commit
+// as its short sha, HEAD's too.
 func TestReplayNotesWhatItSkipped(t *testing.T) {
 	old := fillMaxFile
 	t.Cleanup(func() { fillMaxFile = old })
@@ -1538,18 +1539,28 @@ func TestReplayNotesWhatItSkipped(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	big := strings.Repeat("x", 40<<10)
 	skipped := []skippedFile{{"bi\ng.bin", "file over 50 MB"}, {"big1.bin", "file over 50 MB"}, {"big2.bin", "file over 50 MB"},
-		{"big3.bin", "file over 50 MB"}, {".hg/hgrc", ".hg file"}, {".hg/store/x", ".hg file"}}
+		{"big3.bin", "file over 50 MB"}, {"abs", "link that was refused"}, {"fx/HEAD", "HEAD file of a repo-shaped folder"},
+		{".hg/hgrc", ".hg file"}, {".hg/store/x", ".hg file"}}
 	for _, s := range skipped {
-		if s.Reason == ".hg file" {
+		switch s.Reason {
+		case ".hg file":
 			tr.write(s.Path, "[hooks]\n")
-		} else {
+		case "link that was refused":
+			if err := os.Symlink("/etc/passwd", filepath.Join(tr.root, s.Path)); err != nil {
+				t.Fatal(err)
+			}
+		case "HEAD file of a repo-shaped folder":
+			tr.write(s.Path, "ref: refs/heads/main\n")
+			tr.write("fx/config", "[core]\n")
+		default:
 			tr.write(s.Path, big)
 		}
 	}
 	tr.write("a.txt", "bad\n")
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "bad a")
-	for _, s := range skipped {
+	kept := skipped[len(skipped)-1:] // the fix keeps .hg/store/x
+	for _, s := range skipped[:len(skipped)-1] {
 		os.Remove(filepath.Join(tr.root, s.Path))
 	}
 	tr.write("a.txt", "good\n")
@@ -1557,22 +1568,41 @@ func TestReplayNotesWhatItSkipped(t *testing.T) {
 	tr.git("commit", "-qm", "fix a")
 	fix := tr.git("rev-parse", "HEAD")
 	before := tr.git("rev-parse", "--short=7", "HEAD^")
-
-	_, se := tr.hs(0, "learn", "--from-commit", fix, "--rule", "A is good.", "--yes",
-		"--check", "command:test \"$(cat a.txt)\" = good", "--check", "command:true")
-	lines := strings.Split(se, "\n")
-	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "check fails, as it should") })
-	want := "              Skipped in the replay: 4 files over 50 MB, 2 .hg files · bi\\ng.bin, big1.bin, big2.bin, big3.bin, .hg/hgrc"
-	if i < 0 || i+1 == len(lines) || lines[i+1] != want || strings.Count(se, "Skipped in the replay") != 1 {
-		t.Errorf("hs learn: want the line after the replay of %s to be\n%q\ngot:\n%s", before, want, se)
+	beforeNote := "              Skipped in the replay: 4 files over 50 MB, 1 link that was refused, 1 HEAD file of a repo-shaped folder, 2 .hg files · bi\\ng.bin, big1.bin, big2.bin, big3.bin, abs"
+	fixNote := "              Skipped in the replay: 1 .hg file · .hg/store/x"
+	// noteAfter fails the test unless the line after the one holding mark is note.
+	noteAfter := func(how, se, mark, note string) {
+		t.Helper()
+		lines := strings.Split(se, "\n")
+		i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, mark) })
+		if i < 0 || i+1 == len(lines) || lines[i+1] != note {
+			t.Errorf("%s: want the line after %q to be\n%q\ngot:\n%s", how, mark, note, se)
+		}
 	}
+	learn := func(code int, rule, command string) string {
+		_, se := tr.hs(code, "learn", "--from-commit", fix, "--rule", rule, "--yes", "--check", "command:"+command, "--check", "command:true")
+		return se
+	}
+
+	se := learn(0, "A is good.", "test \"$(cat a.txt)\" = good")
+	noteAfter("hs learn", se, "check fails, as it should", beforeNote)
+	noteAfter("hs learn", se, fmt.Sprintf("%-9s check passes", short(fix)), fixNote)
+	noteAfter("hs learn", se, "HEAD      check passes", fixNote)
+	if n := strings.Count(se, "Skipped in the replay"); n != 3 {
+		t.Errorf("hs learn: %d skip notes, want one per replay:\n%s", n, se)
+	}
+	se = learn(1, "A is checked before.", "true")
+	noteAfter("a check that passes before the fix", se, "check passes, but it must fail here", beforeNote)
+	se = learn(1, "A is checked after.", "false")
+	noteAfter("a check that also fails on the fix", se, "check fails, as it should", beforeNote)
+	noteAfter("a check that also fails on the fix", se, "check fails, but it must pass here", fixNote)
 
 	so, se := tr.hs(0, "--json", "lessons", "verify", "L-001")
 	var doc struct{ Data struct{ Replays []replayed } }
 	if err := json.Unmarshal([]byte(so), &doc); err != nil {
 		t.Fatal(err)
 	}
-	wantJSON := []replayed{{before, skipped}, {short(fix), []skippedFile{}}, {"HEAD", []skippedFile{}}}
+	wantJSON := []replayed{{before, skipped}, {short(fix), kept}, {short(fix), kept}} // HEAD is the fix
 	if !reflect.DeepEqual(doc.Data.Replays, wantJSON) || strings.Contains(se, "Skipped in the replay") {
 		t.Errorf("hs lessons verify --json: replays %+v, want %+v; stderr:\n%s", doc.Data.Replays, wantJSON, se)
 	}
@@ -1580,7 +1610,9 @@ func TestReplayNotesWhatItSkipped(t *testing.T) {
 
 // A replay that cannot run keeps its own error: a fill's HSError with its code and Fix, a grep
 // that reads a blob the clone lacks is HS012 naming the file, and a git failure no fill rule
-// sorts is shown escaped. None gets cantRunErr's Fix about the check's tool.
+// sorts is shown escaped with its own Why. None gets cantRunErr's Fix about the check's tool. A
+// draft keeps that Fix too: hs learn's then ends with "then hs lessons verify <id>", and a check
+// that could not run gets the draft's own way out instead of cantRunErr's.
 func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -1595,9 +1627,25 @@ func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	os.Mkdir(colon, 0o700)
 	t.Setenv("TMPDIR", colon)
 	_, se := tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is good.", "--yes", "--check", "command:test \"$(cat a.txt)\" = good")
-	if !strings.Contains(se, "The replay could not fill its files: the temp folder's path holds a \":\"") || !strings.Contains(se, "› Set TMPDIR to a folder whose path has no \":\"") ||
-		!strings.Contains(se, "› Saved as draft L-001") || !strings.Contains(se, "HS015") || strings.Contains(se, "Install the tool") {
-		t.Errorf("a fill's HS015: want its own Fix after the draft line:\n%s", se)
+	if !strings.Contains(se, "The replay could not fill its files: the temp folder's path holds a \":\"") ||
+		!strings.Contains(se, "› Saved as draft L-001. Drafts stay out of rules files and never block.\n› Set TMPDIR to a folder whose path has no \":\", then hs lessons verify L-001\n") ||
+		!strings.Contains(se, "HS015") || strings.Contains(se, "Install the tool") {
+		t.Errorf("a fill's HS015: want its own Fix after the draft line, then the verify:\n%s", se)
+	}
+	_, se = tr.hs(1, "lessons", "verify", "L-001")
+	if !strings.Contains(se, "› Set TMPDIR to a folder whose path has no \":\"\n") || strings.Contains(se, "stays a draft") || strings.Contains(se, "Install the tool") {
+		t.Errorf("a draft's verify that cannot fill: want the fill's own Fix:\n%s", se)
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	// A command that cannot run is not a replay error: a draft gets its own way out, not the tool's.
+	_, se = tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is fine.", "--yes", "--check", "command:exit 127")
+	if !strings.Contains(se, "L-002 could not run its check") || !strings.Contains(se, "› Fix the check in .hindsight/lessons/L-002.md, then hs lessons verify L-002\n") ||
+		strings.Contains(se, "Install the tool") {
+		t.Errorf("hs learn with a check that cannot run: want the draft's Fix:\n%s", se)
+	}
+	_, se = tr.hs(1, "lessons", "verify", "L-002")
+	if !strings.Contains(se, "› Some rules have no reliable check. L-002 stays a draft") || strings.Contains(se, "Install the tool") {
+		t.Errorf("a draft's verify with a check that cannot run: want the draft's Fix:\n%s", se)
 	}
 
 	// A commit whose tree names a blob this clone does not have, read by a grep check.
@@ -1614,7 +1662,7 @@ func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	bad := gitIn("", "commit-tree", gitIn("100644 blob "+gone+"\tgo\x1bne.js\n", "mktree", "--missing"), "-p", "HEAD", "-m", "bad")
 	fixed := gitIn("", "commit-tree", "HEAD^{tree}", "-p", bad, "-m", "fixed")
 	_, se = tr.hs(2, "learn", "--from-commit", fixed, "--rule", "No x.", "--yes", "--check", "grep:x")
-	if !strings.Contains(se, `A file of this commit is not in this clone: go\x1bne.js`) || !strings.Contains(se, "› Re-clone the repo from a source you trust") ||
+	if !strings.Contains(se, `A file of this commit is not in this clone: go\x1bne.js`) || !strings.Contains(se, "› Re-clone the repo from a source you trust, then hs lessons verify L-003\n") ||
 		!strings.Contains(se, "HS012") || strings.Contains(se, "\x1b") || strings.Contains(se, "Install the tool") {
 		t.Errorf("a grep that reads a blob the clone lacks: want HS012 naming it, escaped:\n%s", se)
 	}
@@ -1622,8 +1670,24 @@ func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	// A git failure no fill rule sorts: escaped, and never the Fix about the check's tool.
 	e := replayErr(errors.New("git ls-tree: exit status 128: fatal: bad \x1b[2J\nname"))
 	if e.Code != "HS015" || e.Message != `The replay could not fill its files: git failed: git ls-tree: exit status 128: fatal: bad \x1b[2J\nname` ||
+		e.Why != "git failed while reading this commit from the clone." ||
 		slices.ContainsFunc(e.Fix, func(s string) bool { return strings.Contains(s, "Install the tool") }) {
 		t.Errorf("an unsorted git failure: %#v", e)
+	}
+	// The same through hs: a git whose ls-tree -l fails with words no rule sorts.
+	realGit, err := gitBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"),
+		`if [ "$1" = ls-tree ]; then for a; do [ "$a" = -l ] && { printf 'fatal: odd \033[2J\nthing\n' >&2; exit 128; }; done; fi
+exec '`+realGit+`' "$@"`))
+	_, se = tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is odd.", "--yes", "--check", "command:true")
+	if !strings.Contains(se, "The replay could not fill its files: git failed: git ls-tree -r -z -l --full-tree ") || !strings.Contains(se, `fatal: odd \x1b[2J thing`) ||
+		!strings.Contains(se, "git failed while reading this commit from the clone.") ||
+		!strings.Contains(se, "re-clone the repo from a source you trust, then hs lessons verify L-004\n") ||
+		!strings.Contains(se, "HS015") || strings.Contains(se, "\x1b") || strings.Contains(se, "Install the tool") {
+		t.Errorf("an unsorted git failure through hs learn: want HS015 with git's words escaped and its own Why and Fix:\n%s", se)
 	}
 	own := fillMissing("x")
 	if e := replayErr(fmt.Errorf("wrapped: %w", own)); e.Code != "HS012" || e.Message != own.Message || !slices.Equal(e.Fix, own.Fix) {
@@ -1631,8 +1695,73 @@ func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	}
 }
 
+// Checks 9 and 2: commitTree's ls-tree fails before any fill in a --filter=tree:0 clone, on a tree
+// holding an empty name and past the runner's output cap; evalAt sorts it like listTree does:
+// HS012 with the re-clone Fix, or HS002, never cantRunErr's Fix about the check's tool.
+func TestReplayListErrorsAreSorted(t *testing.T) {
+	r := newE2ERepo(t, 3000, nil)
+	r.git("config", "uploadpack.allowFilter", "true")
+	clone := filepath.Join(t.TempDir(), "clone")
+	if out, err := exec.Command("git", "clone", "-q", "--filter=tree:0", "file://"+r.root, clone).CombinedOutput(); err != nil {
+		t.Fatalf("git clone: %v\n%s", err, out)
+	}
+	cr := &testRepo{t: t, root: clone, home: r.home}
+	if got := cr.git("config", "remote.origin.partialclonefilter"); got != "tree:0" {
+		t.Fatalf("the clone's filter is %q: the clone is not partial", got)
+	}
+	_, se := cr.hs(2, r.learn(`test "$(cat a.txt)" = good`)...)
+	if !strings.Contains(se, "A file of this commit is not in this clone: the commit or its top folder") || !strings.Contains(se, "HS012") ||
+		!strings.Contains(se, "› Re-clone the repo from a source you trust, then hs lessons verify L-001\n") || strings.Contains(se, "Install the tool") {
+		t.Errorf("hs learn in a tree:0 clone: want HS012 with the re-clone Fix:\n%s", se)
+	}
+
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	empty := f.commitOf(dir, tfile{"", "100644", "x"})
+	checks := []Check{{Command: "true"}}
+	if _, err := runGit(dir, "ls-tree", "-r", "-z", "--full-tree", empty); err == nil {
+		t.Log("skipped the empty name: this git lists it, and the name rule refuses it in the fill")
+	} else {
+		_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, empty)
+		isHS(t, "a tree holding an empty name", err, "HS002", refused+"git cannot list its files: fatal: empty filename in tree entry")
+	}
+	var many []tfile
+	for i := range 40 {
+		many = append(many, tfile{fmt.Sprintf("f%02d", i), "100644", "x"})
+	}
+	rev := f.commitOf(dir, many...)
+	limitSeam(t, &gitOutCap, 1024)
+	_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, rev)
+	isHS(t, "a list over the output cap", err, "HS002", refused+"its list of files is over 1 KB")
+}
+
+// A panic in a command check once its fill exists still removes the fill: main recovers panics,
+// so evalAt's deferred done is what removes it.
+func TestReplayPanicRemovesTheFill(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	rev := f.commitOf(dir, tfile{"a.txt", "100644", "a"})
+	_, tmp := fillBox(t)
+	made := false
+	limitSeam(t, &fillStepSeam, func(*fill) { made = true })
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("evalAt with a nil lesson did not panic")
+			}
+		}()
+		evalAt(&Repo{Root: dir}, nil, []Check{{Command: "true"}}, rev) // the nil lesson panics in evalCheck
+	}()
+	if !made {
+		t.Fatal("positive control: the panic came before the fill was made")
+	}
+	if left := fillsIn(t, tmp); len(left) > 0 {
+		t.Errorf("a panic in the check left %v", left)
+	}
+}
+
 // Check 13 of piece 1c: the worktree replay is gone. No call hands "worktree" to git, and the
-// names it needed are not declared.
+// names it needed are not declared, as functions or package variables.
 func TestWorktreeReplayIsGone(t *testing.T) {
 	names, err := filepath.Glob("*.go")
 	if err != nil {
@@ -1665,6 +1794,13 @@ func TestWorktreeReplayIsGone(t *testing.T) {
 		`func gitExec(bin string, g bool) {}`:                           "gitExec takes a bool",
 		`func f(scope string) bool { return scope == "worktree" }`:      "",
 		`func gitExec(bin, dir string, args []string, index string) {}`: "",
+		`func addGitGroup(pid int) {}`:                                  "addGitGroup is declared",
+		`func stopGitGroup(pid int) {}`:                                 "stopGitGroup is declared",
+		`func gitGroups() []int { return nil }`:                         "gitGroups is declared",
+		`var gitGroups = map[int]bool{}`:                                "gitGroups is declared",
+		`var addGitGroup func(pid int)`:                                 "addGitGroup is declared",
+		`var (x int; stopGitGroup = func(pid int) {})`:                  "stopGitGroup is declared",
+		`func f() { var gitGroups int; _ = gitGroups }`:                 "",
 	} {
 		f, err := parser.ParseFile(fset, "planted.go", "package main\n"+src+"\n", 0)
 		if err != nil {
@@ -1677,6 +1813,9 @@ func TestWorktreeReplayIsGone(t *testing.T) {
 	}
 }
 
+// groupNames are the worktree replay's process group registry, which cancel.go replaced.
+var groupNames = []string{"addGitGroup", "gitGroups", "stopGitGroup"}
+
 // worktreeLeft lists what of the worktree replay is left in f.
 func worktreeLeft(fset *token.FileSet, f *ast.File) []string {
 	var bad []string
@@ -1688,11 +1827,19 @@ func worktreeLeft(fset *token.FileSet, f *ast.File) []string {
 			if b, ok := parents[len(parents)-1].(*ast.BinaryExpr); n.Kind == token.STRING && err == nil && v == "worktree" && (!ok || b.Op != token.EQL && b.Op != token.NEQ) {
 				bad = append(bad, at+`"worktree" outside a comparison`)
 			}
+		case *ast.ValueSpec:
+			if _, top := parents[len(parents)-2].(*ast.File); top {
+				for _, id := range n.Names {
+					if slices.Contains(groupNames, id.Name) {
+						bad = append(bad, at+id.Name+" is declared")
+					}
+				}
+			}
 		case *ast.FuncDecl:
-			switch n.Name.Name {
-			case "gitWorktree", "interruptGitGroups":
-				bad = append(bad, at+n.Name.Name+" is declared")
-			case "gitExec":
+			switch name := n.Name.Name; {
+			case name == "gitWorktree", name == "interruptGitGroups", slices.Contains(groupNames, name):
+				bad = append(bad, at+name+" is declared")
+			case name == "gitExec":
 				for _, p := range n.Type.Params.List {
 					group := slices.ContainsFunc(p.Names, func(id *ast.Ident) bool { return id.Name == "group" })
 					if group {
@@ -2189,6 +2336,32 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	}
 	if strings.Contains(rows["HS002"], "conditional include") || strings.Contains(rows["HS002"], "includeIf section") {
 		t.Error("the HS002 row in cli.md still names the conditional include refusal")
+	}
+	// Each replay reason and Fix as the code builds it, with <errno>, <m> and <path> for what it names.
+	reason := func(err error, ph ...string) string {
+		var herr *HSError
+		if !errors.As(err, &herr) {
+			t.Fatalf("not an HSError: %v", err)
+		}
+		_, r, _ := strings.Cut(herr.Message, ": ")
+		return strings.NewReplacer(ph...).Replace(r)
+	}
+	_, odd := parseTreeRecord("123456 blob " + strings.Repeat("a", 40) + " 1\tP")
+	for code, msgs := range map[string][]string{
+		"HS002": {reason(writeErr(&os.PathError{Err: syscall.EILSEQ}, "P"), syscall.EILSEQ.Error(), "<errno>", ": P", ": <path>"),
+			reason(odd, "123456", "<m>", ": P", ": <path>"), reason(treeListErr(gitSizeErr("git ls-tree", gitOutCap))),
+			"a path in this commit is deeper than this clone's core.maxTreeDepth allows", "check core.maxTreeDepth in this repo's git config"},
+		"HS012": {"during a replay, a grep check reading a file the clone lacks says the same"},
+		"HS015": {"checking <path> failed", "removing <path> failed", "git failed: <message>", strings.TrimSuffix(replayErr(errors.New("x")).Why, "."),
+			fillTimeErr().Fix[0], replayErr(errors.New("x")).Fix[0], writeErr(&os.PathError{Err: syscall.EIO}, "P").(*HSError).Fix[0],
+			"Free disk space, or set TMPDIR to a folder on a disk with more room", "Remove files from that disk, or set TMPDIR to a folder on another disk",
+			"Set TMPDIR to an absolute path", "Set TMPDIR to a folder whose path has no :", "Set TMPDIR to a folder on a disk that supports file locks"},
+	} {
+		for _, msg := range msgs {
+			if !strings.Contains(strings.ToLower(rows[code]), strings.ToLower(msg)) {
+				t.Errorf("the %s row in cli.md does not name %q", code, msg)
+			}
+		}
 	}
 }
 

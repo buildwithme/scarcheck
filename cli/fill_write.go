@@ -26,13 +26,24 @@ var (
 	damagedObject = regexp.MustCompile(`(?:loose|packed) object ([0-9a-f]{40,64}) \(stored in `)
 	// badTree is git dying on the bytes of a tree the commit holds.
 	badTree = []string{"fatal: empty filename in tree entry", "fatal: too-short tree object", "fatal: malformed mode in tree entry"}
+	// badCommit is git refusing the commit object's own lines: garbage, or a tree or parent line that is not an id.
+	badCommit = []string{"error: bogus commit object ", "error: bad tree pointer in commit ", "error: bad parents in commit "}
 )
 
 // listTree lists the commit's entries with one runner call: ls-tree -r -z -l --full-tree.
 func listTree(repo, rev string) ([]fillEntry, error) {
 	out, err := runGit(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", rev)
-	if err == nil {
-		return parseTreeList(string(out))
+	if err != nil {
+		return nil, treeListErr(err)
+	}
+	return parseTreeList(string(out))
+}
+
+// treeListErr sorts a replay's failed ls-tree (listTree's, or commitTree's in evalAt) by git's words: HS002 for the commit, HS012 for the clone.
+func treeListErr(err error) error {
+	var herr *HSError
+	if errors.As(err, &herr) && herr.Message == gitSizeErr("", gitOutCap).Message {
+		return fillRefused("its list of files is over " + sizeText(gitOutCap)) // the runner's output cap: a list that long is the commit's
 	}
 	// git's stderr, after its exit or its death by a signal; empty for the runner's own refusals and limits, which go back unchanged
 	code, msg := -1, ""
@@ -48,20 +59,22 @@ func listTree(repo, rev string) ([]fillEntry, error) {
 		if d := damagedObject.FindStringSubmatch(msg); d != nil {
 			id = " " + d[1]
 		}
-		return nil, fillMissing("a damaged git object" + id)
+		return fillMissing("a damaged git object" + id)
 	case m != nil && code == 1:
-		return nil, fillMissing("the folder with git object " + m[1])
-	case wrongType.MatchString(msg), code == 128 && has("error: bogus commit object "):
-		return nil, fillRefused("git cannot list its files: " + visible(msg))
+		return fillMissing("the folder with git object " + m[1])
+	case wrongType.MatchString(msg), code == 128 && slices.ContainsFunc(badCommit, has):
+		return fillRefused("git cannot list its files: " + visible(msg))
 	case has("error: exceeded maximum allowed tree depth"):
-		return nil, fillRefused("a path in this commit is too deep")
+		e := fillRefused("a path in this commit is deeper than this clone's core.maxTreeDepth allows")
+		e.Fix = []string{"Check core.maxTreeDepth in this repo's git config, or use a grep or file-absent check for this lesson"}
+		return e
 	case code == 128 && has("fatal: not a tree object"):
 		// git says the same for a commit this clone lacks and for one whose own tree it lacks (a --filter=tree:0 clone)
-		return nil, fillMissing("the commit or its top folder")
+		return fillMissing("the commit or its top folder")
 	case code == 1 && notTree.MatchString(msg), code == 128 && slices.ContainsFunc(badTree, has):
-		return nil, fillRefused("git cannot list its files: " + visible(msg))
+		return fillRefused("git cannot list its files: " + visible(msg))
 	}
-	return nil, err
+	return err
 }
 
 // parseTreeList reads ls-tree -z output: each record ends with a NUL, so a last one without is cut short.
@@ -125,7 +138,7 @@ func checkNames(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
 				return nil, fillRefused("it holds a path with an empty, . or .. part: " + visible(e.path))
 			case likeGit(part):
 				return nil, fillRefused("it holds a file named like .git: " + visible(e.path))
-			case foldName(part) == ".hg":
+			case likeName(part, ".hg"):
 				hg = true
 			}
 		}
@@ -139,9 +152,12 @@ func checkNames(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
 }
 
 // likeGit is a name part HFS+ or NTFS could take for .git: .git or git~1, then dots and spaces, then the end or an NTFS stream.
-func likeGit(part string) bool {
+func likeGit(part string) bool { return likeName(part, ".git", "git~1") }
+
+// likeName is a name part HFS+ or NTFS could take for one of names: one of them, then dots and spaces, then the end or an NTFS stream.
+func likeName(part string, names ...string) bool {
 	p := foldName(part)
-	for _, pre := range []string{".git", "git~1"} {
+	for _, pre := range names {
 		if rest, ok := strings.CutPrefix(p, pre); ok {
 			rest = strings.TrimLeft(rest, ". ")
 			if rest == "" || rest[0] == ':' {
