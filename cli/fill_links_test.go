@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -55,20 +56,22 @@ func linksLeadingOut(t *testing.T, fl *fill) []string {
 	return out
 }
 
-// Check 6: a link is made only when its target, walked by its text, stays inside and passes
-// through no link; once all exist, one that leaves, loops or meets a file is removed, and one to
-// a missing path stays only without a .. part. Each refused link is listed, a big link blob is
-// never read, and once the command makes x/, no link in the fill leads outside it.
+// Check 6: a link is made only when its target, walked by its text, stays inside, passes through
+// no link and names no .git, .hg or missing HEAD or commondir; once all exist and the probe has
+// run, the walk runs again and one that leaves, loops or meets a file is removed, and one to a
+// missing path stays only without a .. part. Each refused link is listed, a big link blob is
+// never read, and once the command makes x/ and HEAD/, no link in the fill leads outside it.
 func TestFillLinksRefused(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
 	box, _ := fillBox(t)
 	t.Cleanup(func() { fillStepSeam, fillBlobSeam = nil, nil })
 	base := []tfile{{"README.md", "100644", "read me\n"}, {"file.txt", "100644", "f\n"},
-		{"docs/r", "120000", "../README.md"}, {"keep", "120000", "missing.txt"}}
+		{"docs/r", "120000", "../README.md"}, {"keep", "120000", "missing.txt"}, {"keep2", "120000", "a..b"}}
+	head := tfile{"HEAD", "100644", "ref: refs/heads/main\n"}
 	for _, c := range []struct {
 		why    string
-		links  []tfile
+		files  []tfile  // the links, and any file they need
 		listed []string // in the order the fill lists them
 		never  []string // refused by the walk, before they exist: never on the disk
 	}{
@@ -81,9 +84,25 @@ func TestFillLinksRefused(t *testing.T) {
 		{"a loop", []tfile{{"a", "120000", "b"}, {"b", "120000", "a"}}, []string{"a", "b"}, nil},
 		{"a link through a file", []tfile{{"l", "120000", "file.txt/x"}}, []string{"l"}, []string{"l"}},
 		{"a link through a link to a file inside", []tfile{{"d", "120000", "."}, {"m", "120000", "d/README.md"}}, []string{"m"}, []string{"m"}},
+		{"a -> z/README.md made before z -> .", []tfile{{"z", "120000", "."}, {"a", "120000", "z/README.md"}}, []string{"a"}, nil},
+		{"q -> zm/../d/f made before zm, through d", []tfile{{"sub/f", "100644", "f"}, {"sub2/x", "100644", "x"},
+			{"d", "120000", "sub"}, {"zm", "120000", "sub2"}, {"q", "120000", "zm/../d/f"}}, []string{"q"}, []string{"q"}},
+		{"a part the disk refuses to look up", []tfile{{"l", "120000", strings.Repeat("a", 300) + "/y"}}, []string{"l"}, []string{"l"}},
 		{"an empty target", []tfile{{"e", "120000", ""}}, []string{"e"}, []string{"e"}},
 		{"a NUL in the target", []tfile{{"n", "120000", "a\x00b"}}, []string{"n"}, []string{"n"}},
 		{"a link blob over 1023 bytes", []tfile{{"big", "120000", strings.Repeat("a/", 600)}}, []string{"big"}, []string{"big"}},
+		{"a link to .git", []tfile{{"g", "120000", ".git"}}, []string{"g"}, []string{"g"}},
+		{"a link through a folder named like .git", []tfile{{"g", "120000", "sub/.GIT/config"}}, []string{"g"}, []string{"g"}},
+		{"a link into .hg", []tfile{{"h", "120000", ".Hg/hgrc"}}, []string{"h"}, []string{"h"}},
+		{"a link to a missing HEAD", []tfile{{"v", "120000", "HEAD"}}, []string{"v"}, []string{"v"}},
+		{"a link to a missing head", []tfile{{"v", "120000", "x/../head"}}, []string{"v"}, []string{"v"}},
+		{"a link to a missing commondir", []tfile{{"c", "120000", "commondir"}}, []string{"c"}, []string{"c"}},
+		{"a link to a HEAD that stays", []tfile{head, {"v", "120000", "HEAD"}}, nil, nil},
+		{"a link to a HEAD the probe removes", []tfile{head, {"config", "100644", ""}, {"v", "120000", "HEAD"}}, []string{"v"}, nil},
+		{"A -> HEAD/../d/d/d/../../../secret.txt through a HEAD link the probe removes", []tfile{
+			{"A", "120000", "HEAD/../d/d/d/../../../secret.txt"}, {"HEAD", "120000", "sub/deep"}, {"d", "120000", "."},
+			{"config", "100644", ""}, {"sub/deep/f", "100644", "f"}, {"sub/d/d/d/f", "100644", "f"}, {"sub/secret.txt", "100644", "s"}},
+			[]string{"A"}, nil},
 	} {
 		seen := map[string]bool{}
 		fillStepSeam = func(fl *fill) {
@@ -98,7 +117,7 @@ func TestFillLinksRefused(t *testing.T) {
 		}
 		var read []string
 		fillBlobSeam = func(p string) { read = append(read, p) }
-		fl, err := fillTree(dir, f.commitOf(dir, append(slices.Clone(base), c.links...)...))
+		fl, err := fillTree(dir, f.commitOf(dir, append(slices.Clone(base), c.files...)...))
 		fillStepSeam, fillBlobSeam = nil, nil
 		if err != nil {
 			t.Errorf("%s: %v", c.why, err)
@@ -123,14 +142,18 @@ func TestFillLinksRefused(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(fl.dir, "docs", "r")); err != nil || string(b) != "read me\n" {
 			t.Errorf("%s: docs/r -> ../README.md reads %q (%v)", c.why, b, err)
 		}
-		if fi, err := os.Lstat(filepath.Join(fl.dir, "keep")); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
-			t.Errorf("%s: the link to a missing file inside is gone (%v)", c.why, err)
+		for _, p := range []string{"keep", "keep2"} {
+			if fi, err := os.Lstat(filepath.Join(fl.dir, p)); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+				t.Errorf("%s: the link %s to a missing file inside is gone (%v)", c.why, p, err)
+			}
 		}
-		if err := os.Mkdir(filepath.Join(fl.dir, "x"), 0o755); err != nil {
-			t.Fatal(err)
+		for _, p := range []string{"x", "HEAD"} {
+			if err := os.Mkdir(filepath.Join(fl.dir, p), 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+				t.Fatal(err)
+			}
 		}
 		if out := linksLeadingOut(t, fl); len(out) > 0 {
-			t.Errorf("%s: once x/ exists, links lead out of the fill: %q", c.why, out)
+			t.Errorf("%s: once x/ and HEAD/ exist, links lead out of the fill: %q", c.why, out)
 		}
 		fl.done()
 		leftInBox(t, c.why, box)
@@ -223,10 +246,11 @@ func writeLayout(t *testing.T, dir string, files []tfile) {
 	}
 }
 
-// Check 3: a HEAD file or link beside objects, refs, commondir or config, as the disk itself
-// names them, is removed and listed, and git then finds no repo there; the same files with HEAD
-// kept are a repo to the same git call. A folder named HEAD, and a HEAD with no marker beside it,
-// stay.
+// Check 3: a HEAD file or link beside objects, refs, commondir, config or hooks, as the disk
+// itself names them and of any type, a link to a missing target too, is removed and listed, and
+// git then finds no repo there; the same files with HEAD kept are a repo to the same git call. A
+// HEAD link the probe removes is not judged again as a link. A folder named HEAD, and a HEAD with
+// no marker beside it, stay.
 func TestProbeRemovesHEADOfRepoShapedFolders(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -251,12 +275,17 @@ func TestProbeRemovesHEADOfRepoShapedFolders(t *testing.T) {
 		{"a bare repo in sub/", nil, []tfile{file("a.txt"), head("sub/HEAD"), file("sub/objects/x"), file("sub/refs/heads/main"), cfg("sub/config")}, "sub", []string{"sub/HEAD"}},
 		{"HEAD and commondir", nil, []tfile{head("HEAD"), {"commondir", "100644", "common\n"}, file("common/objects/x"), file("common/refs/heads/main"), cfg("common/config")}, "", []string{"HEAD"}},
 		{"HEAD a link to a missing ref", nil, []tfile{{"HEAD", "120000", "refs/heads/main"}, file("objects/x"), file("refs/x"), cfg("config")}, "", []string{"HEAD"}},
+		{"HEAD a link with a .. part", nil, []tfile{{"HEAD", "120000", "refs/heads/../heads/main"}, file("objects/x"), file("refs/heads/x"), cfg("config")}, "", []string{"HEAD"}},
 		{"objects and refs spelled with U+017F", [][2]string{{"objects", objects}, {"refs", refs}}, []tfile{head("HEAD"), file(objects + "/x"), file(refs + "/x"), cfg("config")}, "", []string{"HEAD"}},
 		{"an executable REFS file", [][2]string{{"refs", "REFS"}}, []tfile{head("HEAD"), {"REFS", "100755", ""}, file("objects/x"), cfg("config")}, "", []string{"HEAD"}},
 		{"HEAD beside objects only", nil, []tfile{head("HEAD"), file("objects/x")}, "-", []string{"HEAD"}},
 		{"HEAD beside refs only", nil, []tfile{head("HEAD"), file("refs/x")}, "-", []string{"HEAD"}},
 		{"HEAD beside commondir only", nil, []tfile{head("HEAD"), file("commondir")}, "-", []string{"HEAD"}},
 		{"HEAD beside config only", nil, []tfile{head("HEAD"), cfg("config")}, "-", []string{"HEAD"}},
+		{"HEAD beside a config/ folder only", nil, []tfile{head("HEAD"), file("config/x")}, "-", []string{"HEAD"}},
+		{"HEAD beside hooks/ only", nil, []tfile{head("HEAD"), file("hooks/pre-commit")}, "-", []string{"HEAD"}},
+		{"HEAD beside only a link objects to a missing target", nil, []tfile{head("HEAD"), {"objects", "120000", "build/objects"}}, "-", []string{"HEAD"}},
+		{"HEAD beside only a link refs to a missing target", nil, []tfile{head("HEAD"), {"refs", "120000", "x"}}, "-", []string{"HEAD"}},
 		{"HEAD beside objects spelled with U+017F only", [][2]string{{"objects", objects}}, []tfile{head("HEAD"), file(objects + "/x")}, "-", []string{"HEAD"}},
 		{"HEAD beside refs spelled with U+017F only", [][2]string{{"refs", refs}}, []tfile{head("HEAD"), file(refs + "/x")}, "-", []string{"HEAD"}},
 		{"a folder named HEAD beside config/", nil, []tfile{file("HEAD/x"), file("config/y")}, "-", nil},
@@ -271,8 +300,8 @@ func TestProbeRemovesHEADOfRepoShapedFolders(t *testing.T) {
 			t.Errorf("%s: %v", c.why, err)
 			continue
 		}
-		if !slices.Equal(fl.skips.heads, c.heads) {
-			t.Errorf("%s: listed %q, want %q", c.why, fl.skips.heads, c.heads)
+		if !slices.Equal(fl.skips.heads, c.heads) || len(fl.skips.links) > 0 {
+			t.Errorf("%s: listed heads %q and links %q, want %q and none", c.why, fl.skips.heads, fl.skips.links, c.heads)
 		}
 		for _, e := range c.files {
 			_, err := os.Lstat(filepath.Join(fl.dir, e.path))
@@ -333,8 +362,130 @@ func TestProbeRefusesAGitEntryOnDisk(t *testing.T) {
 	}
 }
 
-// Step 3: fillStep runs before each disk call of the links step and the probe, so the deadline
-// stops them between any two, with nothing made or removed after it.
+// Step 5: the layout the review ran, a .git file naming meta/ whose HEAD comes through
+// meta/VERSION: written through both links, plain git runs the core.fsmonitor of meta/config. The
+// fill refuses both links (a target naming .git, a missing HEAD), so the same writes make plain
+// files, the fill holds no .git, and git runs nothing.
+func TestFillLinksThatWouldMakeARepo(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	box, _ := fillBox(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	files := []tfile{{"fsm.sh", "100644", "touch '" + marker + "'\n"},
+		{"meta/VERSION", "120000", "HEAD"}, {"meta/VERSION.example", "100644", "ref: refs/heads/main\n"},
+		{"meta/config", "100644", "[core]\n\tfsmonitor = sh fsm.sh\n"}, {"meta/objects/.keep", "100644", ""}, {"meta/refs/.keep", "100644", ""},
+		{"settings.cfg", "120000", ".git"}, {"settings.cfg.example", "100644", "gitdir: meta\n"}}
+	// ran copies each .example over its link, as cp does, and tells whether git status then ran fsm.sh
+	ran := func(at string) bool {
+		t.Helper()
+		for _, p := range []string{"settings.cfg", "meta/VERSION"} {
+			b, err := os.ReadFile(filepath.Join(at, p+".example"))
+			if err == nil {
+				err = os.WriteFile(filepath.Join(at, p), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.cmd(at, "status").Run()
+		_, err := os.Stat(marker)
+		os.Remove(marker)
+		return err == nil
+	}
+	ctl := t.TempDir()
+	writeLayout(t, ctl, files)
+	if !ran(ctl) {
+		t.Fatal("the control: written through its links, the layout did not make git run fsm.sh")
+	}
+	fl, err := fillTree(dir, f.commitOf(dir, files...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"meta/VERSION", "settings.cfg"}; !slices.Equal(fl.skips.links, want) || len(fl.skips.heads) > 0 {
+		t.Errorf("listed links %q and heads %q, want %q and none", fl.skips.links, fl.skips.heads, want)
+	}
+	if ran(fl.dir) {
+		t.Error("written through the fill, the layout made git run fsm.sh")
+	}
+	if _, err := os.Lstat(filepath.Join(fl.dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the fill holds a .git once the command wrote its files (%v)", err)
+	}
+	fl.done()
+	leftInBox(t, "the fill", box)
+}
+
+// Step 6: a probe the disk refuses, a lookup in a folder it cannot search or a HEAD it cannot
+// remove, is this machine's HS015 with the path escaped and only the error number's text, and
+// the fill is gone: the command never meets a folder the probe could not clear.
+func TestProbeRefusedForRightsIsHS015(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks up and removes entries whatever a folder's mode, so rights cannot refuse the probe here")
+	}
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	box, _ := fillBox(t)
+	t.Cleanup(func() {
+		fillStepSeam = nil
+		filepath.WalkDir(box, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				os.Chmod(p, 0o755) // so t.TempDir can remove what a failing case left
+			}
+			return nil
+		})
+	})
+	for _, c := range []struct {
+		files      []tfile
+		last, lock string // once last is written, the folder lock gets mode
+		mode       os.FileMode
+		reason     string
+	}{
+		{[]tfile{{"HEAD", "100644", "ref: refs/heads/main\n"}, {"config", "100644", ""}}, "config", "", 0o555, "removing HEAD failed: "},
+		{[]tfile{{"a.txt", "100644", "a"}, {"s\nb/b.txt", "100644", "b"}}, "s\nb/b.txt", "s\nb", 0o000, `checking s\nb/.git failed: `},
+	} {
+		locked := false
+		fillStepSeam = func(fl *fill) {
+			if fl.wt == nil || locked {
+				return
+			}
+			if _, err := os.Lstat(filepath.Join(fl.dir, c.last)); err == nil {
+				locked = os.Chmod(filepath.Join(fl.dir, c.lock), c.mode) == nil
+			}
+		}
+		fl, err := fillTree(dir, f.commitOf(dir, c.files...))
+		fillStepSeam = nil
+		if err == nil {
+			fl.done()
+		}
+		if !locked {
+			t.Fatalf("%s: the folder %q was never locked", c.reason, c.lock)
+		}
+		var herr *HSError
+		if !errors.As(err, &herr) || herr.Code != "HS015" || herr.Message != "The replay could not fill its files: "+c.reason+syscall.EACCES.Error() ||
+			!slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder you can write to"}) {
+			t.Errorf("%s: %#v", c.reason, err)
+		}
+		leftInBox(t, c.reason, box)
+	}
+}
+
+// changed counts the paths made, removed or changed in kind from a to b.
+func changed(a, b map[string]string) int {
+	n := 0
+	for p, k := range a {
+		if b[p] != k {
+			n++
+		}
+	}
+	for p := range b {
+		if _, ok := a[p]; !ok {
+			n++
+		}
+	}
+	return n
+}
+
+// Step 3: fillStep runs before each disk call of the links step and the probe it runs once, so
+// the deadline stops them between any two, with nothing made or removed after it.
 func TestLinksAndProbeStepBeforeEachDiskCall(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -352,30 +503,35 @@ func TestLinksAndProbeStepBeforeEachDiskCall(t *testing.T) {
 		}
 		return fl
 	}
-	linksAndProbe := func(fl *fill) error {
-		if err := fillLinks(fl, entries); err != nil {
-			return err
-		}
-		return probeRepos(fl)
-	}
 	fl := written()
 	steps := 0
-	fillStepSeam = func(*fill) { steps++ }
-	err = linksAndProbe(fl)
+	last := diskOf(fl.dir)
+	// one disk call between two steps changes at most one entry; more means a call had no step of its own
+	oneCall := func(now map[string]string) {
+		if n := changed(last, now); n > 1 {
+			t.Errorf("%d entries changed after step %d, want one disk call between two steps: %v to %v", n, steps, last, now)
+		}
+		last = now
+	}
+	fillStepSeam = func(fl *fill) { oneCall(diskOf(fl.dir)); steps++ }
+	err = fillLinks(fl, entries)
 	fillStepSeam = nil
+	oneCall(diskOf(fl.dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(fl.skips.links, []string{"abs", "f"}) || !slices.Equal(fl.skips.heads, []string{"HEAD"}) {
 		t.Fatalf("listed links %q and heads %q, want [abs f] and [HEAD]", fl.skips.links, fl.skips.heads)
 	}
-	// links: d/up made 1, f looks up q and is made 2, keep looks up d and d/none and is made 3, q made 1,
-	// 4 Stats, f removed 1; probe: wt's .git, HEAD, 4 markers and HEAD removed 7, d's .git and HEAD 2
-	if steps != 21 {
-		t.Fatalf("%d steps, want one before each of the 21 disk calls", steps)
+	// links: d/up made 1, f looks up q and is made 2, keep looks up d and d/none and is made 3, q made 1;
+	// probe: wt's .git, HEAD, 4 markers and HEAD removed 7, d's .git and HEAD 2; verdicts: the 4 links
+	// looked up 4, f walks q 1, keep walks d and d/none 2, 3 Stats; f removed 1
+	if steps != 27 {
+		t.Fatalf("%d steps, want one before each of the 27 disk calls", steps)
 	}
 	for k := 1; k <= steps; k++ {
 		fl := written()
+		before := diskOf(fl.dir)
 		n := 0
 		var atK map[string]string
 		fillStepSeam = func(fl *fill) {
@@ -384,11 +540,14 @@ func TestLinksAndProbeStepBeforeEachDiskCall(t *testing.T) {
 				fl.until = time.Now().Add(-time.Second)
 			}
 		}
-		err := linksAndProbe(fl)
+		err := fillLinks(fl, entries)
 		fillStepSeam = nil
 		isHS(t, "the deadline at step "+strconv.Itoa(k), err, "HS015", "The replay could not fill its files: filling the files took longer than 60 s")
 		if after := diskOf(fl.dir); n != k || !maps.Equal(after, atK) {
 			t.Errorf("the deadline at step %d: %d steps after it, the disk went from %v to %v", k, n-k, atK, after)
+		}
+		if k == 1 && !maps.Equal(atK, before) {
+			t.Errorf("the first step came after a disk call: the disk went from %v to %v", before, atK)
 		}
 	}
 }

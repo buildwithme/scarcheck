@@ -107,10 +107,7 @@ func (f *fill) write(entries []fillEntry) error {
 	if err := writeFill(f, entries); err != nil {
 		return err
 	}
-	if err := fillLinks(f, entries); err != nil {
-		return err
-	}
-	return probeRepos(f)
+	return fillLinks(f, entries) // it runs the probe too, before it judges the links
 }
 
 // blob reads one entry's bytes through the fill's batch reader.

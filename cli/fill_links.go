@@ -11,10 +11,10 @@ import (
 	"strings"
 )
 
-// repoMarkers beside a HEAD file make a folder a repo to some git; config too, since a command can add objects/ and refs/ beside it later.
-var repoMarkers = []string{"objects", "refs", "commondir", "config"}
+// repoMarkers beside a HEAD file make a folder a repo to some git; config and hooks too, since a command can add objects/ and refs/ beside them later.
+var repoMarkers = []string{"objects", "refs", "commondir", "config", "hooks"}
 
-// fillLinks makes the commit's links last, so no write of the fill goes through a link.
+// fillLinks makes the commit's links last, so no write of the fill goes through a link, then runs the probe and removes the links that fail once all exist.
 func fillLinks(f *fill, entries []fillEntry) error {
 	type link struct{ path, target string }
 	var made []link
@@ -42,13 +42,33 @@ func fillLinks(f *fill, entries []fillEntry) error {
 		}
 		made = append(made, link{e.path, string(b)})
 	}
+	// the probe first, so no link is judged through a HEAD it then removes
+	if err := probeRepos(f); err != nil {
+		return err
+	}
 	// every verdict before any removal, so removing one link never changes another's
 	var bad []string
 	for _, l := range made {
+		fi, err := probeEntry(f, l.path)
+		if err != nil {
+			return err
+		}
+		if fi == nil {
+			continue // the probe removed it; asked of the disk, since the probe lists a removed head as HEAD
+		}
+		// walked again now that every link exists, whatever order their names made them in
+		ok, err := linkStaysIn(f, l.path, l.target)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			bad = append(bad, l.path)
+			continue
+		}
 		if err := fillStep(f); err != nil {
 			return err
 		}
-		_, err := f.wt.Stat(l.path)
+		_, err = f.wt.Stat(l.path)
 		// a missing target with a .. part could lead out once the command makes the folder it climbs from
 		if err != nil && (!errors.Is(err, fs.ErrNotExist) || slices.Contains(strings.Split(l.target, "/"), "..")) {
 			bad = append(bad, l.path)
@@ -63,7 +83,7 @@ func fillLinks(f *fill, entries []fillEntry) error {
 	return nil
 }
 
-// linkStaysIn walks target by its text from the link's folder: it must stay inside wt, and each part before the last that exists must be a real folder.
+// linkStaysIn walks target by its text from the link's folder: it must stay inside wt, each part before the last that exists must be a real folder, no part may name .git or .hg, and the last no missing HEAD or commondir, which a write through the link would make.
 func linkStaysIn(f *fill, link, target string) (bool, error) {
 	if target == "" || target[0] == '/' || strings.IndexByte(target, 0) >= 0 {
 		return false, nil
@@ -71,8 +91,11 @@ func linkStaysIn(f *fill, link, target string) (bool, error) {
 	at := strings.Split(link, "/")
 	at = at[:len(at)-1]
 	parts := strings.Split(target, "/")
-	gone := false // a part is missing, so nothing below it exists to check
+	goneAt := -1 // the depth of a missing part: nothing below it exists to check until a .. climbs above it
 	for i, part := range parts {
+		if likeGit(part) || foldName(part) == ".hg" {
+			return false, nil
+		}
 		switch part {
 		case "", ".":
 			continue
@@ -80,11 +103,13 @@ func linkStaysIn(f *fill, link, target string) (bool, error) {
 			if len(at) == 0 {
 				return false, nil
 			}
-			at = at[:len(at)-1]
+			if at = at[:len(at)-1]; len(at) < goneAt {
+				goneAt = -1
+			}
 			continue
 		}
 		at = append(at, part)
-		if gone || i == len(parts)-1 {
+		if goneAt >= 0 || i == len(parts)-1 {
 			continue
 		}
 		if err := fillStep(f); err != nil {
@@ -93,12 +118,22 @@ func linkStaysIn(f *fill, link, target string) (bool, error) {
 		fi, err := f.wt.Lstat(strings.Join(at, "/"))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			gone = true
+			goneAt = len(at)
 		case err != nil || !fi.IsDir():
 			return false, nil
 		}
 	}
-	return true, nil
+	if last := foldName(parts[len(parts)-1]); last != "head" && last != "commondir" {
+		return true, nil
+	}
+	if goneAt >= 0 {
+		return false, nil
+	}
+	if err := fillStep(f); err != nil {
+		return false, err
+	}
+	_, err := f.wt.Lstat(strings.Join(at, "/"))
+	return err == nil, nil
 }
 
 // probeRepos asks the disk itself, through the root, for repo markers in wt and every folder the fill made.
