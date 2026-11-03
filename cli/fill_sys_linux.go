@@ -12,7 +12,7 @@ import (
 )
 
 // clearFlags has nothing to clear: Linux's immutable and append-only flags need CAP_LINUX_IMMUTABLE, which a command run as this user lacks.
-func clearFlags(dirfd int, name string, link bool) error {
+func clearFlags(dirfd int, name string) error {
 	return nil
 }
 

@@ -11,10 +11,11 @@ import (
 	"unsafe"
 )
 
-// setattrlistat and fstatat64 in <sys/syscall.h>; Go's syscall package has no constant or wrapper for either.
+// setattrlistat, fstatat64 and openat in <sys/syscall.h>; Go's syscall package has no constant or exported wrapper for them.
 const (
 	sysSetattrlistat = 524
 	sysFstatat64     = 470
+	sysOpenat        = 463
 )
 
 // lstatAt is fstatat with AT_SYMLINK_NOFOLLOW: name in dirfd, a link itself.
@@ -56,11 +57,35 @@ const (
 	attrCmnFlags      = 0x00040000
 )
 
+// statEntry opens name in dirfd, a link itself (O_SYMLINK), and stats it, so the change that follows acts on the entry checked; fd is -1 when the entry refuses the open (0000, a socket), and st is then read by name.
+func statEntry(dirfd int, name string, st *syscall.Stat_t) (fd int, err error) {
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return -1, err
+	}
+	r, _, e := syscall.Syscall6(sysOpenat, uintptr(dirfd), uintptr(unsafe.Pointer(p)), syscall.O_RDONLY|syscall.O_SYMLINK|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0, 0, 0)
+	if e == syscall.EACCES || e == syscall.EOPNOTSUPP {
+		return -1, lstatAt(dirfd, name, st)
+	}
+	if e != 0 {
+		return -1, e
+	}
+	if err := syscall.Fstat(int(r), st); err != nil {
+		syscall.Close(int(r))
+		return -1, err
+	}
+	return int(r), nil
+}
+
 // clearFlags clears name's uchg and uappnd and keeps its other flags; a file with another hard link keeps them, since that link may be outside the fill.
-func clearFlags(dirfd int, name string, link bool) error {
+func clearFlags(dirfd int, name string) error {
 	var st syscall.Stat_t
-	if err := lstatAt(dirfd, name, &st); err != nil {
+	fd, err := statEntry(dirfd, name, &st)
+	if err != nil {
 		return err
+	}
+	if fd >= 0 {
+		defer syscall.Close(fd)
 	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR && st.Nlink > 1 {
 		return syscall.EMLINK
@@ -69,19 +94,35 @@ func clearFlags(dirfd int, name string, link bool) error {
 	if st.Flags&(ufImmutable|ufAppend) == 0 {
 		return nil
 	}
-	return setAttr(dirfd, name, attrCmnFlags, st.Flags&^(ufImmutable|ufAppend))
+	if attrSeam != nil {
+		attrSeam(name)
+	}
+	if fd < 0 {
+		return setAttr(dirfd, name, attrCmnFlags, st.Flags&^(ufImmutable|ufAppend))
+	}
+	return syscall.Fchflags(fd, int(st.Flags&^(ufImmutable|ufAppend)))
 }
 
-// chmodDir sets the mode of the folder name while it is still the folder fi; setattrlistat never follows a link.
+// chmodDir sets the mode of the folder name while it is still the folder fi; neither the open nor setattrlistat follows a link.
 func chmodDir(dirfd int, name string, fi fs.FileInfo, mode uint32) error {
 	var st syscall.Stat_t
-	if err := lstatAt(dirfd, name, &st); err != nil {
+	fd, err := statEntry(dirfd, name, &st)
+	if err != nil {
 		return err
+	}
+	if fd >= 0 {
+		defer syscall.Close(fd)
 	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR || !sameInode(&st, fi) {
 		return syscall.ESTALE
 	}
-	return setAttr(dirfd, name, attrCmnAccessMask, mode)
+	if attrSeam != nil {
+		attrSeam(name)
+	}
+	if fd < 0 {
+		return setAttr(dirfd, name, attrCmnAccessMask, mode)
+	}
+	return syscall.Fchmod(fd, mode)
 }
 
 // fdRoot is a root on the folder d is open on: opening /dev/fd/N gives the same open folder, not a new lookup by name.

@@ -373,7 +373,7 @@ func TestDoneRemovesWhatTheCommandLeft(t *testing.T) {
 	for _, d := range []struct {
 		name string
 		mode os.FileMode
-	}{{"locked", 0}, {"readonly", 0o500}, {"noread", 0o300}} {
+	}{{"locked", 0}, {"readonly", 0o500}, {"noread", 0o300}, {"nosearch", 0o600}, {"readonlynosearch", 0o400}} {
 		putFile(t, filepath.Join(wt, d.name, "in", "f"), "f\n")
 		os.Chmod(filepath.Join(wt, d.name, "in"), d.mode)
 		os.Chmod(filepath.Join(wt, d.name), d.mode)
@@ -388,19 +388,31 @@ func TestDoneRemovesWhatTheCommandLeft(t *testing.T) {
 		if err := os.Symlink("uchg", filepath.Join(wt, "uchglink")); err != nil {
 			t.Fatal(err)
 		}
+		// A socket refuses every open; bound by a relative name, since a socket's path holds at most 104 bytes.
+		t.Chdir(wt)
+		sock, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+		if err == nil {
+			err = syscall.Bind(sock, &syscall.SockaddrUnix{Name: "uchgsock"})
+			syscall.Close(sock)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 		os.Chmod(filepath.Join(wt, "lockedfile"), 0)
 		os.Chmod(filepath.Join(wt, "both"), 0)
 		os.Chmod(filepath.Join(wt, "ro"), 0o500)
 		for _, args := range [][]string{{"uchg", "uchg"}, {"uappnd", "uappnd"}, {"uchg", "lockedfile"}, {"uchg", "both"}, {"uchg", "uchgdir"}, {"uchg", "ro"},
-			{"-h", "uchg", "uchglink"}, {"uchg", "."}} {
+			{"-h", "uchg", "uchglink"}, {"uchg", "uchgsock"}, {"uchg", "."}} {
 			cmd := exec.Command("chflags", args...)
 			cmd.Dir = wt
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("chflags %v: %v %s", args, err, out)
 			}
 		}
-		if err := os.Remove(filepath.Join(wt, "uchglink")); err == nil {
-			t.Fatal("positive control: a uchg link was removed without clearing its flags")
+		for _, n := range []string{"uchglink", "uchgsock"} {
+			if err := os.Remove(filepath.Join(wt, n)); err == nil {
+				t.Fatalf("positive control: %s was removed without clearing its flags", n)
+			}
 		}
 	}
 	f.done()
@@ -458,12 +470,12 @@ func TestSweepRemovesOnlyFillsNothingHolds(t *testing.T) {
 	if err := os.Symlink(target, in("hs-verify-link")); err != nil {
 		t.Fatal(err)
 	}
-	// A helper process holds the lock, as a command left running after hs died does.
-	lock, err := os.OpenFile(in("hs-verify-held/lock"), os.O_WRONLY, 0)
+	// A helper process holds the lock, as a command left running after hs died does: shared, as hs and the command take it.
+	lock, err := os.OpenFile(in("hs-verify-held/lock"), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
 	helper := exec.Command("sleep", "300")
@@ -476,7 +488,9 @@ func TestSweepRemovesOnlyFillsNothingHolds(t *testing.T) {
 
 	all := []string{"hs-verify-dirlock", "hs-verify-fifo", "hs-verify-file", "hs-verify-free", "hs-verify-held", "hs-verify-inlink", "hs-verify-link", "hs-verify-lnlock", "hs-verify-nolock"}
 	old := fillAge
-	t.Cleanup(func() { fillAge = old })
+	var passed []string // fills that passed every sweep rule
+	t.Cleanup(func() { fillAge = old; sweepSeam = nil })
+	sweepSeam = func(name string) { passed = append(passed, name) }
 	fillAge = time.Hour
 	sweepWithin(t, in("hs-verify-fifo/lock"))
 	if got := fillsIn(t, tmpdir); !slices.Equal(got, all) {
@@ -501,6 +515,12 @@ func TestSweepRemovesOnlyFillsNothingHolds(t *testing.T) {
 	}
 	if !fileExists(in("plain/f")) {
 		t.Error("the sweep followed hs-verify-inlink into the folder it names")
+	}
+	if slices.Contains(passed, "hs-verify-inlink") || slices.Contains(passed, "hs-verify-link") {
+		t.Errorf("a link passed the sweep's rules: %v", passed)
+	}
+	if !slices.Contains(passed, "hs-verify-free") {
+		t.Errorf("positive control: hs-verify-free did not pass the sweep's rules: %v", passed)
 	}
 }
 
@@ -626,7 +646,13 @@ func fillChild(t *testing.T, mode string) {
 		select {}
 	case "lateexit": // run returns after a cancel that its own output raised, while the handler is still busy
 		commands["hs-test-late"] = func(g *Global, args []string) (any, *HSError) {
-			onCancel(func() { time.Sleep(300 * time.Millisecond) })
+			onCancel(func() {
+				if os.Getenv("HS_FILL_LATE") == "slow" { // a cleanup only a second signal ends
+					os.WriteFile(out+"/ready", []byte("1\n"), 0o644)
+					time.Sleep(10 * time.Minute)
+				}
+				time.Sleep(300 * time.Millisecond)
+			})
 			for !stdioBroken() {
 				time.Sleep(time.Millisecond)
 			}
@@ -635,6 +661,23 @@ func fillChild(t *testing.T, mode string) {
 		code := run([]string{"--json", "hs-test-late"}, os.Stdout, os.Stderr)
 		afterCancel() // as main does
 		os.Exit(code)
+	case "registering": // a second signal while startCommand registers a group, the first signal's pass held up
+		handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, false)
+		writeMu.Lock() // the handler takes it before its kill pass
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		cancelReg.Lock() // as startCommand holds it across the start and the registration
+		lead := exec.Command("sleep", "300")
+		lead.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := lead.Start(); err != nil {
+			panic(err)
+		}
+		os.WriteFile(out+"/pgid", []byte(fmt.Sprintln(lead.Process.Pid)), 0o644)
+		<-term
+		time.Sleep(50 * time.Millisecond) // the second signal's pass tries the mutex meanwhile
+		cancelReg.groups[lead.Process.Pid] = true
+		cancelReg.Unlock()
+		select {}
 	case "latewrite": // a write that starts while the handler waits for a writer that never stops
 		handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, false)
 		setWriting(true)
@@ -1018,22 +1061,71 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		}
 	})
 
-	t.Run("run returns after the cancel", func(t *testing.T) {
-		cmd, _, _ := startChild(t, "lateexit")
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		pipe, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
+	t.Run("second signal while a group is registered", func(t *testing.T) {
+		cmd, _, out := startChild(t, "registering")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		pipe.Close() // the JSON result then raises SIGPIPE after the command returned
-		if code := childExit(t, cmd); code != 130 || stderr.String() != "Cancelled. Nothing was written.\n" {
-			t.Errorf("exit %d, want 130 with the cancel line:\n%s", code, stderr.String())
+		pgid := waitFile(t, out+"/pgid")
+		t.Cleanup(func() { syscall.Kill(-pgid, syscall.SIGKILL) })
+		cmd.Process.Signal(syscall.SIGINT)
+		time.Sleep(500 * time.Millisecond)
+		cmd.Process.Signal(syscall.SIGTERM)
+		if code := childExit(t, cmd); code != 130 {
+			t.Errorf("exit %d, want 130", code)
+		}
+		for end := time.Now().Add(10 * time.Second); groupAlive(pgid) && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if groupAlive(pgid) {
+			t.Error("a second signal missed the group startCommand was registering")
 		}
 	})
+
+	// After run returned, its stopSig has stopped and closed the handler's channel: the cancel still ends with 130.
+	for _, c := range []struct {
+		name, late string
+		closeErr   bool
+		want       string
+	}{
+		{"run returns after the cancel", "", false, "Cancelled. Nothing was written.\n"},
+		{"run returns after the cancel, both outputs closed", "", true, ""},
+		{"second signal after run returned", "slow", false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd, _, out := startChild(t, "lateexit", "HS_FILL_LATE="+c.late)
+			var stderr strings.Builder
+			var errPipe io.ReadCloser
+			var err error
+			if c.closeErr {
+				errPipe, err = cmd.StderrPipe()
+			} else {
+				cmd.Stderr = &stderr
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			pipe, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pipe.Close() // the JSON result then raises SIGPIPE after the command returned
+			if errPipe != nil {
+				errPipe.Close() // the cancel line then raises one too
+			}
+			if c.late == "slow" {
+				waitFile(t, out+"/ready")
+				cmd.Process.Signal(syscall.SIGTERM)
+			}
+			start := time.Now()
+			if code := childExit(t, cmd); code != 130 || stderr.String() != c.want || time.Since(start) > time.Minute {
+				t.Errorf("exit %d after %v, want 130 with %q:\n%s", code, time.Since(start), c.want, stderr.String())
+			}
+		})
+	}
 
 	t.Run("a write after the cancel", func(t *testing.T) {
 		cmd, _, out := startChild(t, "latewrite")
@@ -1307,24 +1399,173 @@ func TestClearFlagsKeepsOtherFlagsAndOutsideFiles(t *testing.T) {
 			t.Fatalf("chflags %v: %v %s", args, err, out)
 		}
 	}
-	flags := func(p string) uint64 {
-		var st syscall.Stat_t
-		if err := syscall.Lstat(p, &st); err != nil {
-			t.Fatal(err)
-		}
-		return reflect.ValueOf(st).FieldByName("Flags").Uint() // st_flags: only macOS's Stat_t has it
-	}
 	d, err := os.Open(f.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if err := clearFlags(int(d.Fd()), "kept", false); err != nil || flags(filepath.Join(f.dir, "kept")) != 0x1 {
-		t.Errorf("clearFlags of uchg,nodump: %v, flags %#x, want only nodump (0x1)", err, flags(filepath.Join(f.dir, "kept")))
+	if err := clearFlags(int(d.Fd()), "kept"); err != nil || fileFlags(t, filepath.Join(f.dir, "kept")) != 0x1 {
+		t.Errorf("clearFlags of uchg,nodump: %v, flags %#x, want only nodump (0x1)", err, fileFlags(t, filepath.Join(f.dir, "kept")))
 	}
 	f.done()
-	if flags(outside)&0x2 == 0 {
+	if fileFlags(t, outside)&0x2 == 0 {
 		t.Error("done cleared uchg on a file outside the fill through a hard link")
+	}
+}
+
+// fileFlags is the entry's own st_flags, a link's included.
+func fileFlags(t *testing.T, p string) uint64 {
+	t.Helper()
+	var st syscall.Stat_t
+	if err := syscall.Lstat(p, &st); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.ValueOf(st).FieldByName("Flags").Uint() // st_flags: only macOS's Stat_t has it
+}
+
+// A flag or mode change acts on the entry it checked, not on one a live process put in its place in between.
+func TestFlagsAndModeChangeTheEntryChecked(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS clears flags, and its by-name fallback is what attrSeam sits in")
+	}
+	dir, outside := t.TempDir(), filepath.Join(t.TempDir(), "o")
+	chflags := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("chflags", args...).CombinedOutput(); err != nil {
+			t.Fatalf("chflags %v: %v %s", args, err, out)
+		}
+	}
+	t.Cleanup(func() { attrSeam = nil; exec.Command("chflags", "-R", "nouchg", dir, outside).Run() })
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	// Between the check and the change: f moves, and f becomes a hard link of an outside file (the check saw one link).
+	f, checked := filepath.Join(dir, "f"), filepath.Join(dir, "f.checked")
+	putFile(t, f, "")
+	putFile(t, outside, "")
+	chflags("uchg", f)
+	attrSeam = func(string) {
+		attrSeam = nil
+		chflags("nouchg", f)
+		if err := os.Rename(f, checked); err != nil {
+			t.Error(err)
+		}
+		chflags("uchg", checked)
+		if err := os.Link(outside, f); err != nil {
+			t.Error(err)
+		}
+		chflags("uchg", outside)
+	}
+	if err := clearFlags(int(d.Fd()), "f"); err != nil {
+		t.Errorf("clearFlags: %v", err)
+	}
+	if fileFlags(t, outside)&0x2 == 0 {
+		t.Error("clearFlags cleared uchg on an outside file put in place of the entry it checked")
+	}
+	if fileFlags(t, checked)&0x2 != 0 {
+		t.Error("positive control: clearFlags left uchg on the entry it checked")
+	}
+
+	x, xchecked := filepath.Join(dir, "x"), filepath.Join(dir, "x.checked")
+	if err := os.Mkdir(x, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrSeam = func(string) {
+		attrSeam = nil
+		if err := os.Rename(x, xchecked); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(x, 0o500); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := chmodDir(int(d.Fd()), "x", fi, 0o700); err != nil {
+		t.Errorf("chmodDir: %v", err)
+	}
+	if m, err := os.Lstat(x); err != nil || m.Mode().Perm() != 0o500 {
+		t.Errorf("chmodDir changed a folder put in place of the one it checked (%v)", err)
+	}
+	if m, err := os.Lstat(xchecked); err != nil || m.Mode().Perm() != 0o700 {
+		t.Errorf("positive control: chmodDir did not change the folder it checked (%v)", err)
+	}
+}
+
+// Every open of the lock is read-write: an NFSv4 client refuses a shared lock on a write-only file and an exclusive one on a read-only file.
+func TestLockOpensReadWrite(t *testing.T) {
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+	rw := func(what string, fd int) {
+		t.Helper()
+		if _, err := syscall.Read(fd, make([]byte, 1)); err != nil {
+			t.Errorf("%s: the lock is not open for reading: %v", what, err)
+		}
+		if _, err := syscall.Write(fd, nil); err != nil {
+			t.Errorf("%s: the lock is not open for writing: %v", what, err)
+		}
+	}
+	f := newTestFill(t)
+	rw("makeTemp", int(f.lock.Fd()))
+	l, err := commandLock(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw("commandLock", int(l.Fd()))
+	l.Close()
+	f.done()
+
+	old := fillAge
+	t.Cleanup(func() { fillAge = old; sweepSeam = nil })
+	fillAge = 0
+	lock := filepath.Join(tmpdir, "hs-verify-old", "lock")
+	putFile(t, lock, "")
+	var want syscall.Stat_t
+	if err := syscall.Stat(lock, &want); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	sweepSeam = func(string) { // the sweep holds its own open of the lock here
+		for fd := 3; fd < 4096; fd++ {
+			var st syscall.Stat_t
+			if syscall.Fstat(fd, &st) == nil && st.Dev == want.Dev && st.Ino == want.Ino {
+				found = true
+				rw("the sweep", fd)
+			}
+		}
+	}
+	sweepFills()
+	if !found {
+		t.Error("the sweep's open of the lock was not found")
+	}
+}
+
+// The walk's root is the folder it opened, not a new lookup by name: a folder put in its place after the open keeps its files.
+func TestDoneWalksTheFolderItOpened(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	f := newTestFill(t)
+	sub, moved := filepath.Join(f.dir, "sub"), filepath.Join(f.dir, "moved")
+	putFile(t, filepath.Join(sub, "f"), "f\n")
+	t.Cleanup(func() { rootSeam = nil; os.RemoveAll(f.tmp) })
+	rootSeam = func(name string) {
+		if name == "sub" {
+			rootSeam = nil
+			if err := os.Rename(sub, moved); err != nil {
+				t.Error(err)
+			}
+			putFile(t, filepath.Join(sub, "f"), "keep\n")
+		}
+	}
+	f.done()
+	if b, err := os.ReadFile(filepath.Join(sub, "f")); err != nil || string(b) != "keep\n" {
+		t.Errorf("done removed the files of a folder put in place of the one it opened: %q %v", b, err)
+	}
+	if fileExists(filepath.Join(moved, "f")) {
+		t.Error("positive control: done did not empty the folder it opened")
 	}
 }
 

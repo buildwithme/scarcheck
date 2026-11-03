@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// clearFlags clears the user flags of name in dirfd (the link itself when link), so done can remove it.
-func clearFlags(dirfd int, name string, link bool) error {
+// clearFlags clears the user flags of name in dirfd (a link itself), so done can remove it.
+func clearFlags(dirfd int, name string) error {
 	return nil
 }
 

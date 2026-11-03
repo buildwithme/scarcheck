@@ -94,12 +94,18 @@ func cancelAll() (dones []func(), wait func()) {
 	}
 }
 
-// killGroups is a second signal's pass before hs exits at once; it never waits for the mutex, whose holder (makeTemp, startCommand) may be stuck on the disk.
+// killGroups is a second signal's pass before hs exits at once; it waits for the mutex at most 200 ms, long enough for startCommand to register the group it starts, since makeTemp may hold it stuck on the disk.
 func killGroups() {
-	if cancelReg.TryLock() {
-		cancelReg.on = true
-		killGroupsLocked()
-		cancelReg.Unlock()
+	for end := time.Now().Add(200 * time.Millisecond); ; time.Sleep(time.Millisecond) {
+		if cancelReg.TryLock() {
+			cancelReg.on = true
+			killGroupsLocked()
+			cancelReg.Unlock()
+			return
+		}
+		if !time.Now().Before(end) {
+			return
+		}
 	}
 }
 
@@ -112,7 +118,7 @@ func killGroupsLocked() []int {
 	return pgids
 }
 
-// groupsGone polls until every group in pgids is gone, at most 1 s in all.
+// groupsGone polls until every group in pgids is gone, at most 1 s in all; a group of unreaped zombies counts as alive, so a container run needs an init that reaps them (docker run --init).
 func groupsGone(pgids []int) {
 	end := time.Now().Add(time.Second)
 	for _, g := range pgids {

@@ -16,8 +16,8 @@ import (
 // fillAge is how long ago a fill's folder must have changed before a sweep may remove it; tests set it.
 var fillAge = 10 * time.Minute
 
-// Test seams: walkSeam runs before a walk opens a folder, sweepSeam once a fill passed every sweep rule.
-var walkSeam, sweepSeam func(name string)
+// Test seams: walkSeam runs before a walk opens a folder, rootSeam between that open and the root made from it, attrSeam between an entry's check and the change of its flags or mode (macOS), sweepSeam once a fill passed every sweep rule.
+var walkSeam, rootSeam, attrSeam, sweepSeam func(name string)
 
 // sweepFills removes fills that earlier hs runs left behind and nothing holds any more.
 func sweepFills() {
@@ -66,7 +66,7 @@ func sweepOne(r *os.Root, d *os.File, name string) {
 		return
 	default:
 		// Root.OpenFile follows a link even with O_NOFOLLOW, so the file opened must be the entry itself; O_NONBLOCK keeps a FIFO from blocking.
-		lock, err := sub.OpenFile("lock", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		lock, err := sub.OpenFile("lock", os.O_RDWR|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return
 		}
@@ -110,7 +110,8 @@ func makeTemp(f *fill) error {
 		os.Remove(tmp)
 		return fillMachine("the temp folder cannot be read: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 	}
-	lock, err := os.OpenFile(tmp+"/lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	// Read-write, as every open of the lock: an NFSv4 client refuses a shared lock on a write-only file and an exclusive one on a read-only file.
+	lock, err := os.OpenFile(tmp+"/lock", os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		removeTemp(tmp, made)
 		return fillMachine("the temp folder's lock cannot be made: "+errnoText(err), "Set TMPDIR to a folder you can write to")
@@ -135,7 +136,7 @@ func makeTemp(f *fill) error {
 
 // commandLock opens the fill's lock again for the command, with its own shared lock on its own open file.
 func commandLock(f *fill) (*os.File, error) {
-	l, err := os.OpenFile(f.tmp+"/lock", os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	l, err := os.OpenFile(f.tmp+"/lock", os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -201,9 +202,9 @@ func removeIn(r *os.Root, d *os.File, name string, want fs.FileInfo, dev uint64,
 	err = r.Remove(name)
 	if errors.Is(err, fs.ErrPermission) {
 		// Flags before modes: a uchg folder refuses chmod.
-		clearFlags(int(d.Fd()), name, fi.Mode()&fs.ModeSymlink != 0)
+		clearFlags(int(d.Fd()), name)
 		if fix {
-			clearFlags(int(d.Fd()), ".", false)
+			clearFlags(int(d.Fd()), ".")
 			d.Chmod(0o700)
 		}
 		err = r.Remove(name)
@@ -215,9 +216,13 @@ func removeIn(r *os.Root, d *os.File, name string, want fs.FileInfo, dev uint64,
 func emptyIn(r *os.Root, d *os.File, name string, fi fs.FileInfo, dev uint64) error {
 	sub, sd, err := openIn(r, name, fi)
 	if errors.Is(err, fs.ErrPermission) {
-		clearFlags(int(d.Fd()), name, false)
+		clearFlags(int(d.Fd()), name)
 		chmodDir(int(d.Fd()), name, fi, 0o700)
 		sub, sd, err = openIn(r, name, fi)
+	} else if err == nil && fi.Mode().Perm()&0o700 != 0o700 {
+		// A folder with read but no search (0600, 0400) opens, yet no entry in it can be looked up.
+		clearFlags(int(sd.Fd()), ".")
+		sd.Chmod(0o700)
 	}
 	if err != nil {
 		return err
@@ -245,6 +250,9 @@ func openIn(r *os.Root, name string, fi fs.FileInfo) (*os.Root, *os.File, error)
 	sd, err := r.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
+	}
+	if rootSeam != nil {
+		rootSeam(name)
 	}
 	sub, err := fdRoot(sd)
 	if now, serr := sd.Stat(); err == nil && (serr != nil || !os.SameFile(fi, now)) {

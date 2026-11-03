@@ -354,20 +354,16 @@ func editDistance(a, b string) int {
 
 // --- Signals ---
 
-// removeOnCancel registers cleanup for a cancel; after one, it runs the cleanup at once.
-func removeOnCancel(fn func()) {
-	if onCancel(fn) {
-		fn()
-	}
-}
-
 // handleInterrupt cancels on SIGINT, SIGTERM, SIGHUP and SIGPIPE: commands' groups killed, fills removed, exit 130.
 func handleInterrupt(u *UI, hook bool) func() {
 	ch := make(chan os.Signal, 2)
-	var sigs []os.Signal
+	var sigs, twice []os.Signal
 	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE} {
 		if !signal.Ignored(s) { // under nohup SIGHUP stays ignored, which Notify would undo
 			sigs = append(sigs, s)
+			if s != syscall.SIGPIPE {
+				twice = append(twice, s)
+			}
 		}
 	}
 	notifyCancel(ch, sigs) // with SIGPIPE caught, a write to a closed pipe returns EPIPE instead of killing hs past its cleanup
@@ -377,9 +373,13 @@ func handleInterrupt(u *UI, hook bool) func() {
 			close(idle)
 			return
 		}
-		// Twice: quit at once. hs's own writes to the closed pipe after a SIGPIPE cancel raise more SIGPIPEs, which are not a second signal.
+		// From here hs's own writes to a closed pipe, the cancel line too, return EPIPE even once stopSig has stopped ch.
+		signal.Ignore(syscall.SIGPIPE)
+		// Twice: quit at once. Its own channel, since stopSig stops and closes ch once run returns.
+		again := make(chan os.Signal, 1)
+		notifyCancel(again, twice)
 		go func() {
-			if waitCancel(ch, false) {
+			if waitCancel(again, false) {
 				killGroups()
 				os.Exit(130)
 			}
