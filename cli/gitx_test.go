@@ -2478,7 +2478,9 @@ func TestHookSaysWhenNoGitIsFound(t *testing.T) {
 	}
 }
 
-// The error table in design/cli/cli.md says what the runner says.
+// The error table in design/cli/cli.md says what the code says: every message, reason, Why and
+// Fix checked here is built by the code, or read from its fillMachine calls, so one reworded
+// without the table fails.
 func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "design", "cli", "cli.md"))
 	if err != nil {
@@ -2494,10 +2496,72 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	if fix := cols[len(cols)-1]; fix != hs009Fix {
 		t.Errorf("HS009 fix in cli.md %q, in gitx.go %q", fix, hs009Fix)
 	}
-	for _, msg := range []string{"too many filter drivers and hooks", "cannot read the index git is committing",
+	herrOf := func(err error) *HSError {
+		t.Helper()
+		var herr *HSError
+		if !errors.As(err, &herr) {
+			t.Fatalf("not an HSError: %v", err)
+		}
+		return herr
+	}
+	// reason is the message after its first ": ", with <path>, <errno> and the like for what it names.
+	reason := func(err error, ph ...string) string {
+		t.Helper()
+		_, r, _ := strings.Cut(herrOf(err).Message, ": ")
+		return strings.NewReplacer(ph...).Replace(r)
+	}
+	// upTo keeps a reason up to the path it ends with, which then reads as name.
+	upTo := func(err error, name string) string {
+		t.Helper()
+		r, _, ok := strings.Cut(reason(err), ": /")
+		if !ok {
+			t.Fatalf("no path at the end of %q", reason(err))
+		}
+		return r + ": " + name
+	}
+	// exited is a failed git call as the runner returns it: the exit, then git's stderr.
+	exited := func(code int, stderr string) error {
+		t.Helper()
+		var ee *exec.ExitError
+		if !errors.As(exec.Command("sh", "-c", fmt.Sprintf("exit %d", code)).Run(), &ee) {
+			t.Fatalf("sh did not exit %d", code)
+		}
+		return fmt.Errorf("git ls-tree: %w: %s", ee, stderr)
+	}
+	fx := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	fx.repo(dir, map[string]string{"a.txt": "a\n"})
+	head := fx.git(dir, "rev-parse", "HEAD")
+
+	// The runner's own HS002s.
+	names := ""
+	for i := 0; i <= maxConfigNames; i++ {
+		names += fmt.Sprintf("local\x00file:.git/config\x00filter.f%d.clean\nx\x00", i)
+	}
+	_, many := parseRepoConfig([]byte(names))
+	idx := filepath.Join(t.TempDir(), "i")
+	if err := os.Mkdir(idx, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fx.git(idx, "init", "-q")
+	t.Setenv("GIT_INDEX_FILE", "./index")
+	staged := stagedIndexErr(idx)
+	t.Setenv("GIT_INDEX_FILE", "")
+	if staged == nil {
+		t.Fatal("stagedIndexErr accepts GIT_INDEX_FILE=./index")
+	}
+	setHookRun(true)
+	hookOut := gitTimeErr("", false)
+	setHookRun(false)
+	_, entries, _ := strings.Cut(mainGitDir(filepath.Join(dir, ".git"), &repoWalk{}), " hold ")
+	entries, gc, _ := strings.Cut(entries, "; run ")
+	_, refs, _ := strings.Cut(walkNoLinks(filepath.Join(dir, ".git", "refs"), false, &repoWalk{}), "; run ")
+	for _, msg := range []string{reason(many), strings.SplitN(staged.Message, ": ", 2)[0], staged.Fix[0],
 		strings.TrimSuffix(refuseRepo("").Message, " "), memoryErr().Message, strings.TrimSuffix(gitStopped("", "").Message, ": "),
-		"git took longer than", "the hook's 2 s for git ran out", "git output passed", repoCheckSlow, "pack-refs --all", "git gc", "25000 refs and object folders in all"} {
-		if !strings.Contains(rows["HS002"], msg) {
+		strings.Replace(gitTimeErr("", false).Message, fmt.Sprintf("%g s", gitCallTimeout.Seconds()), "<n> s", 1), reason(hookOut),
+		reason(gitSizeErr("", gitOutCap), sizeText(gitOutCap), "<n> MB"), repoCheckSlow, entries,
+		strings.ReplaceAll(gc, "`", ""), strings.ReplaceAll(refs, "`", "")} {
+		if msg == "" || !strings.Contains(strings.ToLower(rows["HS002"]), strings.ToLower(msg)) {
 			t.Errorf("the HS002 row in cli.md does not name %q", msg)
 		}
 	}
@@ -2511,25 +2575,45 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	if strings.Contains(rows["HS002"], "conditional include") || strings.Contains(rows["HS002"], "includeIf section") {
 		t.Error("the HS002 row in cli.md still names the conditional include refusal")
 	}
-	// Each replay reason and Fix as the code builds it, with <errno>, <m> and <path> for what it names.
-	reason := func(err error, ph ...string) string {
-		var herr *HSError
-		if !errors.As(err, &herr) {
-			t.Fatalf("not an HSError: %v", err)
-		}
-		_, r, _ := strings.Cut(herr.Message, ": ")
-		return strings.NewReplacer(ph...).Replace(r)
-	}
+
+	// Each replay reason, Why and Fix as the code builds it.
 	_, odd := parseTreeRecord("123456 blob " + strings.Repeat("a", 40) + " 1\tP")
+	deep := herrOf(treeListErr(exited(128, "error: exceeded maximum allowed tree depth")))
+	unlisted := listErr(gitSizeErr("git ls-tree", gitOutCap))
+	_, noParent := parentOf(dir, head)
+	putFile(t, filepath.Join(dir, ".git", "shallow"), head+"\n")
+	_, shallow := parentOf(dir, head)
+	if noParent == nil || shallow == nil {
+		t.Fatalf("a root commit has a parent: %v, shallow %v", noParent, shallow)
+	}
+	obj := strings.Repeat("b", 40)
+	wt := t.TempDir()
+	putFile(t, filepath.Join(wt, "P"), "x")
+	root, err := os.OpenRoot(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	_, checking := probeEntry(&fill{wt: root}, "P/x")
+	colon := filepath.Join(t.TempDir(), "a:b")
+	inRepo := filepath.Join(t.TempDir(), "r", "t")
+	for _, d := range []string{colon, inRepo, filepath.Join(inRepo, "..", ".git")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for code, msgs := range map[string][]string{
 		"HS002": {reason(writeErr(&os.PathError{Err: syscall.EILSEQ}, "P"), syscall.EILSEQ.Error(), "<errno>", ": P", ": <path>"),
 			reason(odd, "123456", "<m>", ": P", ": <path>"), reason(treeListErr(gitSizeErr("git ls-tree", gitOutCap))),
-			"a path in this commit is deeper than this clone's core.maxTreeDepth allows", "check core.maxTreeDepth in this repo's git config"},
-		"HS012": {"during a replay, a grep check reading a file the clone lacks says the same"},
-		"HS015": {"checking <path> failed", "removing <path> failed", "git failed: <message>", strings.TrimSuffix(replayErr(errors.New("x")).Why, "."),
-			fillTimeErr().Fix[0], replayErr(errors.New("x")).Fix[0], writeErr(&os.PathError{Err: syscall.EIO}, "P").(*HSError).Fix[0],
-			"Free disk space, or set TMPDIR to a folder on a disk with more room", "Remove files from that disk, or set TMPDIR to a folder on another disk",
-			"Set TMPDIR to an absolute path", "Set TMPDIR to a folder whose path has no :", "Set TMPDIR to a folder on a disk that supports file locks"},
+			reason(deep), deep.Fix[0], strings.TrimSuffix(unlisted.Why, "."), unlisted.Fix[0], fillRefused("").Fix[0]},
+		"HS012": {strings.Replace(noParent.Message, short(head), "<sha>", 1), noParent.Fix[0], shallow.Fix[0], fillMissing("").Fix[0],
+			reason(treeListErr(exited(128, "fatal: Not a valid object name abc^")), "abc^", "<name>"),
+			reason(treeListErr(exited(128, "fatal: loose object "+obj+" (stored in x) is corrupt")), obj, "<id>"),
+			reason(treeListErr(exited(1, "error: Could not read "+obj)), obj, "<id>"), reason(treeListErr(exited(128, "fatal: not a tree object")))},
+		"HS015": {reason(checking, "P/x", "<path>", syscall.ENOTDIR.Error(), "<errno>"),
+			reason(removeFromFill(&fill{wt: root}, "gone"), "gone", "<path>", syscall.ENOENT.Error(), "<errno>"),
+			upTo(checkTemp(&fill{tmp: colon}, nil), "<path>"), upTo(checkTemp(&fill{tmp: inRepo}, nil), "<folder>"),
+			reason(fillTimeErr()), reason(replayErr(errors.New("<message>"))), strings.TrimSuffix(replayErr(errors.New("x")).Why, "."), toolFix},
 	} {
 		for _, msg := range msgs {
 			if !strings.Contains(strings.ToLower(rows[code]), strings.ToLower(msg)) {
@@ -2537,6 +2621,58 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 			}
 		}
 	}
+	// Every Fix a fill can give, read from the code's fillMachine calls: some, like a disk without file locks, no test can make.
+	fixes := fillMachineFixes(t)
+	if !slices.Contains(fixes, fillTimeErr().Fix[0]) {
+		t.Fatalf("positive control: the fillMachine calls read %q, without fillTimeErr's Fix", fixes)
+	}
+	for _, fix := range fixes {
+		if !strings.Contains(strings.ToLower(rows["HS015"]), strings.ToLower(fix)) {
+			t.Errorf("the HS015 row in cli.md does not give the Fix %q", fix)
+		}
+	}
+}
+
+// fillMachineFixes is the Fix of every fillMachine call in hs's own files; a Fix that is not a
+// string literal fails, since this test could not read it.
+func fillMachineFixes(t *testing.T) []string {
+	t.Helper()
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var fixes []string
+	for _, n := range names {
+		if strings.HasSuffix(n, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, n, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			if fn, ok := call.Fun.(*ast.Ident); !ok || fn.Name != "fillMachine" {
+				return true
+			}
+			lit, _ := call.Args[1].(*ast.BasicLit)
+			fix, err := "", errors.New("not a string literal")
+			if lit != nil && lit.Kind == token.STRING {
+				fix, err = strconv.Unquote(lit.Value)
+			}
+			if err != nil {
+				t.Errorf("%s: fillMachine's Fix: %v", fset.Position(call.Pos()), err)
+			} else if !slices.Contains(fixes, fix) {
+				fixes = append(fixes, fix)
+			}
+			return true
+		})
+	}
+	return fixes
 }
 
 // Lesson and config text reaches the terminal escaped: hs lessons, hs lessons show (rule, checks,
