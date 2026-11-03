@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -161,6 +162,11 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *
 }
 
 func cantRunErr(l *Lesson, err error) *HSError {
+	var herr *HSError
+	if errors.As(err, &herr) && herr.Code != "" {
+		e := *herr // the runner's own errors (a replay it refuses, no usable git) keep their code
+		return &e
+	}
 	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: err.Error(),
 		Fix: []string{"Install the tool or raise check.timeout_ms in .hindsight/config.toml"}}
 }

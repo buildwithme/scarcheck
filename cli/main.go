@@ -351,6 +351,8 @@ func handleInterrupt(u *UI) func() {
 			return
 		}
 		go func() { <-ch; os.Exit(130) }() // twice: quit at once
+		// A worktree replay's git runs in its own process group, which the terminal's Ctrl-C misses.
+		interruptGitGroups()
 		cancelMu.Lock()
 		for _, fn := range cancelFns {
 			fn()

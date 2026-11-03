@@ -397,7 +397,8 @@ func indexTree(root string, only map[string]bool) (*objTree, error) {
 		if !ok || (only != nil && !only[path]) {
 			continue
 		}
-		if f := strings.Fields(meta); len(f) == 3 {
+		// A submodule (160000) names a commit in another repo: like a folder, it holds no text.
+		if f := strings.Fields(meta); len(f) == 3 && f[0] != "160000" {
 			t.files = append(t.files, path)
 			t.blobs[path] = f[1]
 		}

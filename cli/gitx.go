@@ -21,15 +21,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 const (
-	gitCallTimeout   = 10 * time.Second // each call outside a hook run
-	gitBatchTimeout  = 60 * time.Second // the batch reader outside a hook run
-	hookGitBudget    = 2 * time.Second  // all git calls of one hs hook run together
-	maxFilterDrivers = 256              // more would grow the environment past what macOS allows
+	gitCallTimeout  = 10 * time.Second // each call outside a hook run
+	gitBatchTimeout = 60 * time.Second // the batch reader outside a hook run
+	hookGitBudget   = 2 * time.Second  // all git calls of one hs hook run together
+	maxConfigNames  = 256              // filter drivers and config hooks together; more would grow the environment past what macOS allows
 )
 
 // Test seams: production code never changes them.
@@ -132,8 +133,11 @@ func findGit(cands []string) (string, error) {
 	}
 	return "", &HSError{Code: "HS009", Exit: 3, Message: "No usable git found",
 		Why: "Hindsight runs git only from fixed places it trusts.\n" + strings.Join(tried, "\n"),
-		Fix: []string{"Install git 2.31 or later (on macOS: xcode-select --install)"}}
+		Fix: []string{hs009Fix}}
 }
+
+// hs009Fix is the HS009 row's fix in design/cli/cli.md, word for word (a test compares them).
+const hs009Fix = "Install the Xcode command line tools (xcode-select --install) or Homebrew git"
 
 func gitPathCheck(p string) (string, string) {
 	real, err := filepath.EvalSymlinks(p)
@@ -161,7 +165,7 @@ func gitPathCheck(p string) (string, string) {
 }
 
 // ownerCheck: owned by root or the person; no write bit for others; group write only for
-// group wheel (0) or admin (80). Access control lists are not read.
+// groupMayWrite. Access control lists are not read.
 func ownerCheck(p string) string {
 	fi, err := os.Lstat(p)
 	if err != nil {
@@ -177,10 +181,15 @@ func ownerCheck(p string) string {
 		return fmt.Sprintf("%s is owned by user %d", p, st.Uid)
 	case mode&0o002 != 0:
 		return p + " can be changed by anyone"
-	case mode&0o020 != 0 && st.Gid != 0 && st.Gid != 80:
+	case mode&0o020 != 0 && !groupMayWrite(st.Gid, runtime.GOOS):
 		return fmt.Sprintf("%s can be changed by group %d", p, st.Gid)
 	}
 	return ""
+}
+
+// groupMayWrite: group wheel (0), and admin (80) on macOS only; elsewhere 80 is an ordinary group.
+func groupMayWrite(gid uint32, goos string) bool {
+	return gid == 0 || gid == 80 && goos == "darwin"
 }
 
 func statOf(fi fs.FileInfo) (*syscall.Stat_t, bool) {
@@ -189,7 +198,7 @@ func statOf(fi fs.FileInfo) (*syscall.Stat_t, bool) {
 }
 
 func gitVersionCheck(bin string) string {
-	out, err := gitExec(bin, "/", []string{"version"}, []string{"version"}, gitConfig(nil), "")
+	out, err := gitExec(bin, "/", []string{"version"}, []string{"version"}, gitConfig(nil), "", false)
 	if err != nil {
 		return err.Error()
 	}
@@ -273,11 +282,17 @@ type gitIndex struct {
 	warned bool
 }
 
+// repoConfig is what the runner reads once per git dir from the config git sees there.
+type repoConfig struct {
+	off       [][2]string // overrides that turn off each filter driver and config hook it names
+	includeIf bool        // the repo's own config (local or worktree scope) has a conditional include
+}
+
 var (
 	gitCacheMu sync.Mutex
-	gitRepos   = map[string]gitRepo{}     // folder -> first call's answer
-	gitFilters = map[string][][2]string{} // git dir -> filter driver overrides
-	gitIndexes = map[string]*gitIndex{}   // git dir -> checked GIT_INDEX_FILE
+	gitRepos   = map[string]gitRepo{}    // folder -> first call's answer
+	gitConfigs = map[string]repoConfig{} // git dir -> its repo config read
+	gitIndexes = map[string]*gitIndex{}  // git dir -> checked GIT_INDEX_FILE
 )
 
 // gitRepoOf is the first call for a folder, run without GIT_INDEX_FILE. A bare repo fails it
@@ -305,63 +320,90 @@ func gitRepoOf(dir string) (gitRepo, error) {
 	return r, nil
 }
 
-// gitFilterConfig turns off every filter driver the repo's config names, read once per git dir.
-// A config change after this read is an accepted limit.
-func gitFilterConfig(dir string, r gitRepo) ([][2]string, error) {
+// repoConfigArgs reads every filter driver, config hook and conditional include git sees in a repo.
+var repoConfigArgs = []string{"config", "-z", "--show-scope", "--get-regexp", `^(filter|hook|includeif)\.`}
+
+// gitRepoConfig is the repo config read, once per git dir, before the second call there. Every
+// later call gets its overrides. A config change after this read is an accepted limit.
+func gitRepoConfig(dir string, r gitRepo) (repoConfig, error) {
 	gitCacheMu.Lock()
-	f, ok := gitFilters[r.gitDir]
+	c, ok := gitConfigs[r.gitDir]
 	gitCacheMu.Unlock()
 	if ok {
-		return f, nil
+		return c, nil
 	}
-	args := []string{"config", "-z", "--get-regexp", `^filter\.`}
-	out, err := gitRun(dir, args, args, gitConfig(args), "")
+	out, err := gitRun(dir, repoConfigArgs, repoConfigArgs, gitConfig(repoConfigArgs), "")
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 {
-		out, err = nil, nil // no filter config
+		out, err = nil, nil // none of these keys
 	}
 	if err != nil {
-		return nil, err
+		return repoConfig{}, err
 	}
-	var names []string
-	for _, e := range strings.Split(string(out), "\x00") {
-		key, _, _ := strings.Cut(e, "\n") // "key\nvalue" or "key"
-		rest, ok := strings.CutPrefix(key, "filter.")
-		i := strings.LastIndex(rest, ".")
-		if !ok || i < 0 { // filter.clean: a [filter] section with no name marks nothing
-			continue
-		}
-		if name := rest[:i]; !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	if len(names) > maxFilterDrivers {
-		return nil, &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not read this repo: too many filter drivers",
-			Why: fmt.Sprintf("Its git config names %d filter drivers; Hindsight turns each one off and stops at %d.", len(names), maxFilterDrivers)}
-	}
-	for _, n := range names {
-		p := "filter." + n + "."
-		f = append(f, [2]string{p + "clean", ""}, [2]string{p + "smudge", ""}, [2]string{p + "process", ""}, [2]string{p + "required", "false"})
+	if c, err = parseRepoConfig(out); err != nil {
+		return repoConfig{}, err
 	}
 	gitCacheMu.Lock()
-	gitFilters[r.gitDir] = f
+	gitConfigs[r.gitDir] = c
 	gitCacheMu.Unlock()
-	return f, nil
+	return c, nil
+}
+
+// parseRepoConfig reads `config -z --show-scope --get-regexp`: entries "scope\0key\nvalue\0" or
+// "scope\0key\0". A driver or hook name is the text between the first and the last dot of the key;
+// a key with no second dot (filter.clean, from a [filter] section with no name) names nothing.
+// Past maxConfigNames names it stops at once.
+func parseRepoConfig(out []byte) (repoConfig, error) {
+	var c repoConfig
+	seen := map[string]bool{}
+	for s := string(out); s != ""; {
+		var scope, entry string
+		scope, s, _ = strings.Cut(s, "\x00")
+		entry, s, _ = strings.Cut(s, "\x00")
+		key, _, _ := strings.Cut(entry, "\n")
+		sect, rest, _ := strings.Cut(key, ".")
+		i := strings.LastIndex(rest, ".")
+		switch {
+		case sect == "includeif":
+			// The person's global and system includes are trusted; the repo's own are not.
+			c.includeIf = c.includeIf || scope == "local" || scope == "worktree"
+		case sect != "filter" && sect != "hook" || i < 0 || seen[sect+"."+rest[:i]]:
+		default:
+			seen[sect+"."+rest[:i]] = true
+			if len(seen) > maxConfigNames {
+				return repoConfig{}, &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not read this repo: too many filter drivers and hooks",
+					Why: fmt.Sprintf("Its git config names more than %d filter drivers and hooks; Hindsight turns each one off and stops there.", maxConfigNames)}
+			}
+			p := key[:len(sect)+1+i+1] // "filter.<name>." or "hook.<name>."
+			if sect == "filter" {
+				c.off = append(c.off, [2]string{p + "clean", ""}, [2]string{p + "smudge", ""}, [2]string{p + "process", ""}, [2]string{p + "required", "false"})
+			} else {
+				// Config hooks ignore core.hooksPath; each of these alone stops one (git 2.54).
+				c.off = append(c.off, [2]string{p + "enabled", "false"}, [2]string{p + "event", ""}, [2]string{p + "command", ""})
+			}
+		}
+	}
+	return c, nil
 }
 
 var indexName = regexp.MustCompile(`^(index|index\.lock|next-index-[0-9]+\.lock)$`)
 
 // checkIndexFile applies the index rule to the GIT_INDEX_FILE hs was started with. Git sets it
 // for hooks during git commit -a, git commit <paths> and a plain git commit (relative), so the
-// pre-commit check must read that index. Returns "" when it is unset or empty.
+// pre-commit check must read that index. Returns "" when it is unset or empty. Git opens the
+// path as given, so it is never cleaned: a . or .. segment is refused, since through a link
+// `link/../.git/index` names another file than it seems to.
 func checkIndexFile(r gitRepo) (string, error) {
 	v := os.Getenv("GIT_INDEX_FILE")
 	if v == "" {
 		return "", nil
 	}
+	if segs := strings.Split(v, "/"); slices.Contains(segs, ".") || slices.Contains(segs, "..") {
+		return "", fmt.Errorf("GIT_INDEX_FILE=%s has a . or .. in its path", v)
+	}
 	p := v
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(r.top, p) // git runs hooks at the top level
+	if !strings.HasPrefix(p, "/") {
+		p = r.top + "/" + p // git runs hooks at the top level
 	}
 	fi, err := os.Lstat(p)
 	if err != nil {
@@ -370,15 +412,15 @@ func checkIndexFile(r gitRepo) (string, error) {
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("GIT_INDEX_FILE=%s is not a regular file", v)
 	}
-	if !indexName.MatchString(filepath.Base(p)) {
+	base := filepath.Base(p)
+	if !indexName.MatchString(base) {
 		return "", fmt.Errorf("GIT_INDEX_FILE=%s is not named index, index.lock or next-index-<digits>.lock", v)
 	}
-	d, err1 := os.Stat(filepath.Dir(p))
-	g, err2 := os.Stat(r.gitDir)
-	if err1 != nil || err2 != nil || !os.SameFile(d, g) {
-		return "", fmt.Errorf("GIT_INDEX_FILE=%s is not in the git dir %s", v, r.gitDir)
+	want := filepath.Join(r.gitDir, base)
+	if g, err := os.Lstat(want); err != nil || !os.SameFile(fi, g) {
+		return "", fmt.Errorf("GIT_INDEX_FILE=%s is not the file %s", v, want)
 	}
-	return p, nil
+	return want, nil
 }
 
 func gitIndexOf(r gitRepo) *gitIndex {
@@ -434,10 +476,13 @@ var gitOptions = map[string][]string{
 	"status":       {"--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames"},
 	"log":          {"-1", "--reverse", "--no-merges", "--format=%s", "--format=%H", "--since=*", "--author=*"},
 	"symbolic-ref": {"--quiet"},
-	"config":       {"--get", "--get-all", "--get-regexp", "-z"},
+	"config":       {"--get", "--get-all", "--get-regexp", "-z", "--show-scope"},
 	"cat-file":     {"--batch"},
 	"version":      nil,
 }
+
+// configModes are the config options that pick what a call reads; it takes exactly one.
+var configModes = []string{"--get", "--get-all", "--get-regexp"}
 
 // gitAllowed refuses a call before any process starts, naming the argument.
 func gitAllowed(args []string) error {
@@ -463,14 +508,14 @@ func gitAllowed(args []string) error {
 			}) {
 				return fmt.Errorf("git %s: option %q is not allowed", sub, a)
 			}
-			if sub == "config" && a != "-z" {
+			if sub == "config" && slices.Contains(configModes, a) {
 				modes++
 			}
 			continue
 		}
-		if strings.HasPrefix(a, "/") || strings.HasPrefix(a, ".") || strings.ContainsFunc(a, func(r rune) bool {
-			return r <= ' ' || r == 0x7f || r >= 0x80 && r < 0xa0
-		}) {
+		// A .. segment (sub/../../x) reaches outside the repo; a range A..B is one segment and passes.
+		if strings.HasPrefix(a, "/") || strings.HasPrefix(a, ".") || slices.Contains(strings.Split(a, "/"), "..") ||
+			strings.ContainsFunc(a, func(r rune) bool { return r <= ' ' || r == 0x7f || r >= 0x80 && r < 0xa0 }) {
 			return fmt.Errorf("git %s: argument %q is not allowed", sub, a)
 		}
 		plain = append(plain, a)
@@ -480,6 +525,8 @@ func gitAllowed(args []string) error {
 	case "diff":
 		if dashdash {
 			bad = "diff takes no -- and no paths"
+		} else if !slices.Contains(args[1:], "--name-only") {
+			bad = "diff takes --name-only" // names only: never file content
 		}
 	case "symbolic-ref":
 		if !slices.Equal(args[1:], []string{"--quiet", "HEAD"}) {
@@ -490,7 +537,7 @@ func gitAllowed(args []string) error {
 			bad = "config takes one of --get, --get-all, --get-regexp, then one key"
 		}
 	case "cat-file", "version":
-		if len(args) != len(opts)+1 || dashdash {
+		if !slices.Equal(args[1:], opts) {
 			bad = sub + " takes only " + strings.Join(opts, " ")
 		}
 	}
@@ -535,33 +582,40 @@ func runGit(dir string, args ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	config := gitConfig(args)
-	switch args[0] {
-	case "status", "diff", "log", "ls-files":
-		f, err := gitFilterConfig(dir, r)
-		if err != nil {
-			return nil, err
-		}
-		config = append(config, f...)
+	rc, err := gitRepoConfig(dir, r)
+	if err != nil {
+		return nil, err
 	}
-	return gitRun(dir, gitRunnerFlags(args), args, config, gitIndexPath(r))
+	return gitRun(dir, gitRunnerFlags(args), args, append(gitConfig(args), rc.off...), gitIndexPath(r))
 }
 
 // gitWorktree runs `worktree add` and `worktree remove` for the replay in cli/learn.go, the only
 // caller outside the allow-list until piece 1c removes them. It gets the runner's binary,
 // environment, overrides and deadline, never GIT_INDEX_FILE: the new worktree's checkout would
-// write the index it names.
+// write the index it names. Its child `git reset --hard` has its own git dir
+// (.git/worktrees/<id>), so a conditional include in the repo's config can add a filter or hook
+// there that the runner never read: such a repo is refused. Git runs in its own process group,
+// so the deadline and Ctrl-C reach that child too.
 func gitWorktree(root string, args ...string) error {
 	r, err := gitRepoOf(root)
 	if err != nil {
 		return err
 	}
-	f, err := gitFilterConfig(root, r)
+	rc, err := gitRepoConfig(root, r)
+	if err != nil {
+		return err
+	}
+	if rc.includeIf {
+		return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not replay commits in this repo: its git config has a conditional include",
+			Why: "A replay checks the commit out in a temporary worktree. An includeIf section in the repo's own git config\ncan add settings there, like a filter or hook that runs a command, which Hindsight never sees.",
+			Fix: []string{"Move the includeIf section out of the repo's git config, then run this again"}}
+	}
+	bin, err := gitBinary()
 	if err != nil {
 		return err
 	}
 	args = append([]string{"worktree"}, args...)
-	_, err = gitRun(root, args, args, append(gitConfig(args), f...), "")
+	_, err = gitExec(bin, root, args, args, append(gitConfig(args), rc.off...), "", true)
 	return err
 }
 
@@ -570,11 +624,12 @@ func gitRun(dir string, args, shown []string, config [][2]string, index string) 
 	if err != nil {
 		return nil, err
 	}
-	return gitExec(bin, dir, args, shown, config, index)
+	return gitExec(bin, dir, args, shown, config, index, false)
 }
 
 // gitExec streams stdout into a capped buffer; past the cap git is stopped and the call fails.
-func gitExec(bin, dir string, args, shown []string, config [][2]string, index string) ([]byte, error) {
+// group runs git in its own process group, for a git that starts git children (worktree add).
+func gitExec(bin, dir string, args, shown []string, config [][2]string, index string, group bool) ([]byte, error) {
 	name := "git " + strings.Join(shown, " ")
 	deadline, wait, err := gitDeadline(false)
 	if err != nil {
@@ -586,22 +641,78 @@ func gitExec(bin, dir string, args, shown []string, config [][2]string, index st
 	errb := &capBuffer{max: gitErrCap}
 	cmd := gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, index, config), wait)
 	cmd.Stdout, cmd.Stderr = out, errb
+	var termAt atomic.Int64 // when the group got SIGTERM, in unix nanoseconds
+	if group {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			termAt.Store(time.Now().UnixNano())
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	if gitStarted != nil {
 		gitStarted(cmd)
 	}
+	if group {
+		g := addGitGroup(cmd.Process.Pid)
+		defer stopGitGroup(g, &termAt, wait)
+	}
 	err = cmd.Wait()
 	switch {
-	case out.over:
+	case out.overCap():
 		return nil, fmt.Errorf("%s: output too large (over %d bytes)", name, gitOutCap)
 	case err != nil && ctx.Err() != nil:
 		return nil, fmt.Errorf("%s: no answer in time, stopped", name)
 	case err != nil:
-		return nil, fmt.Errorf("%s: %w: %s", name, err, cleanStderr(errb.buf.Bytes()))
+		return nil, fmt.Errorf("%s: %w: %s", name, err, cleanStderr(errb.bytes()))
 	}
-	return out.buf.Bytes(), nil
+	return out.bytes(), nil
+}
+
+// gitGroups are the process groups of git runs in flight, so Ctrl-C can reach them: they are
+// not in the terminal's foreground group.
+var (
+	gitGroupsMu sync.Mutex
+	gitGroups   = map[int]bool{}
+)
+
+func addGitGroup(pgid int) int {
+	gitGroupsMu.Lock()
+	gitGroups[pgid] = true
+	gitGroupsMu.Unlock()
+	return pgid
+}
+
+// stopGitGroup ends what is left of a git run's process group once git itself has exited: a
+// child the deadline's SIGTERM did not stop gets SIGKILL after wait, and one still running
+// after git exited on its own gets SIGTERM first.
+func stopGitGroup(pgid int, termAt *atomic.Int64, wait time.Duration) {
+	gitGroupsMu.Lock()
+	delete(gitGroups, pgid)
+	gitGroupsMu.Unlock()
+	t := termAt.Load()
+	if t == 0 {
+		if syscall.Kill(-pgid, syscall.SIGTERM) != nil {
+			return // the group is gone
+		}
+		t = time.Now().UnixNano()
+	}
+	for time.Since(time.Unix(0, t)) < wait && syscall.Kill(-pgid, 0) == nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	syscall.Kill(-pgid, syscall.SIGKILL)
+}
+
+// interruptGitGroups passes Ctrl-C on to the git runs in flight (main.go's handler calls it), as
+// SIGTERM: a SIGINT that hs's own parent ignored would be ignored by git too.
+func interruptGitGroups() {
+	gitGroupsMu.Lock()
+	defer gitGroupsMu.Unlock()
+	for pgid := range gitGroups {
+		syscall.Kill(-pgid, syscall.SIGTERM)
+	}
 }
 
 // gitCommand: at the deadline git gets SIGTERM, so it removes its lock files, then SIGKILL after
@@ -616,8 +727,10 @@ func gitCommand(ctx context.Context, bin, dir string, args, env []string, wait t
 }
 
 // capBuffer keeps the first max bytes. Past them it calls full (if set) and drops the rest, so
-// the copy keeps draining git until it stops.
+// the copy keeps draining git until it stops. exec's copy goroutine writes while the batch
+// reader may read, so every access holds mu.
 type capBuffer struct {
+	mu   sync.Mutex
 	buf  bytes.Buffer
 	max  int
 	over bool
@@ -625,6 +738,8 @@ type capBuffer struct {
 }
 
 func (c *capBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if room := c.max - c.buf.Len(); len(p) <= room {
 		c.buf.Write(p)
 	} else if !c.over {
@@ -637,13 +752,26 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// cleanStderr removes control characters before git's message is shown.
+func (c *capBuffer) bytes() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return bytes.Clone(c.buf.Bytes())
+}
+
+func (c *capBuffer) overCap() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.over
+}
+
+// cleanStderr removes control and hidden characters (hiddenRune: bidi, zero-width and the
+// other format characters hs learn refuses) before git's message is shown.
 func cleanStderr(b []byte) string {
 	return strings.TrimSpace(strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n' || r == '\t' || r == '\r':
 			return ' '
-		case r < ' ' || r == 0x7f || r >= 0x80 && r < 0xa0:
+		case hiddenRune(r):
 			return -1
 		}
 		return r
@@ -670,6 +798,10 @@ func startGitBatch(dir string) (*gitBatch, error) {
 	if err != nil {
 		return nil, err
 	}
+	rc, err := gitRepoConfig(dir, r)
+	if err != nil {
+		return nil, err
+	}
 	bin, err := gitBinary()
 	if err != nil {
 		return nil, err
@@ -681,7 +813,7 @@ func startGitBatch(dir string) (*gitBatch, error) {
 	args := []string{"cat-file", "--batch"}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	b := &gitBatch{cancel: cancel, errb: &capBuffer{max: gitErrCap}}
-	b.cmd = gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, gitIndexPath(r), gitConfig(args)), wait)
+	b.cmd = gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, gitIndexPath(r), append(gitConfig(args), rc.off...)), wait)
 	b.cmd.Stderr = b.errb
 	if b.in, err = b.cmd.StdinPipe(); err == nil {
 		var stdout io.ReadCloser
@@ -712,7 +844,7 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 	header, err := b.out.ReadString('\n')
 	if err != nil {
 		b.broken = true
-		return nil, fmt.Errorf("git cat-file --batch: %v %s", err, cleanStderr(b.errb.buf.Bytes()))
+		return nil, fmt.Errorf("git cat-file --batch: %v %s", err, cleanStderr(b.errb.bytes()))
 	}
 	f := strings.Fields(header)
 	if len(f) != 3 {

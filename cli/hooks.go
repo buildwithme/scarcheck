@@ -969,6 +969,9 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 	}
 	repo, herr := openRepo(root)
 	if herr != nil {
+		if herr.Code == "HS009" { // fails open like every hook error, but not silently
+			fmt.Fprintln(stderr, "Hindsight: no usable git found (HS009), so this hook checked nothing. Run hs check to see why.")
+		}
 		return 0
 	}
 	r = repo

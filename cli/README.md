@@ -69,3 +69,7 @@ Each one is marked in the code as `shortcut: <limit>, <when to upgrade>`.
 - An agent running as your OS user could still read the allow key by indirect means. An OS keychain is the upgrade.
 - Clean filters are off for every git call, so LFS and git-crypt files read as modified, and `hs learn` replays check them out as stored (LFS pointers, encrypted bytes).
 - git does not get a custom `XDG_CONFIG_HOME` or `GIT_CEILING_DIRECTORIES`, a repo used only through `GIT_DIR` and `GIT_WORK_TREE` is not supported, and a revision with a space (`main@{1 week ago}`) is refused.
+- Each agent hook now starts git through the checked binary, about 6 ms more per hook.
+- `git ls-files -s` output over 64 MB stops `hs check --staged` (a huge index); accepted until whole-command budgets land (piece 1e).
+- git is looked for only at fixed paths, so NixOS and MacPorts (`/opt/local/bin/git`) git are not found: commands stop with HS009, and an agent hook checks nothing and says so in one line.
+- `hs learn` and `hs lessons verify` refuse to replay a commit (HS002) in a repo whose own git config has an `includeIf` section, until the replay stops using `git worktree add` (piece 1c).

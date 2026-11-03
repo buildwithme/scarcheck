@@ -62,6 +62,7 @@ type checkRun struct {
 	allowed    []Allowed
 	cantRun    []Skipped // a check that could not run (missing tool, timeout)
 	untrusted  []Skipped // command checks not yet trusted on this machine; Reason is the command
+	readErr    error     // the first file that could not be read (errTreeRead): the run fails
 	lessonsOK  int
 }
 
@@ -94,6 +95,12 @@ func (cr *checkRun) run(l *Lesson) {
 			continue
 		}
 		fs, err := evalCheck(c, l, cr)
+		if errors.Is(err, errTreeRead) {
+			if cr.readErr == nil {
+				cr.readErr = err
+			}
+			continue
+		}
 		if err != nil {
 			cr.cantRun = append(cr.cantRun, Skipped{l.ID, c.Kind(), err.Error()})
 			continue
@@ -101,6 +108,10 @@ func (cr *checkRun) run(l *Lesson) {
 		cr.findings = append(cr.findings, fs...)
 	}
 }
+
+// errTreeRead marks a file the run could not read (an object over the cap, a batch reader past
+// its deadline, a broken stream). Skipping it would let a commit with that file pass.
+var errTreeRead = errors.New("cannot read")
 
 func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 	base := Finding{Lesson: l.ID, Rule: l.Rule, Check: c.Kind(), Fix: l.Fix()}
@@ -129,8 +140,14 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 				continue
 			}
 			data, err := cr.tree.Read(f)
-			if err != nil || bytes.IndexByte(data, 0) >= 0 {
-				continue // deleted or binary
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
+				continue // deleted, or a folder (a submodule, a nested repo)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%w %s: %w", errTreeRead, f, err)
+			}
+			if bytes.IndexByte(data, 0) >= 0 {
+				continue // binary
 			}
 			out = append(out, grepFile(re, l, base, f, data, cr)...)
 		}
@@ -210,6 +227,14 @@ func runCommand(command, dir string, timeout time.Duration) (ok bool, msg string
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
+	// hs's environment without GIT_*: a GIT_DIR or GIT_INDEX_FILE from the commit in progress
+	// would point the command's own git at another repo or index.
+	cmd.Env = []string{}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	// Kill the whole process group on timeout, so a test runner's children die too.
 	// shortcut: unix only (Setpgid, Kill); add a windows build file when we ship windows binaries.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -363,7 +388,10 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			return nil, internalErr(err)
 		}
 		files = zsplit(out)
-		untracked, _ := git(r.Root, "ls-files", "-z", "--others", "--exclude-standard")
+		untracked, err := git(r.Root, "ls-files", "-z", "--others", "--exclude-standard")
+		if err != nil {
+			return nil, internalErr(err)
+		}
 		files = append(files, zsplit(untracked)...)
 		if len(f.pos) > 0 {
 			scope, scopeWord = "paths", "files"
@@ -402,6 +430,9 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		cr.run(l)
 	}
 	stop()
+	if cr.readErr != nil {
+		return nil, internalErr(cr.readErr)
+	}
 	elapsed := time.Since(start)
 	if cr.staged {
 		for _, fd := range cr.findings {
