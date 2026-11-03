@@ -276,9 +276,9 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
-		// A crash fails the check (sh can exec its last command, so a crashing test is sh's own death); SIGKILL comes from outside, as an OOM kill.
+		// A crash fails the check (sh can exec its last command, so a crashing test is sh's own death); any other signal comes from outside, as an OOM kill or earlyoom's SIGTERM.
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			if ws.Signal() == syscall.SIGKILL {
+			if !crashSignals[ws.Signal()] {
 				return false, "", fmt.Errorf("%w: \"%s\" was stopped by a signal (%s)", errCantRun, command, ws.Signal())
 			}
 			return false, fmt.Sprintf("%s was killed by %s", command, ws.Signal()), nil
@@ -294,6 +294,10 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 	return true, "", nil
 }
 
+// crashSignals are the ones a program raises on itself when it crashes, abort() included.
+var crashSignals = map[syscall.Signal]bool{syscall.SIGSEGV: true, syscall.SIGBUS: true, syscall.SIGILL: true, syscall.SIGFPE: true,
+	syscall.SIGTRAP: true, syscall.SIGSYS: true, syscall.SIGABRT: true}
+
 // searchPaths name folders a program loads code from; a relative or empty entry would load the commit's.
 var searchPaths = map[string]bool{"PATH": true, "PYTHONPATH": true, "NODE_PATH": true, "PERL5LIB": true, "PERLLIB": true,
 	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true, "XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true, "GEM_PATH": true,
@@ -302,12 +306,27 @@ var searchPaths = map[string]bool{"PATH": true, "PYTHONPATH": true, "NODE_PATH":
 // absPaths name one file or folder a program reads config or code from; a relative one would be the commit's.
 var absPaths = map[string]bool{"HOME": true, "BASH_ENV": true, "ENV": true, "ZDOTDIR": true, "PYTHONUSERBASE": true,
 	"PYTHONSTARTUP": true, "TMPDIR": true, "GEM_HOME": true, "BUNDLE_GEMFILE": true, "CURL_HOME": true, "PHPRC": true,
-	"AWS_CONFIG_FILE": true, "PIP_CONFIG_FILE": true, "SSL_CERT_FILE": true, "TERMINFO": true, "MAKEFILES": true,
-	"JAVA_HOME": true, "CARGO_HOME": true, "LUA_PATH": true, "LUA_CPATH": true}
+	"AWS_CONFIG_FILE": true, "PIP_CONFIG_FILE": true, "SSL_CERT_FILE": true, "TERMINFO": true,
+	"JAVA_HOME": true, "CARGO_HOME": true}
 
-// relativeEntry is a value, or one ":" entry of it, that names a path from the current folder or home: in a fill, the commit's.
+// relativeEntry starts at the current folder (".", ".venv", "./x": in a fill, the commit's) or at "~": a tool expands it from HOME, which the command may not have.
 func relativeEntry(e string) bool {
-	return e == "." || e == ".." || strings.HasPrefix(e, "./") || strings.HasPrefix(e, "../") || strings.HasPrefix(e, "~")
+	return strings.HasPrefix(e, ".") || strings.HasPrefix(e, "~")
+}
+
+// absEntries keeps the entries that start with "/".
+func absEntries(es []string) []string {
+	return slices.DeleteFunc(es, func(e string) bool { return !strings.HasPrefix(e, "/") })
+}
+
+// luaPath is a Lua search path without its relative templates; ";;", where Lua puts its default path, stays.
+func luaPath(v string) string {
+	pre, post, dflt := strings.Cut(v, ";;")
+	v = strings.Join(absEntries(strings.Split(pre, ";")), ";")
+	if dflt {
+		v += ";;" + strings.Join(absEntries(strings.Split(post, ";")), ";")
+	}
+	return v
 }
 
 // commandEnv is hs's environment without GIT_* (the commit in progress); in a fill, git stops at the fill and refuses bare repos, and no loader path points into it.
@@ -323,29 +342,31 @@ func commandEnv(environ []string, f *fill) []string {
 		case strings.HasPrefix(k, "LD_") || strings.HasPrefix(k, "DYLD_"):
 			continue
 		case searchPaths[k]:
-			var keep []string
-			for _, e := range strings.Split(v, ":") {
-				if strings.HasPrefix(e, "/") {
-					keep = append(keep, e)
-				}
-			}
+			keep := absEntries(strings.Split(v, ":"))
 			if len(keep) == 0 {
 				continue
 			}
 			kv = k + "=" + strings.Join(keep, ":")
 			path = path || k == "PATH"
+		case k == "LUA_PATH" || k == "LUA_CPATH" || strings.HasPrefix(k, "LUA_PATH_5_") || strings.HasPrefix(k, "LUA_CPATH_5_"):
+			if v = luaPath(v); v == "" {
+				continue
+			}
+			kv = k + "=" + v
+		case k == "MAKEFILES": // make splits it on blanks
+			keep := absEntries(strings.Fields(v))
+			if len(keep) == 0 {
+				continue
+			}
+			kv = k + "=" + strings.Join(keep, " ")
 		case absPaths[k] || strings.HasPrefix(k, "XDG_"):
 			if !strings.HasPrefix(v, "/") {
 				continue
 			}
-		default: // any other variable may name a path a tool reads, as CURL_HOME=. made curl read the commit's .curlrc
-			all := strings.Split(v, ":")
-			keep := slices.DeleteFunc(slices.Clone(all), relativeEntry)
-			if len(keep) == 0 {
+		case k == "NO_PROXY" || k == "no_proxy": // its entries are host suffixes, like .example.com
+		default: // any other variable may name a path a tool reads, as CURL_HOME=. made curl read the commit's .curlrc; it goes whole, since cutting a value that is not a list changes what the rest means
+			if slices.ContainsFunc(strings.Split(v, ":"), relativeEntry) {
 				continue
-			}
-			if len(keep) < len(all) {
-				kv = k + "=" + strings.Join(keep, ":")
 			}
 		}
 		env = append(env, kv)

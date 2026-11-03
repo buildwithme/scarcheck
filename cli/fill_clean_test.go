@@ -87,7 +87,7 @@ func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) != syscall.ESRCH 
 // killGroupAtEnd kills pgid's group once the test ends, however it ends: these commands loop for ever, and on macOS outlive a killed hs.
 func killGroupAtEnd(t *testing.T, pgid int) {
 	t.Cleanup(func() {
-		if groupAlive(pgid) {
+		if pgid > 1 && groupAlive(pgid) { // kill(0) and kill(-1) would reach the test's own group or every process
 			syscall.Kill(-pgid, syscall.SIGKILL)
 		}
 	})
@@ -129,13 +129,35 @@ func TestCommandEnvironment(t *testing.T) {
 	if got = commandEnv([]string{"KEEP=1"}, f); !slices.Contains(got, "PATH=/usr/bin:/bin") {
 		t.Errorf("no PATH at all: %q, want PATH=/usr/bin:/bin", got)
 	}
-	// Any variable: a value or ":" entry that starts at the current folder or home is the commit's, a flag that names one is not a path.
+	// Any variable: one whose value or a ":" entry starts with "." or "~" goes whole, since cutting a value that is no list changes it; a flag that names a path is not one.
 	environ = []string{"PATH=/bin", "CURL_HOME=.", "PYTHONHOME=../x", "KUBECONFIG=~/k", "SSL_CERT_DIR=/c:certs", "LUA_PATH=lua/?.lua",
-		"NODE_OPTIONS=--require ./x", "ANY_HOME=..", "ANY_DIRS=/a:./b:../c:~/d:e", "ANY_RC=./rc", "ANY_TILDE=~", "DOTS=..x", "EMPTY="}
-	want = []string{"PATH=/bin", "SSL_CERT_DIR=/c", "NODE_OPTIONS=--require ./x", "ANY_DIRS=/a:e", "DOTS=..x", "EMPTY=",
+		"NODE_OPTIONS=--require ./x", "ANY_HOME=..", "ANY_DIRS=/a:./b:e", "ANY_RC=./rc", "ANY_TILDE=~", "DOTS=..x", "EMPTY=",
+		"CURL_RC=.curlrc", "VENV=.venv/bin", "CFG=/a:.config/x", "RUBYOPT=-I/opt/lib:./lib -rbundler/setup", "JAVA_TOOL_OPTIONS=-cp /a.jar:./b.jar -Dx=1",
+		"RSYNC_DEST=host:./x", "BORG_REPO=user@host:~/backup", "NO_PROXY=.example.com", "no_proxy=.example.com,.corp", "DISPLAY=:0",
+		"TZ=:Europe/Bucharest", "ANY_FILE=settings.ini"}
+	want = []string{"PATH=/bin", "SSL_CERT_DIR=/c", "NODE_OPTIONS=--require ./x", "EMPTY=", "NO_PROXY=.example.com", "no_proxy=.example.com,.corp",
+		"DISPLAY=:0", "TZ=:Europe/Bucharest", "ANY_FILE=settings.ini",
 		"GIT_CEILING_DIRECTORIES=/t/hs-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
 	if got = commandEnv(environ, f); !slices.Equal(got, want) {
 		t.Errorf("relative values in a fill:\n%q\nwant\n%q", got, want)
+	}
+	// Lua's ";" lists and make's blank-split MAKEFILES lose their relative entries; Lua's ";;" (its default path) stays where it was.
+	for v, want := range map[string]string{
+		"LUA_PATH=/a/?.lua;./?.lua;;":         "LUA_PATH=/a/?.lua;;",
+		"LUA_PATH=./?.lua;;":                  "LUA_PATH=;;",
+		"LUA_PATH=;;/a/?.lua;?.lua":           "LUA_PATH=;;/a/?.lua",
+		"LUA_CPATH=./?.so;/b/?.so":            "LUA_CPATH=/b/?.so",
+		"LUA_PATH_5_4=/a/?.lua;lua/?.lua":     "LUA_PATH_5_4=/a/?.lua",
+		"LUA_CPATH_5_1=?.so":                  "",
+		"MAKEFILES=/a.mk\t./b.mk c.mk  /d.mk": "MAKEFILES=/a.mk /d.mk",
+		"MAKEFILES=./b.mk":                    "",
+	} {
+		k, _, _ := strings.Cut(v, "=")
+		got = commandEnv([]string{"PATH=/bin", v}, f)
+		i := slices.IndexFunc(got, func(kv string) bool { return strings.HasPrefix(kv, k+"=") })
+		if i < 0 && want != "" || i >= 0 && got[i] != want {
+			t.Errorf("%s in a fill: %q, want %q", v, got, want)
+		}
 	}
 	if got = commandEnv(environ, nil); !slices.Equal(got, environ) {
 		t.Errorf("relative values outside a fill: %q, want them all", got)
@@ -191,6 +213,31 @@ func TestCommandInAFillFindsNoRepo(t *testing.T) {
 		}
 		if got := run(f, "cd .. && git config --get x.y > '"+out+"'"); got != "" {
 			t.Errorf("from <tmp>, the command's git read %q from the repo around TMPDIR", got)
+		}
+	})
+
+	// git compares the ceiling with its working folder in the disk's letter case, so the ceiling must hold the kernel's path, not TMPDIR as typed.
+	t.Run("ceiling with TMPDIR typed in another case", func(t *testing.T) {
+		typed := filepath.Join(scratch, "OUTER", "TMP")
+		a, err1 := os.Stat(tmpdir)
+		b, err2 := os.Stat(typed)
+		if err1 != nil || err2 != nil || !os.SameFile(a, b) {
+			t.Skipf("the temp disk is case-sensitive (%v, %v): %s names no folder here", err1, err2, typed)
+		}
+		t.Setenv("TMPDIR", typed)
+		f := newTestFill(t)
+		fx.git(outer, "init", "-q")
+		defer os.RemoveAll(filepath.Join(outer, ".git"))
+		fx.git(outer, "config", "x.y", "outer")
+		made := filepath.Join(typed, filepath.Base(f.tmp))
+		if got := plain(f.dir, "GIT_CEILING_DIRECTORIES="+made+":"+typed); got != "outer" {
+			t.Fatalf("positive control: with the ceiling on the typed path %s, plain git in the fill reads %q, want outer", made, got)
+		}
+		if got := run(f, "git config --get x.y > '"+out+"'"); got != "" {
+			t.Errorf("TMPDIR typed as %s: the command's git read %q from the repo around it", typed, got)
+		}
+		if got := run(f, "cd .. && git config --get x.y > '"+out+"'"); got != "" {
+			t.Errorf("TMPDIR typed as %s: from <tmp>, the command's git read %q from the repo around it", typed, got)
 		}
 	})
 
@@ -363,14 +410,16 @@ func TestRunCommandOutputGroupAndSignals(t *testing.T) {
 		if ok || msg != "" || !errors.Is(err, errCantRun) || !strings.Contains(err.Error(), "command not found") {
 			t.Errorf("%s: a command not found: ok %v, msg %q, err %v; want an error, never a failing check", c.name, ok, msg, err)
 		}
-		ok, msg, err = runCommand("kill -9 $$", c.dir, time.Minute, c.f)
-		if ok || msg != "" || !errors.Is(err, errCantRun) {
-			t.Errorf("%s: a command killed by SIGKILL: ok %v, msg %q, err %v; want an error, never a failing check", c.name, ok, msg, err)
+		for _, k := range []string{"KILL", "TERM"} { // from outside: an OOM kill, earlyoom
+			ok, msg, err = runCommand("kill -"+k+" $$", c.dir, time.Minute, c.f)
+			if ok || msg != "" || !errors.Is(err, errCantRun) || !strings.Contains(err.Error(), "was stopped by a signal") {
+				t.Errorf("%s: a command killed by SIG%s: ok %v, msg %q, err %v; want an error, never a failing check", c.name, k, ok, msg, err)
+			}
 		}
 		for _, k := range []struct {
 			name string
 			sig  syscall.Signal
-		}{{"SEGV", syscall.SIGSEGV}, {"ABRT", syscall.SIGABRT}} { // sh dies of what kills the command it execs last
+		}{{"SEGV", syscall.SIGSEGV}, {"BUS", syscall.SIGBUS}, {"ABRT", syscall.SIGABRT}} { // sh dies of what kills the command it execs last
 			crash := "ulimit -c 0; kill -" + k.name + " $$"
 			ok, msg, err = runCommand(crash, c.dir, time.Minute, c.f)
 			if want := fmt.Sprintf("%s was killed by %s", crash, k.sig); ok || msg != want || err != nil {
@@ -1930,7 +1979,7 @@ func TestDoneNeverChangesTMPDIR(t *testing.T) {
 	}
 }
 
-// --- from the final reviews ---
+// --- 10 through hs: SIGPIPE from head -1, and a command that crashes ---
 
 // A closed output pipe cancels every time, never killing hs by SIGPIPE while its handler starts: hs lessons verify | head -1,
 // 20 times, each exits 130 with the command's group and the fill gone and nothing saved.

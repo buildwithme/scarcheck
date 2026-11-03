@@ -45,6 +45,9 @@ var fillSpace = freeSpace
 // fillKernelPath is a test seam over kernelPath.
 var fillKernelPath = kernelPath
 
+// fillRepoAt is a test seam over repoAt, so a test can put a repository at /.
+var fillRepoAt = repoAt
+
 // checkLimits refuses a commit too big to fill before the temp folder exists, and skips big blobs.
 func checkLimits(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
 	folders := map[string]bool{}
@@ -139,7 +142,10 @@ func checkTemp(f *fill, entries []fillEntry) error {
 	}
 	// go build's own VCS search walks up from the fill past any ceiling and runs the git or hg of the repo it finds
 	for d := filepath.Dir(tmp); ; d = filepath.Dir(d) {
-		if repoAt(d) {
+		if mark := fillRepoAt(d); mark != "" {
+			if d == filepath.Dir(d) { // every TMPDIR is under /, so no TMPDIR helps
+				return fillMachine("the root folder is a repository: "+visible(filepath.Join(d, mark)), "Replays cannot run on this machine until that entry is gone")
+			}
 			return fillMachine("the temp folder is inside a repository: "+visible(d), "Set TMPDIR to a folder outside any repository")
 		}
 		if d == filepath.Dir(d) {
@@ -156,13 +162,21 @@ func checkTemp(f *fill, entries []fillEntry) error {
 	return nil
 }
 
-// repoAt: dir holds a .git or .hg entry, or has a bare repo's HEAD, objects and refs; a lookup that fails for another reason than a missing name counts too.
-func repoAt(dir string) bool {
+// repoAt names the entry that makes dir a repository, or is "": a .git or .hg entry, or HEAD beside objects and refs (a bare repo); a lookup that fails for another reason than a missing name counts too.
+func repoAt(dir string) string {
 	has := func(name string) bool {
 		_, err := os.Lstat(filepath.Join(dir, name))
 		return !errors.Is(err, fs.ErrNotExist)
 	}
-	return has(".git") || has(".hg") || has("HEAD") && has("objects") && has("refs")
+	for _, mark := range []string{".git", ".hg"} {
+		if has(mark) {
+			return mark
+		}
+	}
+	if has("HEAD") && has("objects") && has("refs") {
+		return "HEAD"
+	}
+	return ""
 }
 
 // fillStep runs before every disk call of the fill and the probe: a cancel and the deadline stop it there.

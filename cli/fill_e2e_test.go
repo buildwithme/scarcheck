@@ -358,6 +358,7 @@ func TestFillEndToEndSignals(t *testing.T) {
 				t.Fatalf("the replay's command never ran:\n%s", output.String())
 			}
 			pgid, _ := strconv.Atoi(got)
+			killGroupAtEnd(t, pgid)
 			if n := len(fillsIn(t, r.fills)); n != 1 {
 				t.Fatalf("%d fills while the command runs, want 1", n)
 			}
@@ -455,6 +456,7 @@ func TestFillEndToEndSignals(t *testing.T) {
 			t.Fatal("the replay's command never ran")
 		}
 		pgid, _ := strconv.Atoi(got)
+		killGroupAtEnd(t, pgid)
 		r.cancelledRun(t, e2eExit(t, cmd, ended), "", before, pgid)
 	})
 
@@ -491,7 +493,7 @@ func TestFillEndToEndSignals(t *testing.T) {
 // --- 4: a repo around TMPDIR is found with TMPDIR typed in another letter case ---
 
 // TMPDIR typed in another letter case than on disk, inside a repo: the walk goes by the kernel's path, so the repo is found and the replay refused before any command runs.
-func TestFillEndToEndCeilingInAnotherCase(t *testing.T) {
+func TestFillEndToEndWalkFindsTheRepoInAnotherCase(t *testing.T) {
 	r := newE2ERepo(t, 3000, nil)
 	outer := filepath.Join(t.TempDir(), "outer")
 	if err := os.MkdirAll(filepath.Join(outer, "tmp"), 0o755); err != nil {
@@ -530,7 +532,7 @@ func TestFillEndToEndCeilingInAnotherCase(t *testing.T) {
 	}
 }
 
-// --- from the reviews of the writes and the limits ---
+// --- 8 and 12 through hs: a relative TMPDIR, the deadline at each step, the size caps ---
 
 // A relative TMPDIR: the command's GIT_CEILING_DIRECTORIES holds the fill and its parent as absolute real paths.
 func TestFillEndToEndRelativeTMPDIR(t *testing.T) {

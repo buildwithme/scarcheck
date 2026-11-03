@@ -1063,8 +1063,8 @@ func (b *gitBatch) fail(obj string, err error) error {
 			return &gitSignalled{herr, ee}
 		}
 	}
-	// a bad checksum or a cut stream, in a loose object or a pack: git's own words for an object it cannot read back
-	if stderr := string(b.errb.bytes()); strings.Contains(stderr, "inflate") || strings.Contains(stderr, "is corrupt") || strings.Contains(stderr, "unable to stream") {
+	// a bad checksum or a cut stream, in a loose object or a pack: git's own words for an object it cannot read back, not "inflate: out of memory", this machine's
+	if stderr := string(b.errb.bytes()); strings.Contains(stderr, "inflate: data stream error") || strings.Contains(stderr, "is corrupt") || strings.Contains(stderr, "unable to stream") {
 		return fillMissing("a damaged git object " + obj)
 	}
 	return herr

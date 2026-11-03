@@ -826,7 +826,7 @@ func TestLimitCancelStopsTheFill(t *testing.T) {
 	}
 }
 
-// --- from the final reviews ---
+// --- the temp folder and its walk, damaged objects, the sweep and the writing mark ---
 
 // checkLimits needs the working folder only for a relative TMPDIR, so when that folder cannot be
 // found the Fix asks for an absolute TMPDIR, as makeTemp's does.
@@ -857,43 +857,91 @@ func TestLimitRelativeTMPDIRWithoutAWorkingFolder(t *testing.T) {
 	}
 }
 
-// A blob git finds damaged (a bad checksum in its loose object) is HS012 naming the object,
-// through the fill and through a grep check's reader, never HS002 about the repo.
+// A blob git finds damaged (a bad checksum in its loose object, or in a pack) is HS012 naming the
+// object, through the fill and through a grep check's reader, never HS002 about the repo.
 func TestLimitDamagedObjectIsMissing(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-	fx := newFixture(t)
-	dir := filepath.Join(t.TempDir(), "r")
-	fx.repo(dir, map[string]string{"a.txt": strings.Repeat("a line of the blob git will find damaged\n", 50)})
-	rev := fx.git(dir, "rev-parse", "HEAD")
-	obj := fx.git(dir, "rev-parse", "HEAD:a.txt")
-	loose := filepath.Join(dir, ".git", "objects", obj[:2], obj[2:])
-	b, err := os.ReadFile(loose)
-	if err != nil {
-		t.Fatal(err)
+	for _, how := range []string{"loose", "packed"} {
+		t.Run(how, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			fx := newFixture(t)
+			dir := filepath.Join(t.TempDir(), "r")
+			fx.repo(dir, map[string]string{"a.txt": strings.Repeat("a line of the blob git will find damaged\n", 50)})
+			rev := fx.git(dir, "rev-parse", "HEAD")
+			obj := fx.git(dir, "rev-parse", "HEAD:a.txt")
+			file, at := filepath.Join(dir, ".git", "objects", obj[:2], obj[2:]), -1
+			if how == "packed" {
+				fx.git(dir, "repack", "-adq")
+				idx, _ := filepath.Glob(filepath.Join(dir, ".git", "objects", "pack", "*.idx"))
+				if len(idx) != 1 || fileExists(file) {
+					t.Fatalf("positive control: repack left %q and the loose object (%v)", idx, fileExists(file))
+				}
+				file = strings.TrimSuffix(idx[0], ".idx") + ".pack"
+				for _, ln := range lines(fx.git(dir, "verify-pack", "-v", idx[0])) {
+					// <id> <type> <size> <size in pack> <offset>
+					if f := strings.Fields(ln); len(f) >= 5 && f[0] == obj {
+						inPack, _ := strconv.Atoi(f[3])
+						offset, _ := strconv.Atoi(f[4])
+						at = offset + inPack - 1
+					}
+				}
+				if at < 0 {
+					t.Fatalf("positive control: verify-pack does not list %s", obj)
+				}
+			}
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at < 0 {
+				at = len(b) - 1
+			}
+			b[at] ^= 0xff // the object's own zlib checksum
+			if err := os.Chmod(file, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := fx.cmd(dir, "cat-file", "blob", obj).CombinedOutput(); err == nil {
+				t.Fatalf("positive control: git reads the damaged blob:\n%s", out)
+			}
+			msg := "A file of this commit is not in this clone: a damaged git object " + obj
+			_, err = fillTree(dir, rev)
+			limitErr(t, "the fill", err, "HS012", msg)
+			if left, err := os.ReadDir(os.TempDir()); err != nil || len(left) > 0 {
+				t.Errorf("the fill left %v (%v)", left, err)
+			}
+			tree, err := commitTree(dir, rev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tree.Close()
+			_, err = tree.Read("a.txt")
+			limitErr(t, "a grep check's read", err, "HS012", msg)
+		})
 	}
-	b[len(b)-1] ^= 0xff // the stream's own checksum
-	if err := os.Chmod(loose, 0o644); err != nil {
-		t.Fatal(err)
+}
+
+// git's "inflate: out of memory" is about this machine, not a damaged object: the batch reader's
+// failure stays HS002, while "inflate: data stream error" from the same fake git is HS012.
+func TestLimitInflateOutOfMemoryIsNotDamage(t *testing.T) {
+	obj := strings.Repeat("a", 40)
+	for _, c := range []struct{ stderr, code string }{
+		{"error: inflate: out of memory (no message)", "HS002"},
+		{"error: inflate: data stream error (incorrect data check)", "HS012"},
+	} {
+		useGitCandidates(t, fakeGit(t, "read obj; echo \"$obj blob 5\"; echo '"+c.stderr+"' >&2; exit 128\n"))
+		b, err := startGitBatchUntil(fakeRepo(t), time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = b.read(obj)
+		b.close()
+		var herr *HSError
+		if !errors.As(err, &herr) || herr.Code != c.code {
+			t.Errorf("git that printed %q: %#v, want %s", c.stderr, err, c.code)
+		}
 	}
-	if err := os.WriteFile(loose, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := fx.cmd(dir, "cat-file", "blob", obj).CombinedOutput(); err == nil || !strings.Contains(string(out), "inflate") {
-		t.Fatalf("positive control: git reads the damaged blob (%v):\n%s", err, out)
-	}
-	msg := "A file of this commit is not in this clone: a damaged git object " + obj
-	_, err = fillTree(dir, rev)
-	limitErr(t, "the fill", err, "HS012", msg)
-	if left, err := os.ReadDir(os.TempDir()); err != nil || len(left) > 0 {
-		t.Errorf("the fill left %v (%v)", left, err)
-	}
-	tree, err := commitTree(dir, rev)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tree.Close()
-	_, err = tree.Read("a.txt")
-	limitErr(t, "a grep check's read", err, "HS012", msg)
 }
 
 // Every fill sweeps first: an old fill nothing holds is gone once fillTree ran.
@@ -1014,6 +1062,63 @@ func TestLimitTempOutsideAnyRepository(t *testing.T) {
 			herr := limitErr(t, c.how, err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(real))
 			if herr != nil && !slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder outside any repository"}) {
 				t.Errorf("%s: Fix %q", c.how, herr.Fix)
+			}
+		})
+	}
+}
+
+// A repository at / holds every TMPDIR, so its message names the entry at / and says replays
+// cannot run on this machine until it is gone; one just above TMPDIR keeps the TMPDIR Fix.
+func TestLimitTempUnderARepositoryAtRoot(t *testing.T) {
+	for _, c := range []struct {
+		marks []string
+		want  string
+	}{
+		{[]string{".git/"}, ".git"}, {[]string{".hg"}, ".hg"}, {[]string{"HEAD", "objects/", "refs/"}, "HEAD"}, {[]string{"HEAD", "objects/"}, ""},
+	} {
+		dir := t.TempDir()
+		for _, m := range c.marks {
+			if strings.HasSuffix(m, "/") {
+				if err := os.Mkdir(filepath.Join(dir, m), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				putFile(t, filepath.Join(dir, m), "x\n")
+			}
+		}
+		if got := repoAt(dir); got != c.want {
+			t.Errorf("repoAt with %q: %q, want %q", c.marks, got, c.want)
+		}
+	}
+	for _, mark := range []string{".git", ".hg", "HEAD", "parent"} {
+		t.Run(mark, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			f := &fill{made: map[string]bool{}}
+			if err := makeTemp(f); err != nil {
+				t.Fatal(err)
+			}
+			defer f.done()
+			real, err := filepath.EvalSymlinks(filepath.Dir(f.tmp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			limitSeam(t, &fillRepoAt, func(d string) string {
+				switch {
+				case mark == "parent" && d == real:
+					return ".git"
+				case mark != "parent" && d == "/":
+					return mark
+				}
+				return ""
+			})
+			err = checkTemp(f, nil)
+			if mark == "parent" {
+				limitErr(t, "a repository just above TMPDIR", err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(real))
+				return
+			}
+			herr := limitErr(t, "a repository at /", err, "HS015", "The replay could not fill its files: the root folder is a repository: /"+mark)
+			if herr != nil && !slices.Equal(herr.Fix, []string{"Replays cannot run on this machine until that entry is gone"}) {
+				t.Errorf("a repository at /: Fix %q", herr.Fix)
 			}
 		})
 	}
