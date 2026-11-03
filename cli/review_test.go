@@ -487,7 +487,7 @@ func TestPickCandidatePrefix(t *testing.T) {
 	r := tr.repo()
 	now := time.Now().UTC()
 	for _, s := range []string{"abcd1111-aaaa", "abcd2222-bbbb"} {
-		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: s + "-1", Session: s, Turn: 1, Text: "no", At: now})
+		appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: s + "-1", Session: s, Turn: 1, Text: "no", At: now})
 	}
 	if _, herr := pickCandidate(r, []string{"abcd"}); herr == nil || herr.Code != "HS070" || !strings.Contains(herr.Why, "abcd1111, abcd2222") {
 		t.Fatalf("ambiguous prefix: %+v", herr)
@@ -498,7 +498,7 @@ func TestPickCandidatePrefix(t *testing.T) {
 	if c, _ := pickCandidate(r, []string{"abcd1111-aaaa-1"}); c == nil || c.Session != "abcd1111-aaaa" {
 		t.Fatal("exact id")
 	}
-	appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: "old-1", Session: "old", Turn: 1, At: now.Add(-15 * 24 * time.Hour)})
+	appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: "old-1", Session: "old", Turn: 1, At: now.Add(-15 * 24 * time.Hour)})
 	if c, _ := pickCandidate(r, []string{"old"}); c != nil {
 		t.Fatal("a candidate older than 14 days is still offered")
 	}

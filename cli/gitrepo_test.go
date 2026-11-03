@@ -700,14 +700,15 @@ exit 0`, helper, 3*gb)))
 	gitMemoryErr(nil)
 	base := t.TempDir()
 	p := filepath.Join(base, "f")
-	state := filepath.Join(base, ".hindsight", "state")
 	t.Setenv("GITHUB_STEP_SUMMARY", p)
 	for name, write := range map[string]func() error{
 		"writeAtomic": func() error { return writeAtomic(p, []byte("x"), 0o644) },
 		"writeHook":   func() error { return writeHook(p, "", []byte("x"), 0o755) },
-		"appendJSONL": func() error { return appendJSONL(filepath.Join(state, "events.jsonl"), Event{Type: "caught"}) },
-		"ensureDir":   func() error { return ensureDir(state) },
-		"removeFile":  func() error { return removeFile(keep) },
+		"appendJSONL": func() error {
+			return appendJSONL(&Repo{Root: base}, ".hindsight/state/events.jsonl", Event{Type: "caught"})
+		},
+		"ensureDir":  func() error { return ensureDir(&Repo{Root: base}, ".hindsight/state") },
+		"removeFile": func() error { return removeFile(keep) },
 		"writeStepSummary": func() error {
 			writeStepSummary(nil, "stats")
 			return memoryStopped()
@@ -725,7 +726,7 @@ exit 0`, helper, 3*gb)))
 			putFile(t, keep, "x")
 		}
 	}
-	if err := appendJSONL(filepath.Join(pre, "events.jsonl"), Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
+	if err := appendJSONL(&Repo{Root: filepath.Dir(filepath.Dir(pre))}, ".hindsight/state/events.jsonl", Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
 		t.Errorf("appendJSONL into an existing state folder after a memory stop: %v", err)
 	}
 	if _, err := restoreSettings(sr, settings, settings, []byte("{}\n"), []byte("{}\n")); err == nil || !fileExists(settings) || !fileExists(backupPath(sr, settings)) {

@@ -326,7 +326,7 @@ func redact(s string) string {
 func (r *Repo) loadCandidates() []*Candidate {
 	byID := map[string]*Candidate{}
 	var order []string
-	readJSONL(r.dir("state", "candidates.jsonl"), func(c Candidate) {
+	readJSONL(r, ".hindsight/state/candidates.jsonl", func(c Candidate) {
 		cur, ok := byID[c.ID]
 		if !ok {
 			cc := c
@@ -372,7 +372,7 @@ func (r *Repo) recordCandidates(agent, session string, ch transcriptChunk, known
 			continue
 		}
 		known[c.ID] = true
-		appendJSONL(r.dir("state", "candidates.jsonl"), c)
+		appendJSONL(r, ".hindsight/state/candidates.jsonl", c)
 		added = append(added, c)
 	}
 	return added

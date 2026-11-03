@@ -79,8 +79,8 @@ var runsOnce = map[string]struct {
 
 // The raw system calls hs makes: syscall.SYS_ names, and macOS numbers Go's syscall package has no name for.
 var (
-	allowedSysNames  = []string{"FCNTL", "POLL", "PPOLL", "OPENAT", "UNLINKAT", "FSTATAT", "NEWFSTATAT", "FCHMODAT", "WAITID", "SETATTRLISTAT"}
-	allowedSysDarwin = map[int64]string{173: "waitid", 336: "proc_info", 463: "openat", 467: "fchmodat", 470: "fstatat64", 472: "unlinkat", 524: "setattrlistat"}
+	allowedSysNames  = []string{"FCNTL", "POLL", "PPOLL", "OPENAT", "UNLINKAT", "FSTATAT", "NEWFSTATAT", "FCHMODAT", "WAITID", "SETATTRLISTAT", "READLINKAT"}
+	allowedSysDarwin = map[int64]string{173: "waitid", 336: "proc_info", 463: "openat", 465: "renameat", 467: "fchmodat", 470: "fstatat64", 472: "unlinkat", 473: "readlinkat", 475: "mkdirat", 524: "setattrlistat"}
 )
 
 // rawSyscall matches the syscall package's functions that take a system call number.

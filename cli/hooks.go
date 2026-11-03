@@ -535,7 +535,7 @@ func saveBackup(r *Repo, p string, orig []byte, hadOurs bool, out []byte) {
 	}
 	b.MAC = b.sign(key)
 	data, _ := json.Marshal(b)
-	if ensureDir(filepath.Dir(backupPath(r, p))) == nil {
+	if ensureDir(r, ".hindsight/state/hook-backups") == nil {
 		writeAtomic(backupPath(r, p), data, 0o600)
 	}
 }
@@ -809,7 +809,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 	last := map[string]time.Time{}
 	lat := map[string][]float64{}
 	var runs []hookRun
-	readJSONL(r.dir("state", "hooks.jsonl"), func(h hookRun) { runs = append(runs, h) })
+	readJSONL(r, ".hindsight/state/hooks.jsonl", func(h hookRun) { runs = append(runs, h) })
 	if len(runs) > 200 {
 		runs = runs[len(runs)-200:]
 	}
@@ -1066,7 +1066,7 @@ func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) err
 	if err := stateLink(p); err != nil {
 		return err
 	}
-	if err := ensureDir(filepath.Dir(p)); err != nil {
+	if err := ensureDir(r, ".hindsight/state"); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
@@ -1078,7 +1078,7 @@ func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) err
 		return err
 	}
 	var all []allowance
-	readJSONL(p, func(a allowance) { all = append(all, a) })
+	readJSONL(r, ".hindsight/state/allowances.jsonl", func(a allowance) { all = append(all, a) })
 	var werr error
 	fn(func(a allowance) {
 		b, _ := json.Marshal(a)
@@ -1141,7 +1141,7 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 					name = k
 				}
 			}
-			appendJSONL(r.dir("state", "hooks.jsonl"), hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
+			appendJSONL(r, ".hindsight/state/hooks.jsonl", hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
 				MS: float64(time.Since(start).Microseconds()) / 1000})
 		}
 	}()
@@ -1230,7 +1230,7 @@ func (h *hookCtx) loadSession() sessionState {
 
 func (h *hookCtx) saveSession(s sessionState) {
 	b, _ := json.Marshal(s)
-	ensureDir(filepath.Dir(h.sessionFile()))
+	ensureDir(h.r, ".hindsight/state/sessions")
 	writeAtomic(h.sessionFile(), b, 0o600)
 }
 
@@ -1238,7 +1238,7 @@ func (h *hookCtx) saveSession(s sessionState) {
 func (r *Repo) touched(session string) []string {
 	var out []string
 	seen := map[string]bool{}
-	readJSONL(r.dir("state", "sessions", sessionName(session)+".files.jsonl"), func(f string) {
+	readJSONL(r, ".hindsight/state/sessions/"+sessionName(session)+".files.jsonl", func(f string) {
 		if !seen[f] {
 			seen[f] = true
 			out = append(out, f)
@@ -1631,7 +1631,7 @@ func (h *hookCtx) postToolUse() int {
 	for _, f := range h.editedFiles(false) {
 		if h.in.SessionID != "" && !strings.HasPrefix(f, ".hindsight/") {
 			// Remembered so Stop and hs learn can find the commit that fixed this session's files.
-			appendJSONL(h.r.dir("state", "sessions", sessionName(h.in.SessionID)+".files.jsonl"), f)
+			appendJSONL(h.r, ".hindsight/state/sessions/"+sessionName(h.in.SessionID)+".files.jsonl", f)
 		}
 	}
 	for _, f := range h.editedFiles(false) {
@@ -1762,7 +1762,7 @@ func (h *hookCtx) stop() int {
 		}
 		for _, call := range ch.calls {
 			if call.AfterTurn >= c.Turn {
-				appendJSONL(h.r.dir("state", "candidates.jsonl"), Candidate{ID: c.ID, Good: redact(call.Command)})
+				appendJSONL(h.r, ".hindsight/state/candidates.jsonl", Candidate{ID: c.ID, Good: redact(call.Command)})
 				break
 			}
 		}

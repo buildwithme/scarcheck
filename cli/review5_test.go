@@ -435,7 +435,7 @@ func TestStateLinkAtHindsightDir(t *testing.T) {
 	cp := t.TempDir()
 	os.Rename(filepath.Join(tr.root, ".hindsight"), filepath.Join(cp, "h"))
 	os.Symlink(filepath.Join(cp, "h"), filepath.Join(tr.root, ".hindsight"))
-	if err := appendJSONL(filepath.Join(tr.root, ".hindsight", "state", "trusted.jsonl"), trustRecord{"x"}); err == nil {
+	if err := appendJSONL(&Repo{Root: tr.root}, ".hindsight/state/trusted.jsonl", trustRecord{"x"}); err == nil {
 		t.Fatal("wrote through a .hindsight link")
 	}
 	if _, err := os.Stat(filepath.Join(cp, "h", "state", "trusted.jsonl")); err == nil {

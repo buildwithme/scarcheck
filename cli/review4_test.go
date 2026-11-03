@@ -115,8 +115,8 @@ func TestNewLessonSkipsPersonalId(t *testing.T) {
 	fc.put("L-003", map[string]any{"rule": "Mine only", "scope": "personal", "status": "verified"}, 1, "alex@example.com")
 	fc.mu.Unlock()
 	tr.hs(0, "sync")
-	if n := nextLessonNumber(tr.repo()); n != 4 {
-		t.Fatalf("next lesson number %d, want 4", n)
+	if n, err := nextLessonNumber(tr.repo()); err != nil || n != 4 {
+		t.Fatalf("next lesson number %d, %v, want 4", n, err)
 	}
 	// A local L-003 made before that (or by hand) is not sent with the personal lesson's rev.
 	tr.lesson("L-003", "rule: Repo lesson\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [y.lock]\n")

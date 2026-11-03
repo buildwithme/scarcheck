@@ -230,7 +230,11 @@ func (r *Repo) saveLesson(l *Lesson) error {
 // a typo in one lesson must not silently switch off its checks.
 func (r *Repo) loadLessons() ([]*Lesson, error) {
 	var out []*Lesson
-	for _, p := range r.lessonFiles() {
+	files, err := r.lessonFiles()
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range files {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return nil, err
@@ -249,7 +253,7 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 
 // lessonFiles lists .hindsight/lessons/L-*.md, sorted by name. It matches the names itself:
 // filepath.Glob would read the repo path as a pattern, so a path with * ? [ or \ finds nothing.
-func (r *Repo) lessonFiles() []string {
+func (r *Repo) lessonFiles() ([]string, error) {
 	ents, _ := os.ReadDir(r.dir("lessons"))
 	var paths []string
 	for _, e := range ents {
@@ -257,7 +261,7 @@ func (r *Repo) lessonFiles() []string {
 			paths = append(paths, r.dir("lessons", n))
 		}
 	}
-	return paths
+	return paths, nil
 }
 
 func relTo(root, p string) string {

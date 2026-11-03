@@ -470,7 +470,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			u.Out("No lesson candidate to dismiss")
 			return nil, nil
 		}
-		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: c.ID, Dismissed: true})
+		appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: c.ID, Dismissed: true})
 		u.Out("%s Dismissed candidate %s · it is not suggested again", u.sym("✓"), c.ID)
 		return map[string]any{"dismissed": c.ID}, nil
 	}
@@ -616,7 +616,10 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			u.Line("  %-11s %s", "Instead", visibleSource(c.Instead))
 		}
 	}
-	n := nextLessonNumber(r) // before the prompt: no point approving a lesson that cannot be saved
+	n, err := nextLessonNumber(r) // before the prompt: no point approving a lesson that cannot be saved
+	if err != nil {
+		return nil, refusalErr("HS020", "", err)
+	}
 	if n > maxLessonNum {
 		return nil, idCapErr()
 	}
@@ -689,7 +692,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	warnTrust(u, l.ID, r.trust(checks)) // the user saw and approved these commands
 	if cand != nil {
-		appendJSONL(r.dir("state", "candidates.jsonl"), Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
+		appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
 	}
 	u.Out("%s %s verified · %s", u.sym("✓"), l.ID, relTo(r.Root, l.Path))
 	if f.has("compile") {

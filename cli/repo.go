@@ -313,36 +313,25 @@ type Event struct {
 
 func (r *Repo) logEvent(e Event) {
 	e.At = time.Now().UTC()
-	appendJSONL(r.dir("state", "events.jsonl"), e)
+	appendJSONL(r, ".hindsight/state/events.jsonl", e)
 }
 
 // appendJSONL appends one record. State files hold prompt text and commands, so they are
 // private (0600) and the state folder ignores itself even if .hindsight/.gitignore is gone.
 // After a memory stop it writes nothing.
-func appendJSONL(path string, v any) error {
-	if err := memoryStopped(); err != nil {
-		return err
-	}
-	if err := stateLink(path); err != nil {
-		return err
-	}
-	if err := ensureDir(filepath.Dir(path)); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+func appendJSONL(r *Repo, rel string, v any) error {
+	d, err := r.files()
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	f.Chmod(0o600) // a file made before 0600 was the rule is tightened too
 	b, _ := json.Marshal(v)
-	_, err = f.Write(append(b, '\n'))
-	return err
+	return d.appendIn(rel, append(b, '\n'))
 }
 
-// ensureDir creates dir; under .hindsight/state it also drops a "*" .gitignore at the state root.
+// ensureDir creates rel; under .hindsight/state it also drops a "*" .gitignore at the state root.
 // When both are there it writes nothing; otherwise, after a memory stop, it refuses.
-func ensureDir(dir string) error {
+func ensureDir(r *Repo, rel string) error {
+	dir := filepath.Join(r.Root, filepath.FromSlash(rel))
 	if err := stateLink(filepath.Join(dir, "x")); err != nil { // before MkdirAll, which follows links
 		return err
 	}
@@ -370,8 +359,12 @@ func ensureDir(dir string) error {
 }
 
 // readJSONL calls fn for each line that decodes; bad lines are skipped.
-func readJSONL[T any](path string, fn func(T)) {
-	f, err := os.Open(path)
+func readJSONL[T any](r *Repo, rel string, fn func(T)) {
+	d, err := r.files()
+	if err != nil {
+		return
+	}
+	f, err := d.openIn(rel, 64<<20)
 	if err != nil {
 		return
 	}
@@ -388,7 +381,7 @@ func readJSONL[T any](path string, fn func(T)) {
 
 func (r *Repo) events() []Event {
 	var out []Event
-	readJSONL(r.dir("state", "events.jsonl"), func(e Event) { out = append(out, e) })
+	readJSONL(r, ".hindsight/state/events.jsonl", func(e Event) { out = append(out, e) })
 	return out
 }
 
@@ -541,7 +534,7 @@ func short(sha string) string {
 	return sha
 }
 
-func nextLessonNumber(r *Repo) int {
+func nextLessonNumber(r *Repo) (int, error) {
 	n := 0
 	ents, _ := os.ReadDir(r.dir("lessons"))
 	for _, e := range ents {
@@ -566,7 +559,7 @@ func nextLessonNumber(r *Repo) int {
 			}
 		}
 	}
-	return n + 1
+	return n + 1, nil
 }
 
 // insideRoot resolves p (resolveLink) and reports whether the file it names is root or below it,

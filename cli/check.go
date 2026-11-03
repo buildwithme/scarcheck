@@ -736,7 +736,7 @@ type trustRecord struct {
 
 func (r *Repo) trustedCommands() map[string]bool {
 	m := map[string]bool{}
-	readJSONL(r.dir("state", "trusted.jsonl"), func(t trustRecord) {
+	readJSONL(r, ".hindsight/state/trusted.jsonl", func(t trustRecord) {
 		if t.SHA256 != "" {
 			m[t.SHA256] = true
 		}
@@ -749,7 +749,7 @@ func (r *Repo) trust(checks []Check) error {
 	have := r.trustedCommands()
 	for _, c := range checks {
 		if h := commandHash(c.Command); c.Kind() == "command" && h != "" && !have[h] {
-			if err := appendJSONL(r.dir("state", "trusted.jsonl"), trustRecord{h}); err != nil {
+			if err := appendJSONL(r, ".hindsight/state/trusted.jsonl", trustRecord{h}); err != nil {
 				return err
 			}
 			have[h] = true

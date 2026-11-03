@@ -353,7 +353,11 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		if herr != nil {
 			return nil, herr
 		}
-		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(r.lessonFiles()), "lesson", "lessons"))
+		files, err := r.lessonFiles()
+		if err != nil {
+			return nil, refusalErr("HS020", ".hindsight/lessons", err)
+		}
+		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(files), "lesson", "lessons"))
 		u.Hint("Missing a hook? hs hooks status")
 		return map[string]any{"created": false}, nil
 	}
@@ -422,7 +426,7 @@ agent_allow = false
 	if err := writeAtomic(filepath.Join(root, ".hindsight", ".gitignore"), []byte("state/\ncache/\nconfig.local.toml\n"), 0o644); err != nil {
 		return nil, internalErr(err) // without it, prompts and commands in state/ could be committed
 	}
-	if err := ensureDir(filepath.Join(root, ".hindsight", "state")); err != nil {
+	if err := ensureDir(&Repo{Root: root}, ".hindsight/state"); err != nil {
 		return nil, internalErr(err)
 	}
 	u.Out("%s %-12s .hindsight/config.toml, .hindsight/lessons/", u.sym("✓"), "Created")
@@ -440,7 +444,10 @@ agent_allow = false
 				ok = u.Ask(fmt.Sprintf("Import %s from your rules files as drafts?", plural(len(found), "rule", "rules")))
 			}
 			if ok {
-				n := nextLessonNumber(r)
+				n, err := nextLessonNumber(r)
+				if err != nil {
+					return nil, refusalErr("HS020", "", err)
+				}
 				if n+len(found)-1 > maxLessonNum {
 					return nil, idCapErr()
 				}

@@ -286,10 +286,10 @@ func TestStateFilesTightenedAndNotCounted(t *testing.T) {
 	tr.init("claude-code")
 	r := tr.repo()
 	p := r.dir("state", "events.jsonl")
-	ensureDir(filepath.Dir(p))
+	ensureDir(r, ".hindsight/state")
 	os.WriteFile(p, nil, 0o644)
 	os.Chmod(p, 0o644)
-	appendJSONL(p, "x")
+	appendJSONL(r, ".hindsight/state/events.jsonl", "x")
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("events.jsonl is %v, want 0600", fi.Mode().Perm())
 	}
