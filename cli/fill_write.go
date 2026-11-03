@@ -2,24 +2,236 @@ package main
 
 // The fill's list and writes: ls-tree, the name rules, folders, files and submodules.
 
-import "os"
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+)
+
+// unreadTree is git's word for a folder's tree a partial clone does not hold (a --filter=tree:0 clone).
+var unreadTree = regexp.MustCompile(`error: Could not read ([0-9a-f]{40,64})`)
 
 // listTree lists the commit's entries with one runner call: ls-tree -r -z -l --full-tree.
 func listTree(repo, rev string) ([]fillEntry, error) {
-	return nil, nil
+	out, err := runGit(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", rev)
+	if err != nil {
+		switch m := unreadTree.FindStringSubmatch(err.Error()); {
+		case m != nil && exitCode(err) == 1:
+			return nil, fillMissing("the folder with git object " + m[1])
+		case exitCode(err) == 128 && strings.Contains(err.Error(), "fatal: not a tree object"):
+			return nil, fillMissing("the commit's top folder") // rev is a commit, so its own tree is what git cannot read
+		case exitCode(err) == 128:
+			// git dies on a tree it will not list (an empty name), which says the commit is bad, not this machine
+			_, msg, _ := strings.Cut(err.Error(), "exit status 128: ")
+			return nil, fillRefused("git cannot list its files: " + visible(msg))
+		}
+		return nil, err
+	}
+	return parseTreeList(string(out))
+}
+
+// parseTreeList reads ls-tree -z output: each record ends with a NUL, so a last one without is cut short.
+func parseTreeList(out string) ([]fillEntry, error) {
+	recs := strings.Split(out, "\x00")
+	if last := recs[len(recs)-1]; last != "" {
+		return nil, fillRefused("git listed an entry Hindsight cannot read: " + visible(last))
+	}
+	entries := make([]fillEntry, 0, len(recs)-1)
+	for _, rec := range recs[:len(recs)-1] {
+		e, err := parseTreeRecord(rec)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, nil
+}
+
+// parseTreeRecord reads "<mode> SP <type> SP <object> SP+ <size> TAB <path>"; the path may hold any byte but NUL.
+func parseTreeRecord(rec string) (fillEntry, error) {
+	bad := func() (fillEntry, error) {
+		return fillEntry{}, fillRefused("git listed an entry Hindsight cannot read: " + visible(rec))
+	}
+	meta, path, ok := strings.Cut(rec, "\t")
+	mode, rest, ok1 := strings.Cut(meta, " ")
+	typ, rest, ok2 := strings.Cut(rest, " ")
+	obj, rest, ok3 := strings.Cut(rest, " ")
+	size := strings.TrimLeft(rest, " ")
+	if !ok || !ok1 || !ok2 || !ok3 || !fullObjectID.MatchString(obj) || size == "" {
+		return bad()
+	}
+	e := fillEntry{mode: mode, typ: typ, obj: obj, size: -1, path: path}
+	switch {
+	case mode == "160000" && typ == "commit" && size == "-":
+		return e, nil
+	case (mode == "100644" || mode == "100755" || mode == "120000") && typ == "blob":
+		if size == "BAD" {
+			return fillEntry{}, fillMissing(visible(path))
+		}
+		n, err := strconv.ParseInt(size, 10, 64)
+		if err != nil || strings.Trim(size, "0123456789") != "" {
+			return bad() // ParseInt alone takes a sign
+		}
+		e.size = n
+		return e, nil
+	case mode != "100644" && mode != "100755" && mode != "120000" && mode != "160000":
+		return fillEntry{}, fillRefused("it holds an entry of a kind Hindsight does not write (mode " + visible(mode) + "): " + visible(path))
+	}
+	return bad()
 }
 
 // checkNames refuses names that could act as a repo or leave the folder, and skips .hg entries.
 func checkNames(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
-	return entries, nil
+	kept := make([]fillEntry, 0, len(entries))
+	for _, e := range entries {
+		hg := false
+		for _, part := range strings.Split(e.path, "/") {
+			switch {
+			case part == "" || part == "." || part == "..":
+				return nil, fillRefused("it holds a path with an empty, . or .. part: " + visible(e.path))
+			case likeGit(part):
+				return nil, fillRefused("it holds a file named like .git: " + visible(e.path))
+			case foldName(part) == ".hg":
+				hg = true
+			}
+		}
+		if hg {
+			skips.hg = append(skips.hg, e.path)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept, nil
+}
+
+// likeGit is a name part HFS+ or NTFS could take for .git: .git or git~1, then dots and spaces, then the end or an NTFS stream.
+func likeGit(part string) bool {
+	p := foldName(part)
+	for _, pre := range []string{".git", "git~1"} {
+		if rest, ok := strings.CutPrefix(p, pre); ok {
+			rest = strings.TrimLeft(rest, ". ")
+			if rest == "" || rest[0] == ':' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// foldName drops the characters HFS+ ignores in names and lowers ASCII letters only; other bytes stay as they are.
+func foldName(part string) string {
+	b := make([]byte, 0, len(part))
+	for i := 0; i < len(part); {
+		r, n := utf8.DecodeRuneInString(part[i:])
+		if !(r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff) {
+			for _, c := range []byte(part[i : i+n]) {
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				b = append(b, c)
+			}
+		}
+		i += n
+	}
+	return string(b)
 }
 
 // writeFill makes wt, opens the root on it, then writes folders, files and submodules (links come later).
 func writeFill(f *fill, entries []fillEntry) error {
-	if err := os.Mkdir(f.dir, 0o755); err != nil {
+	if err := fillStep(f); err != nil {
 		return err
 	}
-	var err error
-	f.wt, err = os.OpenRoot(f.dir)
-	return err
+	if err := os.Mkdir(f.dir, 0o755); err != nil {
+		return fillMachine("the folder for the files cannot be made: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+	}
+	if err := fillStep(f); err != nil {
+		return err
+	}
+	wt, err := os.OpenRoot(f.dir)
+	if err != nil {
+		return fillMachine("the folder for the files cannot be opened: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+	}
+	f.wt = wt
+	for _, e := range entries {
+		if e.mode == "120000" {
+			continue
+		}
+		parts := strings.Split(e.path, "/")
+		for i := 1; i < len(parts); i++ {
+			if err := f.mkdir(strings.Join(parts[:i], "/")); err != nil {
+				return err
+			}
+		}
+		var err error
+		if e.mode == "160000" {
+			// a submodule's folder stays out of made, so a second entry by its name is refused and nothing lands in it
+			if err = fillStep(f); err == nil {
+				err = writeErr(f.wt.Mkdir(e.path, 0o755), e.path)
+			}
+		} else {
+			err = f.writeFile(e)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mkdir makes one folder of the fill once; "exists" on a folder the fill did not make is two names the disk merged.
+func (f *fill) mkdir(dir string) error {
+	if f.made[dir] {
+		return nil
+	}
+	if err := fillStep(f); err != nil {
+		return err
+	}
+	if err := f.wt.Mkdir(dir, 0o755); err != nil {
+		return writeErr(err, dir)
+	}
+	f.made[dir] = true
+	return nil
+}
+
+// writeFile writes one blob as 0644 or 0755, whatever other bits the tree names, never through a link or over a file.
+func (f *fill) writeFile(e fillEntry) error {
+	b, err := f.blob(e.path)
+	if err != nil {
+		return err
+	}
+	perm := os.FileMode(0o644)
+	if e.mode == "100755" {
+		perm = 0o755
+	}
+	if err := fillStep(f); err != nil {
+		return err
+	}
+	w, err := f.wt.OpenFile(e.path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, perm)
+	if err != nil {
+		return writeErr(err, e.path)
+	}
+	_, err = w.Write(b)
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	return writeErr(err, e.path)
+}
+
+// writeErr names who is at fault for a failed write: the commit for a name the disk merged or refuses, else this machine.
+func writeErr(err error, path string) error {
+	var n syscall.Errno
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return fillRefused("two names in this commit are the same on this disk: " + visible(path))
+	case errors.As(err, &n) && (n == syscall.EILSEQ || n == syscall.ENAMETOOLONG || n == syscall.EINVAL):
+		return fillRefused("this disk refuses a name in it (" + n.Error() + "): " + visible(path))
+	}
+	return fillMachine("writing "+visible(path)+" failed: "+errnoText(err), "Free some disk space, or set TMPDIR to a folder you can write to")
 }
