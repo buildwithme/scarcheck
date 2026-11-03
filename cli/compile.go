@@ -256,17 +256,17 @@ func markFailing(r *Repo, ls []*Lesson) error {
 	return nil
 }
 
-// firstPlace names the first finding for the terminal; the file name is the repo's, so it is
-// shown with visible escapes.
+// firstPlace names the first finding. It is the repo's text, kept raw for --json (a lesson's
+// note); print sites escape it with visible.
 func firstPlace(fs []Finding) string {
 	f := fs[0]
 	if f.Line > 0 {
-		return fmt.Sprintf("%s:%d", visible(f.File), f.Line)
+		return fmt.Sprintf("%s:%d", f.File, f.Line)
 	}
 	if f.File != "" {
-		return visible(f.File) + " exists"
+		return f.File + " exists"
 	}
-	return visible(f.Message)
+	return f.Message
 }
 
 // rank orders lessons for the budget: repeats caught in 90 days, then scope, then age.
@@ -354,20 +354,17 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		if st, err := os.Stat(filepath.Join(r.Root, ".clinerules")); t.name == "cline" && err == nil && !st.IsDir() {
 			t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
 		}
-		path := filepath.Join(r.Root, t.file)
-		key := followLink(path) // a dangling link is keyed by the file it will create
-		if real, err := filepath.EvalSymlinks(path); err == nil {
-			key = real
-		}
-		if !insideRoot(r.Root, key) {
-			return outsideRepoErr(t.file, key)
+		// A dangling link is keyed by the file it will create.
+		key, herr := repoFile(r.Root, filepath.Join(r.Root, t.file), t.file)
+		if herr != nil {
+			return herr
 		}
 		if first, dup := seen[key]; dup {
 			rows = append(rows, row{file: t.file, sameAs: first})
 			continue
 		}
 		seen[key] = t.file
-		oldB, err := os.ReadFile(path)
+		oldB, err := os.ReadFile(key)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return &HSError{Code: "HS020", Exit: 1, Message: t.file + " cannot be read, so it was not changed",
 				Why: err.Error(), Fix: []string{"Fix its permissions, then hs compile"}}
@@ -425,7 +422,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			if caught[l.ID] == 0 && !g.verbose {
 				continue
 			}
-			u.Line("  %s  %s  %d caught · %s", l.ID, l.Rule, caught[l.ID], l.Scope)
+			u.Line("  %s  %s  %d caught · %s", l.ID, visible(l.Rule), caught[l.ID], visible(l.Scope))
 			shown++
 		}
 		if rest := len(dropped) - shown; rest > 0 {
@@ -433,7 +430,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		}
 	}
 	heldLine := func(l *Lesson, sym string) string {
-		return fmt.Sprintf("%s Held back %s %s · hs lessons show %s", sym, l.ID, l.Note, l.ID)
+		return fmt.Sprintf("%s Held back %s %s · hs lessons show %s", sym, l.ID, visible(l.Note), l.ID)
 	}
 
 	if o.dryRun {
@@ -463,7 +460,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			u.Out("%s %s  in %s", sym, id, plural(n, "file", "files"))
 		}
 		for _, l := range held {
-			u.Out("%s %s  held back    %s · hs lessons show %s", u.sym("⇄"), l.ID, l.Note, l.ID)
+			u.Out("%s %s  held back    %s · hs lessons show %s", u.sym("⇄"), l.ID, visible(l.Note), l.ID)
 		}
 		overBudget()
 		nfiles := len(writes)
@@ -570,6 +567,6 @@ func cmdCompile(g *Global, args []string) (any, *HSError) {
 // outsideRepoErr refuses a write through a link that leaves the repo: a committed link
 // must not let hs compile or hs hooks install change a file elsewhere on the machine.
 func outsideRepoErr(file, target string) *HSError {
-	return &HSError{Code: "HS020", Exit: 1, Message: file + " links outside this repo, so it was not changed",
-		Why: "It points to " + tilde(target) + ".", Fix: []string{"Replace the link with a file, or point it inside the repo"}}
+	return &HSError{Code: "HS020", Exit: 1, Message: visible(file) + " links outside this repo, so it was not changed",
+		Why: "It points to " + visible(tilde(target)) + ".", Fix: []string{"Replace the link with a file, or point it inside the repo"}}
 }

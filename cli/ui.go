@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -230,12 +231,25 @@ func shown(s string) string {
 
 // visible shows text a repo chose (a path, a ref or file name, a commit subject, a config value,
 // git's stderr) with each control or hidden character written as an escape: \n, \r, \t, \x1b for
-// C0, DEL and C1, ​ for format and other hidden characters (hiddenRune), \xff for a byte that
-// is not UTF-8. So it cannot drive the terminal or start a line, and no character goes missing.
-func visible(s string) string { return escapeHidden(s, false) }
+// C0, DEL and C1, \u200b for format and other hidden or blank characters (hiddenRune,
+// blankRune), \xff for a byte that is not UTF-8, and \\ for a backslash, so a typed "\u200b" is
+// not taken for the character. So it cannot drive the terminal or start a line, and no character
+// goes missing. Apply it once: a second pass doubles each backslash.
+func visible(s string) string { return escapeHidden(s, false, true) }
 
-// visibleSource is visible for a source line, where a tab stays a tab.
-func visibleSource(s string) string { return escapeHidden(s, true) }
+// visibleSource is visible for a source line, where a tab stays a tab and a backslash stays one.
+func visibleSource(s string) string { return escapeHidden(s, true, false) }
+
+// guarded is what PrintError and Warn apply to every line: text built without visible still
+// cannot drive the terminal, and text built with it shows unchanged (a backslash is left alone).
+func guarded(s string) string { return escapeHidden(s, false, false) }
+
+// blankRune: characters a terminal draws as nothing that hiddenRune, which the server shares,
+// lets through: Hangul fillers, the Braille blank, Mongolian variation selectors and the other
+// default-ignorable code points.
+func blankRune(r rune) bool {
+	return r == 0x2800 || r >= 0x180b && r <= 0x180f || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+}
 
 // visibleLines is visible for each line of multi-line text, like an error's Why.
 func visibleLines(s string) string {
@@ -246,13 +260,15 @@ func visibleLines(s string) string {
 	return strings.Join(ls, "\n")
 }
 
-func escapeHidden(s string, tabs bool) string {
+func escapeHidden(s string, tabs, backslash bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == utf8.RuneError && n == 1:
 			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case r == '\\' && backslash:
+			b.WriteString(`\\`)
 		case r == '\t' && tabs:
 			b.WriteByte('\t')
 		case r == '\n':
@@ -263,9 +279,9 @@ func escapeHidden(s string, tabs bool) string {
 			b.WriteString(`\t`)
 		case r < 0x20 || r >= 0x7f && r < 0xa0:
 			fmt.Fprintf(&b, `\x%02x`, r)
-		case hiddenRune(r) && r > 0xffff:
+		case (hiddenRune(r) || blankRune(r)) && r > 0xffff:
 			fmt.Fprintf(&b, `\U%08x`, r)
-		case hiddenRune(r):
+		case hiddenRune(r) || blankRune(r):
 			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			b.WriteString(s[i : i+n])
@@ -281,9 +297,13 @@ func (u *UI) Warn(headline, why string) {
 	if u.json {
 		return
 	}
-	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+visible(headline)))
+	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+guarded(headline)))
 	if why != "" {
-		fmt.Fprintln(u.err, u.text("  "+visibleLines(why)))
+		ls := strings.Split(why, "\n")
+		for i, l := range ls {
+			ls[i] = guarded(l)
+		}
+		fmt.Fprintln(u.err, u.text("  "+strings.Join(ls, "\n")))
 	}
 }
 
@@ -303,23 +323,24 @@ func (u *UI) PrintError(e *HSError) {
 	if u.json {
 		return
 	}
-	// Only Why may hold more than one line; a newline anywhere else is shown as \n.
+	// Only Why may hold more than one line; a newline anywhere else is shown as \n. Repo text in a
+	// Why is escaped (visible) where the Why is built, so it cannot add a line.
 	w := u.err
-	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(visible(e.Message))))
+	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(guarded(e.Message))))
 	for _, l := range strings.Split(e.Why, "\n") {
 		if l != "" {
-			fmt.Fprintln(w, u.text("  "+visible(l)))
+			fmt.Fprintln(w, u.text("  "+guarded(l)))
 		}
 	}
 	for _, f := range e.Fix {
-		fmt.Fprintln(w, u.text(u.sym("›")+" "+visible(f)))
+		fmt.Fprintln(w, u.text(u.sym("›")+" "+guarded(f)))
 	}
 	if e.Code == "" {
 		return
 	}
 	ref := fmt.Sprintf("%s · exit %d", e.Code, e.Exit)
 	if e.Note != "" {
-		ref = visible(e.Note) + " · " + ref
+		ref = guarded(e.Note) + " · " + ref
 	}
 	fmt.Fprintln(w, u.text("  "+u.dim(ref)))
 }

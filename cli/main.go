@@ -111,6 +111,9 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		}
 	}
 	hookCall = name == "hook"
+	if hookCall {
+		gitBinary() // found before the hook's clock starts, so a slow search is not taken for no git
+	}
 	setHookRun(hookCall)
 	defer setHookRun(false)
 	if name == "version" {
@@ -284,8 +287,12 @@ func internalErr(err error) *HSError {
 	return crash("", err.Error(), debug.Stack())
 }
 
-// crash writes a local report and returns HS099. Nothing is sent.
+// crash writes a local report and returns HS099. Nothing is sent. After a memory stop it writes
+// nothing and returns the memory error, which is what ended the command.
 func crash(where, msg string, stack []byte) *HSError {
+	if memoryStopped() != nil {
+		return memoryErr()
+	}
 	dir := filepath.Join(os.Getenv("HOME"), ".cache", "hindsight")
 	if d, err := os.UserCacheDir(); err == nil {
 		dir = filepath.Join(d, "hindsight")
@@ -293,9 +300,9 @@ func crash(where, msg string, stack []byte) *HSError {
 	path := filepath.Join(dir, "crash-"+time.Now().Format("2006-01-02T150405")+".txt")
 	os.MkdirAll(dir, 0o755)
 	report := fmt.Sprintf("hindsight %s\ncommand: %s\nerror: %s\n\n%s", version, where, msg, stack)
-	why := msg
+	why := visible(msg)
 	if where != "" {
-		why = where + ": " + msg
+		why = where + ": " + why
 	}
 	if os.WriteFile(path, []byte(report), 0o644) == nil {
 		why += "\nA report is at " + tilde(path) + ". Nothing was sent."

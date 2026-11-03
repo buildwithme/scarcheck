@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -122,7 +121,7 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		if rr := []rune(rule); len(rr) > 44 {
 			rule = string(rr[:43]) + "…"
 		}
-		u.Result("%-6s %s %-9s %-9s %6s  %s", l.ID, u.sym(stateSym[l.State]), l.State, trunc(scope, 9), c, rule)
+		u.Result("%-6s %s %-9s %-9s %6s  %s", l.ID, u.sym(stateSym[l.State]), l.State, trunc(visible(scope), 9), c, visible(rule))
 		rows = append(rows, map[string]any{"id": l.ID, "state": l.State, "scope": l.Scope, "caught": caught[l.ID], "rule": l.Rule, "note": l.Note})
 	}
 	parts := []string{fmt.Sprintf("%d apply here", len(out))}
@@ -160,12 +159,13 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	if scope == "repo" {
 		scope = "repo " + r.Cfg.Repo
 	}
-	u.Result("%s · %s %s · %s", l.ID, u.sym(stateSym[l.State]), l.State, scope)
-	u.Result("%s", l.Rule)
+	u.Result("%s · %s %s · %s", l.ID, u.sym(stateSym[l.State]), l.State, visible(scope))
+	u.Result("%s", visible(l.Rule))
 	if l.Note != "" {
-		u.Result("%s held back: %s", u.sym("!"), l.Note)
+		u.Result("%s held back: %s", u.sym("!"), visible(l.Note))
 	}
 	u.Result("")
+	// field prints v line by line; callers escape the repo's text in v (visible, visibleLines).
 	field := func(k, v string) {
 		for i, ln := range strings.Split(v, "\n") {
 			if i == 0 {
@@ -176,10 +176,10 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		}
 	}
 	if w := l.Why(); w != "" {
-		field("why", w)
+		field("why", visibleLines(w))
 	}
 	if fx := l.Fix(); fx != "" {
-		field("fix", fx)
+		field("fix", visibleLines(fx))
 	}
 	for i, c := range l.Checks {
 		k, where := "checks", "pre-commit, CI"
@@ -191,14 +191,14 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		if i > 0 && k == "checks" {
 			k = ""
 		}
-		field(k, fmt.Sprintf("%-14s %s  %s", c.Kind(), c.Arg(), where))
+		field(k, fmt.Sprintf("%-14s %s  %s", c.Kind(), visible(c.Arg()), where))
 	}
 	for i, c := range l.ProposedChecks {
 		k := "proposed"
 		if i > 0 {
 			k = ""
 		}
-		field(k, fmt.Sprintf("%-14s %s  never runs until verified", c.Kind(), c.Arg()))
+		field(k, fmt.Sprintf("%-14s %s  never runs until verified", c.Kind(), visible(c.Arg())))
 	}
 	if p := l.Proof; p != nil {
 		when := p.VerifiedAt
@@ -209,15 +209,15 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		if before == "" {
 			before = p.After.Commit + "^"
 		}
-		field("proof", fmt.Sprintf("%s %s fails · %s %s passes · verified %s", u.sym("✗"), before, u.sym("✓"), p.After.Commit, when))
+		field("proof", fmt.Sprintf("%s %s fails · %s %s passes · verified %s", u.sym("✗"), visible(before), u.sym("✓"), visible(p.After.Commit), visible(when)))
 	}
 	var ev []string
 	for _, e := range l.Evidence {
 		if e.Commit != "" {
-			ev = append(ev, "commit "+e.Commit)
+			ev = append(ev, "commit "+visible(e.Commit))
 		}
 		if e.Correction != "" {
-			ev = append(ev, e.Correction)
+			ev = append(ev, visible(e.Correction))
 		}
 	}
 	if len(ev) > 0 {
@@ -240,11 +240,11 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	if l.ReviewAfter != "" {
 		by += " · review after " + l.ReviewAfter
 	}
-	field("by", by)
+	field("by", visible(by))
 	if l.ArchivedReason != "" {
-		field("archived", l.ArchivedReason)
+		field("archived", visible(l.ArchivedReason))
 	}
-	field("file", relTo(r.Root, l.Path))
+	field("file", visible(relTo(r.Root, l.Path)))
 	return map[string]any{"id": l.ID, "state": l.State, "rule": l.Rule, "scope": l.Scope, "checks": l.Checks,
 		"proposed_checks": nonNil(l.ProposedChecks), "proof": l.Proof, "evidence": nonNil(l.Evidence), "caught": n,
 		"review_after": l.ReviewAfter, "file": relTo(r.Root, l.Path)}, nil
@@ -272,7 +272,7 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 		if err := r.saveLesson(l); err != nil {
 			return nil, internalErr(err)
 		}
-		u.Out("%s Archived %s %s", u.sym("✓"), l.ID, l.Rule)
+		u.Out("%s Archived %s %s", u.sym("✓"), l.ID, visible(l.Rule))
 		u.Out("  Leaves rules files at the next compile, checks stop.")
 		u.Hint("Undo: hs lessons restore %s", l.ID)
 		return lessonData(l), nil
@@ -336,13 +336,9 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		return nil, notBuilt("hs init --link (needs sign-in)")
 	}
 	u := g.ui
-	root, err := gitRoot(g.dir)
-	var herr *HSError
-	if errors.As(err, &herr) {
-		return nil, herr // no usable git
-	}
-	if err != nil {
-		return nil, errNotGit(g.dir)
+	root, herr := repoRoot(g.dir)
+	if herr != nil {
+		return nil, herr
 	}
 	if fileExists(filepath.Join(root, ".hindsight", "config.toml")) {
 		r, herr := openRepo(root)
@@ -350,7 +346,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 			return nil, herr
 		}
 		n, _ := filepath.Glob(r.dir("lessons", "L-*.md"))
-		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), tilde(root), plural(len(n), "lesson", "lessons"))
+		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(n), "lesson", "lessons"))
 		u.Hint("Missing a hook? hs hooks status")
 		return map[string]any{"created": false}, nil
 	}
@@ -358,7 +354,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	if ref, err := git(root, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 		branch = strings.TrimPrefix(ref, "refs/heads/")
 	}
-	u.Out("%s %-12s %s · %s", u.sym("✓"), "Git repo", tilde(root), branch)
+	u.Out("%s %-12s %s · %s", u.sym("✓"), "Git repo", visible(tilde(root)), visible(branch))
 
 	var targets, names []string
 	if t := f.str("targets", ""); t != "" {

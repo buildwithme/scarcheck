@@ -444,9 +444,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	if cr.readErr != nil {
 		return nil, internalErr(cr.readErr)
 	}
-	for _, f := range cr.tooBig {
-		g.ui.Warn(f+" was not checked: it is over "+sizeText(gitOutCap), "Hindsight reads files up to "+sizeText(gitOutCap)+"; a bigger one is skipped, like a binary file.")
-	}
+	warnTooBig(g.ui, cr.tooBig)
 	elapsed := time.Since(start)
 	if cr.staged {
 		for _, fd := range cr.findings {
@@ -468,7 +466,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		if ci {
 			fix = "Review the lesson in a pull request and commit it: --ci runs only lessons committed at HEAD"
 		}
-		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped", "Command: "+s.Reason+"\n"+fix)
+		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped", "Command: "+visible(s.Reason)+"\n"+fix)
 	}
 	data["untrusted"] = nonNil(cr.untrusted)
 	if ci {
@@ -561,6 +559,13 @@ func writeStepSummary(fs []Finding, stats string) {
 	}
 }
 
+// warnTooBig names the files a check skipped for being over the batch reader's cap.
+func warnTooBig(u *UI, files []string) {
+	for _, f := range files {
+		u.Warn(visible(f)+" was not checked: it is over "+sizeText(gitOutCap), "Hindsight reads files up to "+sizeText(gitOutCap)+"; a bigger one is skipped, like a binary file.")
+	}
+}
+
 // warnTrust says when a trust record could not be written, so the next check's
 // "has not run before" is not a surprise.
 func warnTrust(u *UI, id string, err error) {
@@ -571,7 +576,7 @@ func warnTrust(u *UI, id string, err error) {
 	if errors.Is(err, errStateLink) {
 		fix = "Delete the link, then run hs lessons verify " + id
 	}
-	u.Warn("This machine could not record that you trust the command", err.Error()+"\n"+fix)
+	u.Warn("This machine could not record that you trust the command", visible(err.Error())+"\n"+fix)
 }
 
 // unreviewedLessons lists lesson files that are untracked, ignored or differ from HEAD.
@@ -736,14 +741,20 @@ func printFindings(u *UI, fs []Finding) {
 				if src == "\x00" {
 					continue
 				}
-				u.Result("  %5d │ %s", f.Line-1+k, visibleSource(src))
+				n := f.Line - 1 + k
+				// A CRLF file's \r and the BOM that starts a file are not shown.
+				ln := strings.TrimSuffix(src, "\r")
+				cut := 0
+				if n == 1 && strings.HasPrefix(ln, "\ufeff") {
+					ln, cut = ln[len("\ufeff"):], len("\ufeff")
+				}
+				u.Result("  %5d │ %s", n, visibleSource(ln))
 				if k == 1 {
 					// The caret sits under the match as shown, escapes included.
-					rs := []rune(src)
-					from := min(f.Column-1, len(rs))
-					to := min(max(f.EndColumn-1, from), len(rs))
-					pad := utf8.RuneCountInString(visibleSource(string(rs[:from])))
-					width := utf8.RuneCountInString(visibleSource(string(rs[from:to])))
+					from := min(max(byteAt(src, f.Column-1)-cut, 0), len(ln))
+					to := min(max(byteAt(src, f.EndColumn-1)-cut, from), len(ln))
+					pad := utf8.RuneCountInString(visibleSource(ln[:from]))
+					width := utf8.RuneCountInString(visibleSource(ln[from:to]))
 					u.Result("        │ %s%s", strings.Repeat(" ", pad), u.paint(roleFail, strings.Repeat("^", max(1, width))))
 				}
 			}
@@ -753,6 +764,17 @@ func printFindings(u *UI, fs []Finding) {
 		}
 		u.Result("")
 	}
+}
+
+// byteAt is the byte offset of character n in s, a byte that is not UTF-8 counted as one
+// character, as grepFile counts columns.
+func byteAt(s string, n int) int {
+	i := 0
+	for ; n > 0 && i < len(s); n-- {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return i
 }
 
 // inAgentShell is true under an agent's shell tool: Claude Code sets CLAUDE_CODE_CHILD_SESSION=1

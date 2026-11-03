@@ -29,19 +29,20 @@ import (
 )
 
 const (
-	gitCallTimeout  = 10 * time.Second // each call outside a hook run
-	gitBatchTimeout = 60 * time.Second // the batch reader outside a hook run
-	hookGitBudget   = 2 * time.Second  // all git calls of one hs hook run together
-	maxConfigNames  = 256              // filter drivers and config hooks together; more would grow the environment past what macOS allows
+	gitCallTimeout = 10 * time.Second // each call outside a hook run
+	hookGitBudget  = 2 * time.Second  // all git calls of one hs hook run together
+	maxConfigNames = 256              // filter drivers and config hooks together; more would grow the environment past what macOS allows
 )
 
 // Test seams: production code never changes them.
 var (
-	gitOutCap      = 64 << 20 // stdout per call, and per object for the batch reader
-	gitSmallOutCap = 64 << 10 // stdout of the calls that print a line or a few (gitOutCapFor)
-	gitErrCap      = 64 << 10
-	gitCandidates  = defaultGitCandidates
-	gitStarted     func(*exec.Cmd) // called for every git process started
+	gitBatchTimeout     = 60 * time.Second // the batch reader outside a hook run
+	gitOutCap           = 64 << 20         // stdout per call, and per object for the batch reader
+	gitSmallOutCap      = 64 << 10         // stdout of the calls that print a line or a few (gitOutCapFor)
+	gitErrCap           = 64 << 10
+	gitCandidates       = defaultGitCandidates
+	gitStarted          func(*exec.Cmd) // called for every git process started
+	versionCheckStarted func()          // called before each git version check
 )
 
 // --- hook budget ---
@@ -70,20 +71,6 @@ func hookTimeUp() bool {
 	return !hook.IsZero() && !time.Now().Before(hook)
 }
 
-// gitTimeLimit is the time a call gets: the hook's budget in a hook run.
-func gitTimeLimit(batch bool) time.Duration {
-	gitModeMu.Lock()
-	hook := !hookDeadline.IsZero()
-	gitModeMu.Unlock()
-	switch {
-	case hook:
-		return hookGitBudget
-	case batch:
-		return gitBatchTimeout
-	}
-	return gitCallTimeout
-}
-
 // gitStopped is HS002 for a call the runner stopped at its deadline or its output cap: a fact
 // about this repo (huge, slow or broken), not a bug in hs.
 func gitStopped(name, cause string) *HSError {
@@ -92,8 +79,20 @@ func gitStopped(name, cause string) *HSError {
 		Fix: []string{"Look for what makes git slow or its output huge in this repo, like a huge index or a hanging file in .git"}}
 }
 
+// gitTimeErr is HS002 for a call past its deadline: in a hook run, the hook's budget for all
+// its git calls together ran out, which says nothing about this one call.
 func gitTimeErr(name string, batch bool) *HSError {
-	return gitStopped(name, fmt.Sprintf("git took longer than %g s", gitTimeLimit(batch).Seconds()))
+	gitModeMu.Lock()
+	hook := !hookDeadline.IsZero()
+	gitModeMu.Unlock()
+	d := gitCallTimeout
+	switch {
+	case hook:
+		return gitStopped(name, fmt.Sprintf("the hook's %g s for git ran out", hookGitBudget.Seconds()))
+	case batch:
+		d = gitBatchTimeout
+	}
+	return gitStopped(name, fmt.Sprintf("git took longer than %g s", d.Seconds()))
 }
 
 func gitSizeErr(name string, limit int) *HSError {
@@ -251,6 +250,9 @@ func statOf(fi fs.FileInfo) (*syscall.Stat_t, bool) {
 }
 
 func gitVersionCheck(bin string) string {
+	if versionCheckStarted != nil {
+		versionCheckStarted()
+	}
 	out, err := gitExec(bin, "/", nil, []string{"version"}, []string{"version"}, gitConfig(nil), "", false)
 	if err != nil {
 		return err.Error()
@@ -410,8 +412,10 @@ func gitRepoOf(dir string) (gitRepo, error) {
 	if !sameFile(got[2], r.common) {
 		return gitRepo{}, refuseRepo(fmt.Sprintf("git reads the common dir %s, not %s", tilde(got[2]), tilde(r.common)))
 	}
+	// Keyed by the top too: a command started in a subfolder runs its later calls at the top, and
+	// those must not walk again with a fresh budget.
 	gitCacheMu.Lock()
-	gitRepos[dir] = r
+	gitRepos[dir], gitRepos[r.top] = r, r
 	gitCacheMu.Unlock()
 	return r, nil
 }
@@ -1118,8 +1122,8 @@ func watchMemory(p *os.Process) *memWatch {
 
 // run kills git (SIGKILL) above the limit, and on any read error: the guard fails closed. A read
 // that fails because Wait has already reaped git stays quiet, since Kill then returns
-// os.ErrProcessDone. On Linux 5.4 and later Go signals through a pidfd; older kernels have the
-// same reap race as macOS. On macOS Go cannot wait for git to become waitable without reaping it
+// os.ErrProcessDone. With Go 1.23 or later on Linux 5.4 or later, Go signals through a pidfd;
+// otherwise the same reap race as macOS. On macOS Go cannot wait for git to become waitable without reaping it
 // (os/wait_unimp.go, Go issue 13987), so a Kill that races the reap could, in a very unlikely
 // case, signal a process that took git's pid since.
 func (w *memWatch) run(p *os.Process) {

@@ -50,6 +50,9 @@ var errOutsideRepo = errors.New("not inside a git repository")
 // passed; the hook says so instead of blaming git.
 const repoCheckSlow = "the repo check took too long"
 
+// repoWalkStarted is called for every repo walk findRepo starts (a test seam).
+var repoWalkStarted func(dir string)
+
 // repoWalk is one find: start is the folder hs runs in, and left counts down maxRepoEntries.
 type repoWalk struct {
 	start string
@@ -82,6 +85,9 @@ func sub(dir, name string) string {
 // findRepo is section 2: from dir, made absolute and links resolved, up to the first folder that
 // decides.
 func findRepo(dir string) (foundRepo, error) {
+	if repoWalkStarted != nil {
+		repoWalkStarted(dir)
+	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return foundRepo{}, errOutsideRepo

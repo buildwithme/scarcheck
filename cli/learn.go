@@ -40,10 +40,11 @@ func worktree(root, rev string) (dir string, done func(), err error) {
 }
 
 // evalAt runs code checks against a commit: blobs from the object database, commands in a worktree.
-func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, error) {
+// It also returns the files skipped for being over the batch reader's cap.
+func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string, error) {
 	tree, err := commitTree(r.Root, rev)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tree.Close()
 	files, _ := tree.Files()
@@ -56,24 +57,24 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, error) {
 		if c.Kind() == "command" {
 			dir, done, err := worktree(r.Root, rev)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			cr.dir = dir
 			fs, err := evalCheck(c, l, cr)
 			done()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			out = append(out, fs...)
 			continue
 		}
 		fs, err := evalCheck(c, l, cr)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, fs...)
 	}
-	return out, nil
+	return out, cr.tooBig, nil
 }
 
 type replay struct {
@@ -96,29 +97,40 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *
 		}
 	}
 	tmp := *l
+	warned := map[string]bool{}
+	tooBig := func(files []string) {
+		for _, f := range files {
+			if !warned[f] {
+				warned[f] = true
+				warnTooBig(u, []string{f})
+			}
+		}
+	}
 	before, _ := git(r.Root, "rev-parse", "--short=7", rp.before) // "abc^" is shown as the parent sha
 	proof := &Proof{Before: ProofStep{Commit: before}, After: ProofStep{Commit: short(rp.after)},
 		VerifiedAt: time.Now().UTC().Format(time.RFC3339), HS: version}
 	if len(code) > 0 {
-		bf, err := evalAt(r, &tmp, code, rp.before)
+		bf, big, err := evalAt(r, &tmp, code, rp.before)
 		if err != nil {
 			return nil, cantRunErr(l, err)
 		}
+		tooBig(big)
 		if len(bf) == 0 {
 			u.Line("  %s %-9s check passes, but it must fail here", u.sym("✗"), rp.label)
 			return nil, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the check does not catch the mistake",
 				Why: "Before the fix it finds nothing, so it would miss a repeat too."}
 		}
-		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, firstPlace(bf))
-		af, err := evalAt(r, &tmp, code, rp.after)
+		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, visible(firstPlace(bf)))
+		af, big, err := evalAt(r, &tmp, code, rp.after)
 		if err != nil {
 			return nil, cantRunErr(l, err)
 		}
+		tooBig(big)
 		if len(af) > 0 {
 			u.Line("  %s %-9s check fails, but it must pass here", u.sym("✗"), short(rp.after))
 			return nil, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
 				Why: fmt.Sprintf("It matches %s the fix kept, like %s.\nA check that fails on good code would block your team for nothing.",
-					plural(len(af), "place", "places"), firstPlace(af))}
+					plural(len(af), "place", "places"), visible(firstPlace(af)))}
 		}
 		u.Line("  %s %-9s check passes", u.sym("✓"), short(rp.after))
 		proof.Before.Result, proof.After.Result = "fail", "pass"
@@ -146,16 +158,17 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, *
 		u.Line("  %s %-9s blocks %q%s", u.sym("✓"), "guard", rp.bad, allows)
 	}
 	if len(code) > 0 && hasHead(r.Root) {
-		hf, err := evalAt(r, &tmp, code, "HEAD")
+		hf, big, err := evalAt(r, &tmp, code, "HEAD")
 		if err != nil {
 			return nil, cantRunErr(l, err)
 		}
+		tooBig(big)
 		if len(hf) == 0 {
 			u.Line("  %s %-9s check passes · 0 existing violations", u.sym("✓"), "HEAD")
 		} else {
 			// shortcut: no baseline.json yet; the lesson is held back as failing until HEAD is clean.
 			u.Line("  %s %-9s %s, like %s · held back from rules files until fixed", u.sym("!"), "HEAD",
-				plural(len(hf), "existing violation", "existing violations"), firstPlace(hf))
+				plural(len(hf), "existing violation", "existing violations"), visible(firstPlace(hf)))
 		}
 	}
 	return proof, nil
@@ -464,7 +477,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		if !u.interactive() {
 			return nil, needInput("--yes")
 		}
-		if !u.Ask(fmt.Sprintf("Save as a %s lesson for %s?", scope, r.Cfg.Repo)) {
+		if !u.Ask(fmt.Sprintf("Save as a %s lesson for %s?", scope, visible(r.Cfg.Repo))) {
 			u.Line("Nothing was written.")
 			return nil, nil
 		}

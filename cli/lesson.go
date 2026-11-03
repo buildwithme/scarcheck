@@ -255,7 +255,7 @@ func relTo(root, p string) string {
 }
 
 func lessonErr(err error) *HSError {
-	return &HSError{Code: "HS030", Exit: 2, Message: "A lesson file does not parse", Why: err.Error(),
+	return &HSError{Code: "HS030", Exit: 2, Message: "A lesson file does not parse", Why: visible(err.Error()),
 		Fix: []string{"Fix the front matter in that file, then run this again"}}
 }
 

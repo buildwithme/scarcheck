@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -76,18 +77,27 @@ func errNotGit(dir string) *HSError {
 		Fix: []string{"git init first, or run it inside a repo, or pass -C <dir>"}}
 }
 
-// openRepo finds the git root and its .hindsight folder and loads config. Only a folder outside
-// any repo is "not inside a git repository"; any other failure names its cause.
-func openRepo(dir string) (*Repo, *HSError) {
+// repoRoot finds the git root. Only a folder outside any repo is "not inside a git repository";
+// any other failure names its cause.
+func repoRoot(dir string) (string, *HSError) {
 	root, err := gitRoot(dir)
 	var herr *HSError
 	switch {
 	case errors.As(err, &herr):
-		return nil, herr // no usable git, a repo hs does not read, a git it stopped
+		return "", herr // no usable git, a repo hs does not read, a git it stopped
 	case errors.Is(err, errOutsideRepo):
-		return nil, errNotGit(dir)
+		return "", errNotGit(dir)
 	case err != nil:
-		return nil, refuseRepo(err.Error())
+		return "", refuseRepo(err.Error())
+	}
+	return root, nil
+}
+
+// openRepo finds the git root and its .hindsight folder and loads config.
+func openRepo(dir string) (*Repo, *HSError) {
+	root, herr := repoRoot(dir)
+	if herr != nil {
+		return nil, herr
 	}
 	if _, err := os.Stat(filepath.Join(root, ".hindsight", "config.toml")); err != nil {
 		return nil, &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
@@ -164,8 +174,11 @@ func writeLocked(path string, data []byte, mode os.FileMode) error {
 	if err := stateLink(path); err != nil {
 		return err
 	}
-	path = followLink(path)
-	if st, err := os.Stat(path); err == nil {
+	path, err := resolveLink(path)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Lstat(path); err == nil {
 		mode = st.Mode().Perm()
 	} else {
 		mode &^= umask
@@ -237,19 +250,49 @@ func stateLink(path string) error {
 	return nil
 }
 
-// followLink returns the file a symlink points to, even when that file does not exist yet.
-func followLink(path string) string {
-	for i := 0; i < 40; i++ {
-		l, err := os.Readlink(path)
-		if err != nil {
-			return path
-		}
-		if !filepath.IsAbs(l) {
-			l = filepath.Join(filepath.Dir(path), l)
-		}
-		path = l
+// resolveLink returns the file p names, every link resolved as the OS resolves it: a ".." after a
+// link goes up from where the link points, not from the text before it. A part that does not
+// exist yet (a file about to be written, a dangling link's target) is joined back on its parent's
+// resolved path.
+func resolveLink(p string) (string, error) {
+	p, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
 	}
-	return path
+	rest := ""
+	for hops := 0; ; {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		dir, base := p, ""
+		if i := strings.LastIndex(strings.TrimRight(p, "/"), "/"); i >= 0 {
+			dir, base = p[:max(i, 1)], strings.TrimRight(p[i+1:], "/")
+		}
+		fi, err := os.Lstat(p)
+		switch {
+		case err == nil && fi.Mode()&os.ModeSymlink != 0:
+			if hops++; hops > 40 {
+				return "", fmt.Errorf("%s: too many links", p)
+			}
+			l, err := os.Readlink(p)
+			if err != nil {
+				return "", err
+			}
+			if !strings.HasPrefix(l, "/") {
+				l = dir + "/" + l // not filepath.Join, which would apply ".." before the links
+			}
+			p = l
+		case errors.Is(err, fs.ErrNotExist) && base != ".." && dir != p:
+			if base != "." {
+				rest = filepath.Join(base, rest)
+			}
+			p = dir
+		case err == nil:
+			return "", errors.New(p + " cannot be resolved")
+		default:
+			return "", err
+		}
+	}
 }
 
 // --- state: .hindsight/state is gitignored and never leaves the machine ---
@@ -295,26 +338,30 @@ func appendJSONL(path string, v any) error {
 }
 
 // ensureDir creates dir; under .hindsight/state it also drops a "*" .gitignore at the state root.
-// After a memory stop it writes nothing.
+// When both are there it writes nothing; otherwise, after a memory stop, it refuses.
 func ensureDir(dir string) error {
-	if err := memoryStopped(); err != nil {
+	if err := stateLink(filepath.Join(dir, "x")); err != nil { // before MkdirAll, which follows links
 		return err
 	}
-	if err := stateLink(filepath.Join(dir, "x")); err != nil { // before MkdirAll, which follows links
+	gi := ""
+	slash := filepath.ToSlash(dir)
+	if i := strings.Index(slash, ".hindsight/state"); i >= 0 {
+		gi = filepath.Join(filepath.FromSlash(slash[:i+len(".hindsight/state")]), ".gitignore")
+		if err := stateLink(gi); err != nil {
+			return err
+		}
+	}
+	if fi, err := os.Stat(dir); err == nil && fi.IsDir() && (gi == "" || fileExists(gi)) {
+		return nil
+	}
+	if err := memoryStopped(); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	slash := filepath.ToSlash(dir)
-	if i := strings.Index(slash, ".hindsight/state"); i >= 0 {
-		gi := filepath.Join(filepath.FromSlash(slash[:i+len(".hindsight/state")]), ".gitignore")
-		if err := stateLink(gi); err != nil {
-			return err
-		}
-		if _, err := os.Stat(gi); err != nil {
-			return os.WriteFile(gi, []byte("# Local only: prompts, commands and hook logs. Never commit.\n*\n"), 0o600)
-		}
+	if gi != "" && !fileExists(gi) {
+		return os.WriteFile(gi, []byte("# Local only: prompts, commands and hook logs. Never commit.\n*\n"), 0o600)
 	}
 	return nil
 }
@@ -518,10 +565,25 @@ func nextLessonNumber(r *Repo) int {
 	return n + 1
 }
 
-// insideRoot is true when p, links resolved, is root or under it.
-func insideRoot(root, p string) bool {
-	rel, err := filepath.Rel(realPath(root), realPath(p))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+// insideRoot resolves p (resolveLink) and reports whether the file it names is root or below it,
+// judged by os.SameFile on each folder above it, not by text. Callers read and write the
+// returned path, never p.
+func insideRoot(root, p string) (string, bool) {
+	real, err := resolveLink(p)
+	return real, err == nil && within(real, root)
+}
+
+// repoFile is insideRoot that refuses: a committed link must not let hs read or change a file
+// elsewhere on the machine. name is how the message shows p.
+func repoFile(root, p, name string) (string, *HSError) {
+	real, err := resolveLink(p)
+	if err != nil {
+		return "", &HSError{Code: "HS020", Exit: 1, Message: visible(name) + " cannot be followed, so it was not changed", Why: visible(err.Error())}
+	}
+	if !within(real, root) {
+		return "", outsideRepoErr(name, real)
+	}
+	return real, nil
 }
 
 // realPath resolves symlinks in p, also when p does not exist yet (a file about to be written):

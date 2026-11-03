@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -332,5 +333,38 @@ func TestPreCommitKeepsUserHooks(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p + ".local"); string(b) != "older" {
 		t.Fatal("pre-commit.local was overwritten")
+	}
+}
+
+// visible tells a typed escape from the character (a backslash is shown as \\), shows the blank
+// characters hiddenRune lets through, and is applied once: PrintError and Warn do not escape a
+// backslash again. visibleSource keeps tabs and backslashes.
+func TestVisibleEscapes(t *testing.T) {
+	typed := `a\u200bb`
+	if got, want := visible(typed), `a\\u200bb`; got != want {
+		t.Errorf("visible(%q) = %q, want %q", typed, got, want)
+	}
+	for _, r := range []rune{0x200b, 0x115f, 0x1160, 0x3164, 0xffa0, 0x2800, 0x034f, 0x180b, 0x17b4, 0xe0001} {
+		want := fmt.Sprintf(`\u%04x`, r)
+		if r > 0xffff {
+			want = fmt.Sprintf(`\U%08x`, r)
+		}
+		if got := visible(string(r)); got != want {
+			t.Errorf("visible(U+%04X) = %q, want %q", r, got, want)
+		}
+	}
+	if got := visible("\tz é"); got != `\tz é` {
+		t.Errorf("visible(tab) = %q", got)
+	}
+	if got := visibleSource("\tx\\y\x1b"); got != "\tx\\y\\x1b" {
+		t.Errorf("visibleSource = %q, want a tab and a backslash kept", got)
+	}
+	var errb strings.Builder
+	u := &UI{out: io.Discard, err: &errb}
+	name := `a\b` + "\x1b"
+	u.PrintError(&HSError{Message: visible(name) + " failed", Why: "It names " + visible(name) + "."})
+	u.Warn(visible(name)+" skipped", "Because of "+visible(name)+".")
+	if s := errb.String(); strings.Contains(s, `\\\\`) || strings.Count(s, `a\\b\x1b`) != 4 {
+		t.Errorf("printers escaped the escapes again:\n%s", s)
 	}
 }
