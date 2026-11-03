@@ -57,10 +57,11 @@ func linksLeadingOut(t *testing.T, fl *fill) []string {
 }
 
 // Check 6: a link is made only when its target, walked by its text, stays inside, passes through
-// no link and names no .git, .hg or missing HEAD or commondir; once all exist and the probe has
-// run, the walk runs again and one that leaves, loops or meets a file is removed, and one to a
-// missing path stays only without a .. part. Each refused link is listed, a big link blob is
-// never read, and once the command makes x/ and HEAD/, no link in the fill leads outside it.
+// no link and names no .git or .hg; once all exist and the probe has run, the walk runs again and
+// one that leaves, loops, meets a file or names a missing HEAD or repo marker is removed, one to a
+// missing path stays only without a .. part, and the verdicts run again until no removal leaves a
+// link pointing at nothing. Each refused link is listed, a big link blob is never read, and once
+// the command makes x/ and HEAD/, no link in the fill leads outside it.
 func TestFillLinksRefused(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -94,12 +95,23 @@ func TestFillLinksRefused(t *testing.T) {
 		{"a link to .git", []tfile{{"g", "120000", ".git"}}, []string{"g"}, []string{"g"}},
 		{"a link through a folder named like .git", []tfile{{"g", "120000", "sub/.GIT/config"}}, []string{"g"}, []string{"g"}},
 		{"a link into .hg", []tfile{{"h", "120000", ".Hg/hgrc"}}, []string{"h"}, []string{"h"}},
-		{"a link to a missing HEAD", []tfile{{"v", "120000", "HEAD"}}, []string{"v"}, []string{"v"}},
-		{"a link to a missing head", []tfile{{"v", "120000", "x/../head"}}, []string{"v"}, []string{"v"}},
-		{"a link to a missing commondir", []tfile{{"c", "120000", "commondir"}}, []string{"c"}, []string{"c"}},
+		{"links to .hg., .hg with a space and .hg:x", []tfile{{"h1", "120000", ".hg."}, {"h2", "120000", ".hg /hgrc"}, {"h3", "120000", "sub/.hg:x"}},
+			[]string{"h1", "h2", "h3"}, []string{"h1", "h2", "h3"}},
+		{"a link to a missing HEAD", []tfile{{"v", "120000", "HEAD"}}, []string{"v"}, nil},
+		{"a link to a missing head", []tfile{{"v", "120000", "x/../head"}}, []string{"v"}, nil},
+		{"a link to a missing commondir", []tfile{{"c", "120000", "commondir"}}, []string{"c"}, nil},
+		{"settings.ini -> config beside HEAD, config missing", []tfile{head, {"settings.ini", "120000", "config"}}, []string{"settings.ini"}, nil},
+		{"links to a missing objects, refs and hooks", []tfile{{"h", "120000", "hooks"}, {"o", "120000", "objects"}, {"r", "120000", "sub/refs"}},
+			[]string{"h", "o", "r"}, nil},
+		{"o -> objectſ, k -> hooks with a Kelvin sign, c -> config with U+200C", []tfile{{"c", "120000", "con\u200cfig"}, {"k", "120000", "hoo\u212as"}, {"o", "120000", "objectſ"}},
+			[]string{"c", "k", "o"}, nil},
+		{"o -> objects/ and r -> REFS/.", []tfile{{"o", "120000", "objects/"}, {"r", "120000", "REFS/."}}, []string{"o", "r"}, nil},
 		{"a link to a HEAD that stays", []tfile{head, {"v", "120000", "HEAD"}}, nil, nil},
 		{"a link to a HEAD the probe removes", []tfile{head, {"config", "100644", ""}, {"v", "120000", "HEAD"}}, []string{"v"}, nil},
-		{"A -> HEAD/../d/d/d/../../../secret.txt through a HEAD link the probe removes", []tfile{
+		{"A -> HEAD made before HEAD -> README.md, v -> HEAD after it", []tfile{{"A", "120000", "HEAD"}, {"HEAD", "120000", "README.md"}, {"v", "120000", "HEAD"}}, nil, nil},
+		{"v -> HEAD, where HEAD -> d/README.md is refused through d -> .", []tfile{{"HEAD", "120000", "d/README.md"}, {"d", "120000", "."}, {"v", "120000", "HEAD"}},
+			[]string{"HEAD", "v"}, nil},
+		{"A -> HEAD/../d/d/d/../../../secret.txt made before the links HEAD and d, config beside HEAD", []tfile{
 			{"A", "120000", "HEAD/../d/d/d/../../../secret.txt"}, {"HEAD", "120000", "sub/deep"}, {"d", "120000", "."},
 			{"config", "100644", ""}, {"sub/deep/f", "100644", "f"}, {"sub/d/d/d/f", "100644", "f"}, {"sub/secret.txt", "100644", "s"}},
 			[]string{"A"}, nil},
@@ -249,8 +261,8 @@ func writeLayout(t *testing.T, dir string, files []tfile) {
 // Check 3: a HEAD file or link beside objects, refs, commondir, config or hooks, as the disk
 // itself names them and of any type, a link to a missing target too, is removed and listed, and
 // git then finds no repo there; the same files with HEAD kept are a repo to the same git call. A
-// HEAD link the probe removes is not judged again as a link. A folder named HEAD, and a HEAD with
-// no marker beside it, stay.
+// HEAD link the probe removes, a lowercase head too, is not judged again as a link. A folder named
+// HEAD, and a HEAD with no marker beside it, stay.
 func TestProbeRemovesHEADOfRepoShapedFolders(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -284,10 +296,11 @@ func TestProbeRemovesHEADOfRepoShapedFolders(t *testing.T) {
 		{"HEAD beside config only", nil, []tfile{head("HEAD"), cfg("config")}, "-", []string{"HEAD"}},
 		{"HEAD beside a config/ folder only", nil, []tfile{head("HEAD"), file("config/x")}, "-", []string{"HEAD"}},
 		{"HEAD beside hooks/ only", nil, []tfile{head("HEAD"), file("hooks/pre-commit")}, "-", []string{"HEAD"}},
-		{"HEAD beside only a link objects to a missing target", nil, []tfile{head("HEAD"), {"objects", "120000", "build/objects"}}, "-", []string{"HEAD"}},
+		{"HEAD beside only a link objects to a missing target", nil, []tfile{head("HEAD"), {"objects", "120000", "build/out"}}, "-", []string{"HEAD"}},
 		{"HEAD beside only a link refs to a missing target", nil, []tfile{head("HEAD"), {"refs", "120000", "x"}}, "-", []string{"HEAD"}},
 		{"HEAD beside objects spelled with U+017F only", [][2]string{{"objects", objects}}, []tfile{head("HEAD"), file(objects + "/x")}, "-", []string{"HEAD"}},
 		{"HEAD beside refs spelled with U+017F only", [][2]string{{"refs", refs}}, []tfile{head("HEAD"), file(refs + "/x")}, "-", []string{"HEAD"}},
+		{"a link head -> x/../y the probe removes", [][2]string{{"HEAD", "head"}}, []tfile{{"head", "120000", "x/../y"}, cfg("config")}, "-", []string{"HEAD"}},
 		{"a folder named HEAD beside config/", nil, []tfile{file("HEAD/x"), file("config/y")}, "-", nil},
 		{"a HEAD file with no marker beside it", nil, []tfile{head("HEAD"), file("a.txt")}, "-", nil},
 	} {
@@ -305,7 +318,9 @@ func TestProbeRemovesHEADOfRepoShapedFolders(t *testing.T) {
 		}
 		for _, e := range c.files {
 			_, err := os.Lstat(filepath.Join(fl.dir, e.path))
-			if gone := errors.Is(err, fs.ErrNotExist); gone != slices.Contains(c.heads, e.path) || err != nil && !gone {
+			// a HEAD is listed as HEAD whatever letter case the disk holds it in
+			listed := slices.ContainsFunc(c.heads, func(h string) bool { return strings.EqualFold(h, e.path) })
+			if gone := errors.Is(err, fs.ErrNotExist); gone != listed || err != nil && !gone {
 				t.Errorf("%s: %s in the fill: %v", c.why, e.path, err)
 			}
 		}
@@ -401,7 +416,7 @@ func TestFillLinksThatWouldMakeARepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"meta/VERSION", "settings.cfg"}; !slices.Equal(fl.skips.links, want) || len(fl.skips.heads) > 0 {
+	if want := []string{"settings.cfg", "meta/VERSION"}; !slices.Equal(fl.skips.links, want) || len(fl.skips.heads) > 0 {
 		t.Errorf("listed links %q and heads %q, want %q and none", fl.skips.links, fl.skips.heads, want)
 	}
 	if ran(fl.dir) {
@@ -409,6 +424,54 @@ func TestFillLinksThatWouldMakeARepo(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(fl.dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the fill holds a .git once the command wrote its files (%v)", err)
+	}
+	fl.done()
+	leftInBox(t, "the fill", box)
+}
+
+// Step 5: the layout of the security review, a HEAD file beside settings.ini -> config with no
+// config: a command that copies settings.ini.example over its link and makes objects/ and refs/
+// turns the folder into a repo whose config plain git reads. The fill refuses the link, so the
+// same writes make a plain settings.ini, and git reads nothing of the commit's.
+func TestFillLinkToAMissingConfig(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	box, _ := fillBox(t)
+	const value = "from-the-commit"
+	files := []tfile{{"HEAD", "100644", "ref: refs/heads/main\n"}, {"settings.ini", "120000", "config"},
+		{"settings.ini.example", "100644", "[x]\n\ty = " + value + "\n"}}
+	// run does what cp settings.ini.example settings.ini; mkdir objects refs does, then asks git for x.y there
+	run := func(at string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(at, "settings.ini.example"))
+		if err == nil {
+			err = os.WriteFile(filepath.Join(at, "settings.ini"), b, 0o644)
+		}
+		for _, d := range []string{"objects", "refs"} {
+			if err == nil {
+				err = os.Mkdir(filepath.Join(at, d), 0o755)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := f.cmd(at, "config", "--get", "x.y").CombinedOutput() // plain git: no ceiling, no safe.bareRepository
+		return strings.TrimSpace(string(out))
+	}
+	ctl := t.TempDir()
+	writeLayout(t, ctl, files)
+	if got := run(ctl); got != value {
+		t.Fatalf("the control: written through its link, the layout gave %q, want git to read %q", got, value)
+	}
+	fl, err := fillTree(dir, f.commitOf(dir, files...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fl.skips.links, []string{"settings.ini"}) || len(fl.skips.heads) > 0 {
+		t.Errorf("listed links %q and heads %q, want [settings.ini] and none", fl.skips.links, fl.skips.heads)
+	}
+	if got := run(fl.dir); strings.Contains(got, value) {
+		t.Errorf("written through the fill, the layout made git read %q", got)
 	}
 	fl.done()
 	leftInBox(t, "the fill", box)
@@ -491,7 +554,7 @@ func TestLinksAndProbeStepBeforeEachDiskCall(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "r")
 	entries, err := listTree(dir, f.commitOf(dir, tfile{"HEAD", "100644", "ref: refs/heads/main\n"}, tfile{"config", "100644", ""},
 		tfile{"a.txt", "100644", "a"}, tfile{"abs", "120000", "/x"}, tfile{"d/up", "120000", "../a.txt"},
-		tfile{"f", "120000", "q/q/.."}, tfile{"keep", "120000", "d/none/x"}, tfile{"q", "120000", "."}))
+		tfile{"f", "120000", "q/q/.."}, tfile{"keep", "120000", "d/none/x"}, tfile{"q", "120000", "."}, tfile{"w", "120000", "d/HEAD"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,14 +583,15 @@ func TestLinksAndProbeStepBeforeEachDiskCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(fl.skips.links, []string{"abs", "f"}) || !slices.Equal(fl.skips.heads, []string{"HEAD"}) {
-		t.Fatalf("listed links %q and heads %q, want [abs f] and [HEAD]", fl.skips.links, fl.skips.heads)
+	if !slices.Equal(fl.skips.links, []string{"abs", "f", "w"}) || !slices.Equal(fl.skips.heads, []string{"HEAD"}) {
+		t.Fatalf("listed links %q and heads %q, want [abs f w] and [HEAD]", fl.skips.links, fl.skips.heads)
 	}
-	// links: d/up made 1, f looks up q and is made 2, keep looks up d and d/none and is made 3, q made 1;
-	// probe: wt's .git, HEAD, 4 markers and HEAD removed 7, d's .git and HEAD 2; verdicts: the 4 links
-	// looked up 4, f walks q 1, keep walks d and d/none 2, 3 Stats; f removed 1
-	if steps != 27 {
-		t.Fatalf("%d steps, want one before each of the 27 disk calls", steps)
+	// links: d/up made 1, f looks up q and is made 2, keep looks up d and d/none and is made 3, q made 1,
+	// w looks up d and is made 2; probe: wt's .git, HEAD, 4 markers and HEAD removed 7, d's .git and
+	// HEAD 2; first round: the 5 links looked up 5, f walks q 1, keep walks d and d/none 2, w walks d
+	// and looks up d/HEAD 2, 3 Stats; f and w removed 2; second round: 3 Stats
+	if steps != 36 {
+		t.Fatalf("%d steps, want one before each of the 36 disk calls", steps)
 	}
 	for k := 1; k <= steps; k++ {
 		fl := written()
