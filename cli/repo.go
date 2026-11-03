@@ -145,6 +145,9 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 func writeHook(path, keep string, data []byte, mode os.FileMode) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
 	if keep != "" {
 		if err := os.Rename(path, keep); err != nil {
 			return err
@@ -167,8 +170,12 @@ func writeLocked(path string, data []byte, mode os.FileMode) error {
 	return writeTemp(path, data, mode)
 }
 
-// writeTemp writes a temp file in path's folder with mode, then renames it over path.
+// writeTemp writes a temp file in path's folder with mode, then renames it over path. After a
+// memory stop it writes nothing.
 func writeTemp(path string, data []byte, mode os.FileMode) error {
+	if err := memoryStopped(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

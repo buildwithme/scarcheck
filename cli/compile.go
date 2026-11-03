@@ -220,10 +220,11 @@ type compileOpts struct {
 	force   bool
 }
 
-// markFailing holds back verified lessons whose code checks flag HEAD.
-func markFailing(r *Repo, ls []*Lesson) {
+// markFailing holds back verified lessons whose code checks flag HEAD. It returns the error that
+// stopped it from reading HEAD; compile stops on it, the listings show what they have.
+func markFailing(r *Repo, ls []*Lesson) error {
 	if !hasHead(r.Root) {
-		return
+		return nil
 	}
 	var tree *objTree
 	for _, l := range ls {
@@ -233,7 +234,7 @@ func markFailing(r *Repo, ls []*Lesson) {
 		if tree == nil {
 			t, err := commitTree(r.Root, "HEAD")
 			if err != nil {
-				return
+				return err
 			}
 			tree = t
 			defer tree.Close()
@@ -251,6 +252,7 @@ func markFailing(r *Repo, ls []*Lesson) {
 			}
 		}
 	}
+	return nil
 }
 
 func firstPlace(fs []Finding) string {
@@ -294,7 +296,9 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	if err != nil {
 		return lessonErr(err)
 	}
-	markFailing(r, lessons)
+	if err := markFailing(r, lessons); err != nil {
+		return internalErr(err)
+	}
 	var in, held []*Lesson
 	for _, l := range lessons {
 		switch l.State {

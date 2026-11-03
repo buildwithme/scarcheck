@@ -216,8 +216,20 @@ func (u *UI) Hint(format string, a ...any) {
 	u.Line("%s %s", u.sym("›"), fmt.Sprintf(format, a...))
 }
 
+// shown drops control and hidden characters (hiddenRune) but newline and tab from text that can
+// carry a name a repo chose, like a refusal's path, so it cannot drive the terminal.
+func shown(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && hiddenRune(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // Warn prints a ! line on stderr; -q keeps it (only --json drops it, which lists warnings).
 func (u *UI) Warn(headline, why string) {
+	headline, why = shown(headline), shown(why)
 	u.warnings = append(u.warnings, headline)
 	if u.json {
 		return
@@ -245,21 +257,21 @@ func (u *UI) PrintError(e *HSError) {
 		return
 	}
 	w := u.err
-	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(e.Message)))
-	for _, l := range strings.Split(e.Why, "\n") {
+	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(shown(e.Message))))
+	for _, l := range strings.Split(shown(e.Why), "\n") {
 		if l != "" {
 			fmt.Fprintln(w, u.text("  "+l))
 		}
 	}
 	for _, f := range e.Fix {
-		fmt.Fprintln(w, u.text(u.sym("›")+" "+f))
+		fmt.Fprintln(w, u.text(u.sym("›")+" "+shown(f)))
 	}
 	if e.Code == "" {
 		return
 	}
 	ref := fmt.Sprintf("%s · exit %d", e.Code, e.Exit)
 	if e.Note != "" {
-		ref = e.Note + " · " + ref
+		ref = shown(e.Note) + " · " + ref
 	}
 	fmt.Fprintln(w, u.text("  "+u.dim(ref)))
 }

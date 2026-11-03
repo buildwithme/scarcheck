@@ -1277,6 +1277,27 @@ func TestGitOutputCap(t *testing.T) {
 	}
 }
 
+// The calls that print a line or a few stop at 64 KB; the same output passes a call capped at
+// 64 MB.
+func TestSmallOutputCap(t *testing.T) {
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
+version) echo "git version 2.54.0"; exit 0;;
+rev-parse) [ "$2" = --show-toplevel ] && { echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR"; exit 0; };;
+config) [ "$2" = --get ] || exit 1;;
+esac
+/usr/bin/yes a | /usr/bin/head -c 100000`))
+	dir := fakeRepo(t)
+	want := fmt.Sprintf("output too large (over %d bytes)", 64<<10)
+	for _, args := range [][]string{{"rev-parse", "--verify", "-q", "HEAD"}, {"config", "--get", "user.email"}} {
+		if _, err := runGit(dir, args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("git %v printing 100 KB: %v, want %q", args, err, want)
+		}
+	}
+	if out, err := runGit(dir, "ls-files", "-z"); err != nil || len(out) != 100000 {
+		t.Errorf("git ls-files printing 100 KB: %d bytes, %v", len(out), err)
+	}
+}
+
 // --- 9. Binary ---
 
 func TestGitBinarySearch(t *testing.T) {

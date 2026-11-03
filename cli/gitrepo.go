@@ -16,14 +16,31 @@ import (
 	"syscall"
 )
 
-// fileOwner is the uid that owns a file; a test seam.
-var fileOwner = func(fi fs.FileInfo) (int, bool) {
-	st, ok := statOf(fi)
-	if !ok {
-		return 0, false
+// Test seams: production code never changes them.
+var (
+	// fileOwner is the uid that owns a file.
+	fileOwner = func(fi fs.FileInfo) (int, bool) {
+		st, ok := statOf(fi)
+		if !ok {
+			return 0, false
+		}
+		return int(st.Uid), true
 	}
-	return int(st.Uid), true
-}
+	// fileDevice is the device a file is on, for the file system boundary.
+	fileDevice = func(fi fs.FileInfo) (uint64, bool) {
+		st, ok := statOf(fi)
+		if !ok {
+			return 0, false
+		}
+		return uint64(st.Dev), true
+	}
+	// maxGitDirEntries caps the entries the main git dir test lists in one git dir: the folders
+	// of objects, objects/pack, objects/info, refs and reftable together.
+	maxGitDirEntries = 100_000
+)
+
+// maxSubmoduleDepth caps how many submodules deep the parent walk goes.
+const maxSubmoduleDepth = 8
 
 // errOutsideRepo: no repo holds the folder, so no git process starts there.
 var errOutsideRepo = errors.New("not inside a git repository")
@@ -49,20 +66,26 @@ func sub(dir, name string) string {
 	return dir + "/" + name
 }
 
-// findRepo is section 2: from dir, links resolved, up to the first folder that decides.
+// findRepo is section 2: from dir, made absolute and links resolved, up to the first folder that
+// decides.
 func findRepo(dir string) (foundRepo, error) {
-	start, err := filepath.EvalSymlinks(dir)
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return foundRepo{}, errOutsideRepo
 	}
-	return findRepoFrom(start)
+	start, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return foundRepo{}, errOutsideRepo
+	}
+	return findRepoFrom(start, 0)
 }
 
-// findRepoFrom walks up from start (links resolved). A folder that holds HEAD, objects and refs
-// is outside a repo (git would refuse it as a bare repo or as the inside of .git). The first
-// .git entry decides, and the walk never goes on past one that fails. It stops at a file system
-// boundary and, in test builds, below a GIT_CEILING_DIRECTORIES entry.
-func findRepoFrom(start string) (foundRepo, error) {
+// findRepoFrom walks up from start (absolute, links resolved). The first .git entry decides,
+// and the walk never goes on past one that fails. A folder with no .git that holds HEAD,
+// objects and refs is outside a repo (git would refuse it as a bare repo or as the inside of
+// .git). It stops at a file system boundary and, in test builds, below a
+// GIT_CEILING_DIRECTORIES entry. depth is how many submodules deep the caller is.
+func findRepoFrom(start string, depth int) (foundRepo, error) {
 	ceil := ceilingDirs()
 	var dev uint64
 	for d := start; ; d = filepath.Dir(d) {
@@ -73,24 +96,24 @@ func findRepoFrom(start string) (foundRepo, error) {
 		if err != nil {
 			return foundRepo{}, errOutsideRepo
 		}
-		st, ok := statOf(fi)
+		n, ok := fileDevice(fi)
 		if !ok {
 			return foundRepo{}, errOutsideRepo
 		}
 		if d == start {
-			dev = uint64(st.Dev)
-		} else if uint64(st.Dev) != dev {
-			return foundRepo{}, errOutsideRepo
-		}
-		if holdsAll(d, "HEAD", "objects", "refs") {
+			dev = n
+		} else if n != dev {
 			return foundRepo{}, errOutsideRepo
 		}
 		gfi, err := os.Lstat(sub(d, ".git"))
 		if err == nil {
-			return checkDotGit(d, gfi)
+			return checkDotGit(d, gfi, depth)
 		}
 		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return foundRepo{}, errOutsideRepo // a folder hs cannot look into: git is not asked either
+		}
+		if holdsAll(d, "HEAD", "objects", "refs") {
+			return foundRepo{}, errOutsideRepo
 		}
 		if filepath.Dir(d) == d {
 			return foundRepo{}, errOutsideRepo
@@ -128,7 +151,7 @@ func ceilingDirs() map[string]bool {
 
 // checkDotGit is section 3: <top>/.git must be a main git dir, or a .git file naming a linked
 // worktree's folder or a submodule's git dir. The person must own every folder git will use.
-func checkDotGit(top string, fi fs.FileInfo) (foundRepo, error) {
+func checkDotGit(top string, fi fs.FileInfo, depth int) (foundRepo, error) {
 	p := sub(top, ".git")
 	var r foundRepo
 	parent := "" // the git dir that holds a submodule's
@@ -151,7 +174,7 @@ func checkDotGit(top string, fi fs.FileInfo) (foundRepo, error) {
 			}
 			r = foundRepo{top: top, gitDir: target, common: common, dotGit: fi}
 		} else {
-			if parent, err = submoduleParent(top, target); err != nil {
+			if parent, err = submoduleParent(top, target, depth); err != nil {
 				return foundRepo{}, err
 			}
 			r = foundRepo{top: top, gitDir: target, common: target, dotGit: fi}
@@ -181,7 +204,7 @@ var headContent = regexp.MustCompile(`^(ref:[ \t]*refs/[^\x00\n]*|[0-9a-f]{40}|[
 
 // mainGitDir is the main git dir test: a folder with a HEAD file, objects and refs folders, nothing
 // that sends git to another repo's objects or refs, and no link where git reads or writes the
-// index, refs or packs. It returns the reason it fails, or "".
+// index, config, refs or objects. It returns the reason it fails, or "".
 func mainGitDir(g string) string {
 	if fi, err := os.Lstat(g); err != nil || !fi.IsDir() {
 		return tilde(g) + " is not a folder"
@@ -199,18 +222,95 @@ func mainGitDir(g string) string {
 			return tilde(sub(g, n)) + " is there, so git would read another repo"
 		}
 	}
-	for _, n := range []string{"index", "packed-refs", "objects/pack", "objects/info"} {
+	for _, n := range []string{"index", "packed-refs", "config", "info", "logs", "shallow"} {
 		if isLink(sub(g, n)) {
 			return tilde(sub(g, n)) + " is a link"
 		}
 	}
-	if d, err := os.Open(sub(g, "objects/pack")); err == nil {
-		ents, _ := d.ReadDir(-1)
-		d.Close()
-		for _, e := range ents {
+	// No link in objects (the loose object folders, pack, info), in pack or info, or anywhere
+	// under refs and reftable.
+	left := maxGitDirEntries
+	noLink := func(dir string) func(fs.DirEntry) string {
+		return func(e fs.DirEntry) string {
 			if e.Type()&fs.ModeSymlink != 0 {
-				return tilde(sub(g, "objects/pack/"+e.Name())) + " is a link"
+				return tilde(sub(dir, e.Name())) + " is a link"
 			}
+			return ""
+		}
+	}
+	for _, d := range []struct {
+		name     string
+		absentOK bool
+	}{{"objects", false}, {"objects/pack", true}, {"objects/info", true}} {
+		if why := listDir(sub(g, d.name), d.absentOK, &left, noLink(sub(g, d.name))); why != "" {
+			return why
+		}
+	}
+	if why := walkNoLinks(sub(g, "refs"), false, &left); why != "" {
+		return why
+	}
+	return walkNoLinks(sub(g, "reftable"), true, &left)
+}
+
+// listDir calls fn for each entry of the folder p, read in chunks, and stops at fn's first
+// reason. The folder is opened without following a link or waiting on a FIFO swapped in after
+// the Lstat. absentOK lets a missing folder pass; anything else that is not a folder, or does
+// not read, fails. left counts down the entries a git dir may hold.
+func listDir(p string, absentOK bool, left *int, fn func(fs.DirEntry) string) string {
+	fi, err := os.Lstat(p)
+	switch {
+	case absentOK && errors.Is(err, fs.ErrNotExist):
+		return ""
+	case err != nil:
+		return fmt.Sprintf("cannot read %s: %v", tilde(p), pathErr(err))
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return tilde(p) + " is a link"
+	case !fi.IsDir():
+		return tilde(p) + " is not a folder"
+	}
+	d, err := os.OpenFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Sprintf("cannot read %s: %v", tilde(p), pathErr(err))
+	}
+	defer d.Close()
+	for {
+		ents, err := d.ReadDir(256)
+		for _, e := range ents {
+			if *left--; *left < 0 {
+				return fmt.Sprintf("its git dir holds more than %d refs and object folders (%s is one place); `git pack-refs --all` packs loose refs", maxGitDirEntries, tilde(p))
+			}
+			if why := fn(e); why != "" {
+				return why
+			}
+		}
+		if err == io.EOF {
+			return ""
+		}
+		if err != nil {
+			return fmt.Sprintf("cannot read %s: %v", tilde(p), pathErr(err))
+		}
+	}
+}
+
+// walkNoLinks lists p and every folder under it, and fails on the first link. Folders wait on a
+// list, so only one is open at a time.
+func walkNoLinks(p string, absentOK bool, left *int) string {
+	todo := []string{p}
+	for len(todo) > 0 {
+		d := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		why := listDir(d, absentOK && d == p, left, func(e fs.DirEntry) string {
+			q := sub(d, e.Name())
+			if e.Type()&fs.ModeSymlink != 0 {
+				return tilde(q) + " is a link"
+			}
+			if e.IsDir() {
+				todo = append(todo, q)
+			}
+			return ""
+		})
+		if why != "" {
+			return why
 		}
 	}
 	return ""
@@ -252,35 +352,65 @@ func linkedWorktree(dotGit string, fi fs.FileInfo, wt string) (string, string) {
 	if why := headFile(sub(wt, "HEAD")); why != "" {
 		return "", why
 	}
-	if isLink(sub(wt, "index")) {
-		return "", tilde(sub(wt, "index")) + " is a link"
+	for _, n := range []string{"index", "logs"} {
+		if isLink(sub(wt, n)) {
+			return "", tilde(sub(wt, n)) + " is a link"
+		}
+	}
+	// The worktree's own refs (refs/bisect, refs/worktree, refs/rewritten), if it has any.
+	left := maxGitDirEntries
+	if why := walkNoLinks(sub(wt, "refs"), true, &left); why != "" {
+		return "", why
 	}
 	return common, ""
 }
 
 // submoduleParent checks a .git file's target that is not a linked worktree: a submodule's git
 // dir, under the modules folder of the git dir of the repo found above <top>, by the same rules.
-// It returns that git dir.
-func submoduleParent(top, target string) (string, error) {
+// It returns that git dir. depth is how many submodules deep top is.
+func submoduleParent(top, target string, depth int) (string, error) {
 	p := sub(top, ".git")
+	if depth >= maxSubmoduleDepth {
+		return "", refuseRepo(fmt.Sprintf("submodules are nested more than %d deep here (%s)", maxSubmoduleDepth, tilde(top)))
+	}
 	if filepath.Dir(top) == top {
 		return "", refuseRepo(tilde(p) + " names " + tilde(target) + ", but no repo above holds it")
 	}
-	parent, err := findRepoFrom(filepath.Dir(top))
+	parent, err := findRepoFrom(filepath.Dir(top), depth+1)
 	if errors.Is(err, errOutsideRepo) {
 		return "", refuseRepo(tilde(p) + " names " + tilde(target) + ", but no repo above holds it")
 	}
 	if err != nil {
 		return "", err
 	}
-	// Both paths have their links resolved, so a target under <g>/modules/ has no link between.
-	if !strings.HasPrefix(target, sub(parent.gitDir, "modules/")) {
+	if !underModules(target, sub(parent.gitDir, "modules")) {
 		return "", refuseRepo(tilde(p) + " names " + tilde(target) + ", which is not under " + tilde(sub(parent.gitDir, "modules")))
 	}
 	if why := mainGitDir(target); why != "" {
 		return "", refuseRepo(why)
 	}
 	return parent.gitDir, nil
+}
+
+// underModules: a folder above target, reached with no link on the way, is the modules folder
+// itself (os.SameFile, so the letter case a path was typed in does not matter).
+func underModules(target, modules string) bool {
+	mfi, err := os.Lstat(modules)
+	if err != nil || !mfi.IsDir() {
+		return false
+	}
+	for d := filepath.Dir(target); ; d = filepath.Dir(d) {
+		fi, err := os.Lstat(d)
+		if err != nil || fi.Mode()&fs.ModeSymlink != 0 {
+			return false
+		}
+		if os.SameFile(fi, mfi) {
+			return true
+		}
+		if filepath.Dir(d) == d {
+			return false
+		}
+	}
 }
 
 // submoduleWorktreeIsTop: the submodule's core.worktree, relative to its git dir, names <top>,

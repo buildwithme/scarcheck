@@ -224,7 +224,8 @@ func linkRefused(p string) *hooksRefused {
 // gitHooksDir is the folder git runs hooks from, links resolved. Without core.hooksPath it is
 // <common dir>/hooks, which must not be a link. A core.hooksPath the person set in their global
 // or system config by an absolute or ~/ path is trusted; any other (repo scope, or relative)
-// must resolve inside the repo, or the result is a *hooksRefused.
+// must resolve inside the repo, or the result is a *hooksRefused. A part of the path that exists
+// but does not resolve (a link to nothing, a file) is refused too: nothing could be written there.
 func gitHooksDir(root string) (string, error) {
 	r, err := gitRepoOf(root)
 	if err != nil {
@@ -247,7 +248,7 @@ func gitHooksDir(root string) (string, error) {
 		return "", err
 	}
 	if !strings.HasPrefix(d, "/") {
-		d = sub(r.top, d) // relative to where hooks run: the top level
+		d = sub(root, d) // git prints it relative to the folder the call ran in
 	}
 	// A folder that does not exist yet is judged by its nearest existing parent.
 	segs := strings.Split(d, "/")
@@ -255,6 +256,12 @@ func gitHooksDir(root string) (string, error) {
 		head := strings.Join(segs[:i], "/")
 		real, err := filepath.EvalSymlinks(head + "/")
 		if err != nil {
+			if fi, lerr := os.Lstat(head); lerr == nil {
+				if fi.Mode()&os.ModeSymlink != 0 {
+					return "", linkRefused(head)
+				}
+				return "", &hooksRefused{tilde(head) + " is not a folder; add `hs check --staged` to that hook yourself"}
+			}
 			continue
 		}
 		rest := segs[i:]
@@ -431,6 +438,9 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 	old, err := readHook(p)
 	if err != nil || !strings.Contains(string(old), preCommitMark) {
 		return false, nil
+	}
+	if err := memoryStopped(); err != nil {
+		return false, internalErr(err)
 	}
 	if err := os.Remove(p); err != nil {
 		return false, internalErr(err)
@@ -805,17 +815,29 @@ func hooksStatus(g *Global) (any, *HSError) {
 		u.Result("%-12s %s on   %s · %s%s", agent, u.sym("✓"), where, plural(n, "hook", "hooks"), ran)
 		data[agent] = map[string]any{"on": true, "file": where, "hooks": n}
 	}
-	pc := ""
+	pc, refusedLine := "", ""
+	var refused *hooksRefused
 	if b, err := os.ReadFile(filepath.Join(r.Root, ".husky", "pre-commit")); err == nil && hasHuskyLine(string(b)) {
 		pc = ".husky/pre-commit"
 	} else if d, err := gitHooksDir(r.Root); err == nil {
-		if b, err := os.ReadFile(filepath.Join(d, "pre-commit")); err == nil && strings.Contains(string(b), "hs check --staged") {
-			pc = relTo(r.Root, filepath.Join(d, "pre-commit"))
+		err = hookLinks(d)
+		if err == nil {
+			// As install reads it: never through a link, never waiting on a FIFO.
+			if b, err := readHook(filepath.Join(d, "pre-commit")); err == nil && strings.Contains(string(b), "hs check --staged") {
+				pc = relTo(r.Root, filepath.Join(d, "pre-commit"))
+			}
+		} else if errors.As(err, &refused) {
+			refusedLine = refused.line
 		}
+	} else if errors.As(err, &refused) {
+		refusedLine = refused.line
 	}
-	if pc != "" {
+	switch {
+	case pc != "":
 		u.Result("%-12s %s on   %s", "pre-commit", u.sym("✓"), pc)
-	} else {
+	case refusedLine != "":
+		u.Result("%-12s %s off  %s", "pre-commit", u.sym("!"), shown(refusedLine))
+	default:
 		u.Result("%-12s %s off  not installed · hs hooks install pre-commit", "pre-commit", u.sym("!"))
 	}
 	data["pre-commit"] = map[string]any{"on": pc != "", "file": pc}

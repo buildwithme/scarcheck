@@ -30,6 +30,11 @@ import (
 
 const gb = 1 << 30
 
+// controlPeak is what a memory attack's positive control must pass: twice what git needs for
+// anything hs asks of it, and reached on a loaded machine within the alarm, while 1 GB is not
+// always (the include.path case reached 1023 MB in 4 s). The guard's own bound stays 1.5 GB.
+const controlPeak = gb / 2
+
 // sparseFile makes p a sparse file of size, keeping what it already holds.
 func sparseFile(t *testing.T, p string, size int64) {
 	t.Helper()
@@ -71,11 +76,11 @@ func plainPeak(t *testing.T, f *fixture, dir, stdin string, args ...string) uint
 }
 
 // plainPeakIn is plainPeak with an alarm of secs. A first run on a cold sparse file can grow
-// slower, so it takes the higher of two runs.
+// slower, so a run under controlPeak gets a second try and the higher one counts.
 func plainPeakIn(t *testing.T, f *fixture, secs int, dir, stdin string, args ...string) uint64 {
 	t.Helper()
 	var peak uint64
-	for try := 0; try < 2 && peak <= gb; try++ {
+	for try := 0; try < 2 && peak <= controlPeak; try++ {
 		alarm := fmt.Sprintf("alarm %d; exec @ARGV", secs)
 		cmd := exec.Command("/usr/bin/time", append([]string{"-l", "/usr/bin/perl", "-e", alarm, f.bin}, args...)...)
 		cmd.Dir, cmd.Env = dir, f.env
@@ -222,7 +227,7 @@ func TestMemoryGuardStopsGit(t *testing.T) {
 		dir := guardRepo(t, f)
 		stdin := c.setup(dir)
 		secs := max(c.secs, 1)
-		if peak := plainPeakIn(t, f, secs, dir, stdin, c.control...); peak <= gb {
+		if peak := plainPeakIn(t, f, secs, dir, stdin, c.control...); peak <= controlPeak {
 			t.Errorf("%s: positive control: plain git %v peaked at %d MB within %d s", c.name, c.control, peak>>20, secs)
 			continue
 		}
@@ -242,11 +247,12 @@ func TestMemoryGuardStopsGit(t *testing.T) {
 	f.git(dir, "update-index", "--add", "--cacheinfo", "100644,"+oid+",big.js")
 	// A lesson that reads the staged file, so the batch reader asks for the object.
 	putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-002.md"), "---\nid: L-002\n"+mistakeLesson+"---\n")
-	if peak := plainPeak(t, f, dir, oid+"\n", "cat-file", "--batch"); peak <= gb {
+	if peak := plainPeak(t, f, dir, oid+"\n", "cat-file", "--batch"); peak <= controlPeak {
 		t.Errorf("staged 3 GB commit: positive control: plain git cat-file --batch peaked at %d MB within 1 s", peak>>20)
 	}
 	kills := memKills(t)
 	pids := countGitStarts(t)
+	t.Setenv("HOME", t.TempDir()) // hs check reports this stop as a crash; its report stays out of the real home
 	start := time.Now()
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "check", "--staged"}, &out, &errb)
@@ -270,13 +276,15 @@ const memHelperSrc = `package main
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
-// alloc <n>: dirty n bytes of its own memory. map:<file> <n>: map the file read-only, read n bytes.
+// alloc <n>: dirty n bytes of its own memory, 64 MB at a time, so a guard that stops it late
+// sees it pass the bound. map:<file> <n>: map the file read-only, read n bytes.
 func main() {
 	n, _ := strconv.Atoi(os.Args[2])
 	var sum byte
@@ -293,11 +301,16 @@ func main() {
 			sum += b[i]
 		}
 	} else {
-		b := make([]byte, n)
-		for i := 0; i < n; i += 4096 {
-			b[i] = 1
+		var held [][]byte
+		for left := n; left > 0; left -= 64 << 20 {
+			b := make([]byte, min(left, 64<<20))
+			for i := 0; i < len(b); i += 4096 {
+				b[i] = 1
+			}
+			held = append(held, b)
+			sum += b[len(b)-1]
 		}
-		sum = b[n-1]
+		runtime.KeepAlive(held)
 	}
 	fmt.Fprintln(os.Stderr, "touched", n, sum)
 	time.Sleep(300 * time.Millisecond)
@@ -350,15 +363,17 @@ func TestMemoryGuardUnit(t *testing.T) {
 		t.Errorf("the guard killed a git whose memory is mapped file pages, at %d MB", k[0]>>20)
 	}
 
-	// Allocating the same amount is killed, at no more than 1.5 GB.
-	useGitCandidates(t, fakeGit(t, fmt.Sprintf("exec '%s' alloc %d", helper, size)))
+	// Allocating is killed, at no more than 1.5 GB. The helper grows to 3 GB, so a guard that
+	// stops it late is caught by the bound, not only by a missing kill.
+	const grow = 3 * gb
+	useGitCandidates(t, fakeGit(t, fmt.Sprintf("exec '%s' alloc %d", helper, grow)))
 	dir := fakeRepo(t)
 	pids := countGitStarts(t)
 	start := time.Now()
 	_, err := runGit(dir, "ls-files", "-z")
 	var herr *HSError
 	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "more than 1 GB") || time.Since(start) > 3*time.Second {
-		t.Fatalf("a git that allocates 1.5 GB: %v after %s", err, time.Since(start))
+		t.Fatalf("a git that allocates 3 GB: %v after %s", err, time.Since(start))
 	}
 	if k := kills(); len(k) != 1 || k[0] > size {
 		t.Errorf("kills %v, want one at no more than 1.5 GB", k)
@@ -385,16 +400,20 @@ func TestMemoryGuardUnit(t *testing.T) {
 
 	// The batch reader is watched too: a cat-file that allocates is killed, and the read returns
 	// the memory error, not the broken stream.
-	useGitCandidates(t, fakeGit(t, fmt.Sprintf("exec '%s' alloc %d", helper, size)))
+	useGitCandidates(t, fakeGit(t, fmt.Sprintf("exec '%s' alloc %d", helper, grow)))
 	tree := &objTree{root: fakeRepo(t), blobs: map[string]string{"a": strings.Repeat("a", 40)}}
 	start = time.Now()
 	_, err = tree.Read("a")
 	tree.Close()
 	if !errors.As(err, &herr) || !strings.Contains(herr.Message, "more than 1 GB") || time.Since(start) > 3*time.Second {
-		t.Errorf("a cat-file that allocates 1.5 GB: %v after %s", err, time.Since(start))
+		t.Errorf("a cat-file that allocates 3 GB: %v after %s", err, time.Since(start))
+	}
+	if k := kills(); len(k) != 2 || k[1] > size {
+		t.Errorf("kills %v, want a second one at no more than 1.5 GB", k)
 	}
 
-	// A read error other than "no such process" kills git and fails the call.
+	// A read error kills git and fails the call: one that says no such process too, since only
+	// Kill can tell whether git has really gone.
 	useGitCandidates(t, fakeGit(t, "exec sleep 5"))
 	dir = fakeRepo(t)
 	if _, err := runGit(dir, "version"); err != nil {
@@ -407,16 +426,199 @@ func TestMemoryGuardUnit(t *testing.T) {
 	if _, err := gitRepoConfig(dir, r); err != nil {
 		t.Fatal(err)
 	}
-	gitMemRead = func(int) (uint64, error) { return 0, syscall.EPERM }
 	defer func() { gitMemRead = procMemory }()
-	pids = countGitStarts(t)
-	start = time.Now()
-	_, err = runGit(dir, "ls-files", "-z")
-	if err == nil || !strings.Contains(err.Error(), "cannot read how much memory git uses") || time.Since(start) > time.Second {
-		t.Errorf("a failing memory read: %v after %s, want the call failed at once", err, time.Since(start))
+	reaped := exec.Command("/usr/bin/true")
+	if err := reaped.Run(); err != nil {
+		t.Fatal(err)
 	}
-	if len(*pids) != 1 || !processGone((*pids)[0]) {
-		t.Errorf("git processes %v: want one, killed", *pids)
+	for name, read := range map[string]func(int) (uint64, error){
+		"EPERM": func(int) (uint64, error) { return 0, syscall.EPERM },
+		// The platform's own read of a process that is gone, while git runs.
+		"no such process": func(int) (uint64, error) { return procMemory(reaped.Process.Pid) },
+	} {
+		gitMemRead = read
+		pids = countGitStarts(t)
+		start = time.Now()
+		_, err = runGit(dir, "ls-files", "-z")
+		if err == nil || !strings.Contains(err.Error(), "cannot read how much memory git uses") || time.Since(start) > time.Second {
+			t.Errorf("a memory read failing with %s: %v after %s, want the call failed at once", name, err, time.Since(start))
+		}
+		if len(*pids) != 1 || !processGone((*pids)[0]) {
+			t.Errorf("a memory read failing with %s: git processes %v, want one, killed", name, *pids)
+		}
+	}
+}
+
+// Once Wait has reaped git, a failing read stays quiet: Kill says the process is done.
+func TestMemoryWatchQuietAfterWait(t *testing.T) {
+	cmd := exec.Command("/usr/bin/true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	w := watchMemory(cmd.Process)
+	<-w.done // the first read fails at once
+	w.end()
+	if w.readErr != nil || w.memory {
+		t.Errorf("a watch of a reaped git: readErr %v, memory %v; want neither", w.readErr, w.memory)
+	}
+	if err := w.killErr(cmd.ProcessState, nil, "git version"); err != nil {
+		t.Errorf("a watch of a reaped git: %v", err)
+	}
+}
+
+// The watch reads every 10 ms, and every 2 ms once git passes 512 MB.
+func TestMemoryWatchPollsFasterPast512MB(t *testing.T) {
+	cmd := exec.Command("/bin/sleep", "5")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	const each = 20
+	var mu sync.Mutex
+	var at []time.Time
+	gitMemRead = func(int) (uint64, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		at = append(at, time.Now())
+		if len(at) <= each {
+			return 100 << 20, nil
+		}
+		return 600 << 20, nil
+	}
+	defer func() { gitMemRead = procMemory }()
+	w := watchMemory(cmd.Process)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		n := len(at)
+		mu.Unlock()
+		if n > 2*each {
+			break
+		}
+	}
+	w.end()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(at) <= 2*each {
+		t.Fatalf("%d reads in 5 s", len(at))
+	}
+	median := func(from int) time.Duration {
+		var gaps []time.Duration
+		for i := from; i < from+each; i++ {
+			gaps = append(gaps, at[i+1].Sub(at[i]))
+		}
+		sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
+		return gaps[each/2]
+	}
+	// Timers only slip late, and a loaded machine slips both; the fast gap stays under half.
+	if slow, fast := median(0), median(each); fast > slow/2 || slow < 10*time.Millisecond {
+		t.Errorf("median gap below 512 MB %s, above %s; want 10 ms or more, and under half that", slow, fast)
+	}
+}
+
+// The memory error needs both: the watch killed git, and git died of that SIGKILL. A git that
+// exited on its own, or was stopped by the deadline's SIGTERM, keeps its own result.
+func TestKillErrNeedsSIGKILL(t *testing.T) {
+	ended := func(sig syscall.Signal) *os.ProcessState {
+		t.Helper()
+		cmd := exec.Command("/bin/sleep", "5")
+		if sig == 0 {
+			cmd = exec.Command("/usr/bin/true")
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if sig != 0 {
+			cmd.Process.Signal(sig)
+		}
+		cmd.Wait()
+		return cmd.ProcessState
+	}
+	exited, termed, killed := ended(0), ended(syscall.SIGTERM), ended(syscall.SIGKILL)
+	defer takeMemoryHit()
+	for _, c := range []struct {
+		name string
+		w    *memWatch
+		ps   *os.ProcessState
+		want string
+	}{
+		{"memory, exited", &memWatch{memory: true}, exited, ""},
+		{"memory, SIGTERM", &memWatch{memory: true}, termed, ""},
+		{"memory, SIGKILL", &memWatch{memory: true}, killed, "more than 1 GB"},
+		{"read error, exited", &memWatch{readErr: syscall.EPERM}, exited, ""},
+		{"read error, SIGKILL", &memWatch{readErr: syscall.EPERM}, killed, "cannot read how much memory"},
+		{"nothing, SIGKILL", &memWatch{}, killed, ""},
+	} {
+		err := c.w.killErr(c.ps, nil, "git ls-files")
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+// hasHead is false only when git exits 1; a runner error counts as a HEAD, so the caller's next
+// call fails with it.
+func TestHasHeadPassesRunnerErrorsOn(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"exit 1", "exit 1", false},
+		{"exit 128", "exit 128", true},
+		{"output over the 64 KB cap", "/usr/bin/yes a | /usr/bin/head -c 100000", true},
+	} {
+		useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
+version) echo "git version 2.54.0"; exit 0;;
+rev-parse) [ "$2" = --verify ] || { echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR"; exit 0; };;
+config) exit 1;;
+esac
+`+c.body))
+		if got := hasHead(fakeRepo(t)); got != c.want {
+			t.Errorf("%s: hasHead %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// After a memory stop the command writes no file, though its code drops the error: hs compile
+// reads HEAD through hasHead and markFailing before it writes the rules files.
+func TestMemoryStopWritesNothing(t *testing.T) {
+	helper := memHelper(t)
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), fmt.Sprintf(`case "$1" in
+version) echo "git version 2.54.0"; exit 0;;
+rev-parse) [ "$2" = --verify ] && exec '%s' alloc %d; echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR"; exit 0;;
+config) exit 1;;
+esac
+exit 0`, helper, 3*gb)))
+	dir := fakeRepo(t)
+	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
+	putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+	t.Setenv("HS_TEST_HOME", t.TempDir())
+	kills := memKills(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"-C", dir, "--no-input", "compile"}, &out, &errb)
+	if code != 3 || !strings.Contains(errb.String(), "more than 1 GB") || len(kills()) != 1 {
+		t.Errorf("hs compile on a memory fixture: exit %d, %d kills; want 3 with the memory error\n%s%s", code, len(kills()), out.String(), errb.String())
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "CLAUDE.md")); err == nil {
+		t.Error("hs compile wrote CLAUDE.md after git was stopped for memory")
+	}
+
+	// Every writer refuses while the error stands, and writes again once the command is over.
+	gitMemoryErr(nil)
+	p := filepath.Join(t.TempDir(), "f")
+	for name, write := range map[string]func() error{
+		"writeAtomic": func() error { return writeAtomic(p, []byte("x"), 0o644) },
+		"writeHook":   func() error { return writeHook(p, "", []byte("x"), 0o755) },
+	} {
+		if err := write(); err == nil || !strings.Contains(err.Error(), "more than 1 GB") {
+			t.Errorf("%s after a memory stop: %v", name, err)
+		}
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("%s wrote after a memory stop", name)
+		}
+	}
+	takeMemoryHit()
+	if err := writeAtomic(p, []byte("x"), 0o644); err != nil {
+		t.Errorf("writeAtomic once the command is over: %v", err)
 	}
 }
 
@@ -462,14 +664,14 @@ func TestProcMemory(t *testing.T) {
 	if n, err := procMemory(os.Getpid()); err != nil || n == 0 {
 		t.Errorf("own footprint: %d, %v", n, err)
 	}
-	if _, err := procMemory(1); err == nil || errors.Is(err, errProcGone) {
+	if _, err := procMemory(1); err == nil || errors.Is(err, syscall.ESRCH) {
 		t.Errorf("pid 1: %v, want a read error other than no such process", err)
 	}
 	cmd := exec.Command("/usr/bin/true")
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := procMemory(cmd.Process.Pid); !errors.Is(err, errProcGone) {
+	if _, err := procMemory(cmd.Process.Pid); !errors.Is(err, syscall.ESRCH) {
 		t.Errorf("a reaped child: %v, want no such process", err)
 	}
 }
@@ -483,7 +685,12 @@ func TestParseProcStatus(t *testing.T) {
 		{"Name:\tgit\nState:\tR (running)\nVmRSS:\t 900000 kB\nRssAnon:\t  2048 kB\nRssFile:\t 800000 kB\nVmSwap:\t  1024 kB\n", 3072 << 10, true},
 		{"Name:\tgit\nState:\tS (sleeping)\nRssAnon:\t  10 kB\n", 10 << 10, true},
 		{"Name:\tgit\nState:\tZ (zombie)\n", 0, true},
+		// A kernel before 4.5 has no RssAnon: VmRSS less what files and shared memory hold.
+		{"Name:\tgit\nState:\tR (running)\nVmRSS:\t 900000 kB\nRssFile:\t 800000 kB\nRssShmem:\t 50000 kB\nVmSwap:\t 1024 kB\n", 51024 << 10, true},
+		{"Name:\tgit\nState:\tR (running)\nVmRSS:\t 900000 kB\nVmSwap:\t 1024 kB\n", 901024 << 10, true},
+		{"Name:\tgit\nState:\tR (running)\nVmRSS:\t 100 kB\nRssFile:\t 200 kB\n", 0, true},
 		{"Name:\tgit\nState:\tS (sleeping)\nVmSwap:\t 1 kB\n", 0, false},
+		{"Name:\tgit\nVmRSS:\t lots kB\n", 0, false},
 		{"Name:\tgit\nRssAnon:\t lots kB\n", 0, false},
 		{"Name:\tgit\nRssAnon:\t 10 MB\n", 0, false},
 	} {
@@ -528,7 +735,7 @@ func TestRepoSearchStartsNoGit(t *testing.T) {
 	}
 	empty := filepath.Join(poisoned, "child")
 	os.MkdirAll(filepath.Join(empty, ".git"), 0o755)
-	if peak := plainPeak(t, f, empty, "", "rev-parse", "--show-toplevel"); peak <= gb {
+	if peak := plainPeak(t, f, empty, "", "rev-parse", "--show-toplevel"); peak <= controlPeak {
 		t.Errorf("positive control: plain git from an empty .git peaked at %d MB", peak>>20)
 	}
 	wantNoRepo(t, "an empty .git inside a repo whose commondir links to /dev/zero", empty, true)
@@ -538,7 +745,7 @@ func TestRepoSearchStartsNoGit(t *testing.T) {
 	if err := os.Symlink("/dev/zero", filepath.Join(bareish, "commondir")); err != nil {
 		t.Fatal(err)
 	}
-	if peak := plainPeak(t, f, bareish, "", "rev-parse", "--git-dir"); peak <= gb {
+	if peak := plainPeak(t, f, bareish, "", "rev-parse", "--git-dir"); peak <= controlPeak {
 		t.Errorf("positive control: plain git in a folder with HEAD and commondir peaked at %d MB", peak>>20)
 	}
 	wantNoRepo(t, "HEAD and commondir -> /dev/zero, no .git above", bareish, false)
@@ -688,12 +895,108 @@ func TestOtherReposAreRefused(t *testing.T) {
 		return ""
 	})
 
+	// A folder inside the person's repo P whose .git reaches P's refs and objects through links
+	// inside refs/ and objects/: plain git reads P's commit there.
+	p := newRepo("p", "the person's repo", map[string]string{"p.txt": "p\n"})
+	pHead := f.git(p, "rev-parse", "HEAD")
+	var loose []string
+	ents, _ := os.ReadDir(filepath.Join(p, ".git", "objects"))
+	for _, e := range ents {
+		if len(e.Name()) == 2 {
+			loose = append(loose, e.Name())
+		}
+	}
+	readsP := func(dir string) func() string {
+		return func() string {
+			if s := subject(dir); s != "the person's repo" {
+				return "plain git read " + s
+			}
+			return ""
+		}
+	}
+	evil := func(name string, linkRefs, linkObjects bool) string {
+		e := filepath.Join(p, name)
+		g := filepath.Join(e, ".git")
+		putFile(t, filepath.Join(g, "HEAD"), "ref: refs/heads/main\n")
+		os.MkdirAll(filepath.Join(g, "refs"), 0o755)
+		if linkRefs {
+			os.Symlink("../../../.git/refs/heads", filepath.Join(g, "refs", "heads"))
+		} else {
+			putFile(t, filepath.Join(g, "refs", "heads", "main"), pHead+"\n")
+		}
+		for _, d := range loose {
+			if linkObjects {
+				os.MkdirAll(filepath.Join(g, "objects"), 0o755)
+				os.Symlink("../../../.git/objects/"+d, filepath.Join(g, "objects", d))
+				continue
+			}
+			files, _ := os.ReadDir(filepath.Join(p, ".git", "objects", d))
+			for _, fl := range files {
+				b, _ := os.ReadFile(filepath.Join(p, ".git", "objects", d, fl.Name()))
+				putFile(t, filepath.Join(g, "objects", d, fl.Name()), string(b))
+			}
+		}
+		return e
+	}
+	e := evil("evil", true, true)
+	add("refs/heads and each objects/XX link into the repo around it", e, 0, readsP(e))
+	e = evil("evil-objects", false, true)
+	add("each objects/XX links into the repo around it", e, 0, readsP(e))
+	e = evil("evil-refs", true, false)
+	add("refs/heads links into the repo around it", e, 0, readsP(e))
+
+	// A linked worktree's own refs and logs, linked to another repo's.
+	base := mine("wt-refs")
+	wtRefs := filepath.Join(tmp, "wt-refs-wt")
+	f.git(base, "worktree", "add", "-q", wtRefs)
+	os.MkdirAll(filepath.Join(base, ".git", "worktrees", "wt-refs-wt", "refs"), 0o755)
+	os.Symlink(filepath.Join(otherGit, "refs", "heads"), filepath.Join(base, ".git", "worktrees", "wt-refs-wt", "refs", "bisect"))
+	add("a linked worktree's refs/bisect is a link to another repo's refs", wtRefs, 0, func() string {
+		if s := plainOut(f, wtRefs, "rev-parse", "refs/bisect/main"); s != otherHead {
+			return "plain git's refs/bisect/main is " + s
+		}
+		return ""
+	})
+	base = mine("wt-logs")
+	wtLogs := filepath.Join(tmp, "wt-logs-wt")
+	f.git(base, "worktree", "add", "-q", wtLogs)
+	os.RemoveAll(filepath.Join(base, ".git", "worktrees", "wt-logs-wt", "logs"))
+	os.Symlink(filepath.Join(otherGit, "logs"), filepath.Join(base, ".git", "worktrees", "wt-logs-wt", "logs"))
+	add("a linked worktree's logs is a link to another repo's", wtLogs, 0, func() string {
+		if s, want := plainOut(f, wtLogs, "rev-parse", "HEAD@{1}"), f.git(other, "rev-parse", "HEAD~1"); !strings.Contains(s, want) {
+			return "plain git's HEAD@{1} is " + s + ", not " + want
+		}
+		return ""
+	})
+
+	// What the other repo's config, info and a shallow file would tell git through a link.
+	f.git(other, "config", "hs.mark", "other")
+	putFile(t, filepath.Join(otherGit, "info", "exclude"), "hidden-by-other\n")
+	shallowSrc := filepath.Join(tmp, "shallow-src")
+	putFile(t, shallowSrc, otherHead+"\n")
+
 	headOther := newRepo("head-other", "head other", map[string]string{"h.txt": "h\n"})
 	f.git(headOther, "branch", "only-there")
 	f.git(headOther, "symbolic-ref", "HEAD", "refs/heads/only-there")
 	packed := newRepo("packed", "packed repo", map[string]string{"o.txt": "o\n"})
 	f.git(packed, "repack", "-a", "-d", "-q")
+	f.git(packed, "tag", "only-packed")
+	f.git(packed, "pack-refs", "--all")
 	packedHead := f.git(packed, "rev-parse", "HEAD")
+	packDir := filepath.Join(packed, ".git", "objects", "pack")
+	linkedPack := mine("link-pack-files")
+	packFiles, _ := os.ReadDir(packDir)
+	for _, pf := range packFiles {
+		if strings.HasPrefix(pf.Name(), "pack-") {
+			os.Symlink(filepath.Join(packDir, pf.Name()), filepath.Join(linkedPack, ".git", "objects", "pack", pf.Name()))
+		}
+	}
+	add("links at objects/pack/pack-*.idx and .pack", linkedPack, 0, func() string {
+		if s := plainOut(f, linkedPack, "cat-file", "-t", packedHead); s != "commit" {
+			return "plain git cannot read the other repo's packed commit: " + s
+		}
+		return ""
+	})
 	links := []struct {
 		name, at, to string
 		control      func(dir string) string
@@ -730,6 +1033,36 @@ func TestOtherReposAreRefused(t *testing.T) {
 			}
 			return ""
 		}},
+		{"packed-refs", "packed-refs", filepath.Join(packed, ".git", "packed-refs"), func(dir string) string {
+			if s := plainOut(f, dir, "rev-parse", "--verify", "-q", "refs/tags/only-packed"); s != packedHead {
+				return "plain git's refs/tags/only-packed is " + s
+			}
+			return ""
+		}},
+		{"config", "config", filepath.Join(otherGit, "config"), func(dir string) string {
+			if s := plainOut(f, dir, "config", "--get", "hs.mark"); s != "other" {
+				return "plain git's hs.mark is " + s
+			}
+			return ""
+		}},
+		{"info", "info", filepath.Join(otherGit, "info"), func(dir string) string {
+			if s := plainOut(f, dir, "check-ignore", "hidden-by-other"); s != "hidden-by-other" {
+				return "plain git does not ignore hidden-by-other: " + s
+			}
+			return ""
+		}},
+		{"logs", "logs", filepath.Join(otherGit, "logs"), func(dir string) string {
+			if s, want := plainOut(f, dir, "rev-parse", "HEAD@{1}"), f.git(other, "rev-parse", "HEAD~1"); !strings.Contains(s, want) {
+				return "plain git's HEAD@{1} is " + s + ", not " + want
+			}
+			return ""
+		}},
+		{"shallow", "shallow", shallowSrc, func(dir string) string {
+			if s := plainOut(f, dir, "rev-parse", "--is-shallow-repository"); s != "true" {
+				return "plain git's shallow answer is " + s
+			}
+			return ""
+		}},
 	}
 	for _, l := range links {
 		r := mine("link-" + strings.ReplaceAll(l.name, "/", "-"))
@@ -742,6 +1075,31 @@ func TestOtherReposAreRefused(t *testing.T) {
 		dir := r
 		add("a link at "+l.name, r, 0, func() string { return control(dir) })
 	}
+
+	// A reftable repo whose reftable folder holds links to another reftable repo's tables.
+	reftableRepo := func(name, subject string) string {
+		d := filepath.Join(tmp, name)
+		os.MkdirAll(d, 0o755)
+		f.git(d, "init", "-q", "--ref-format=reftable")
+		f.git(d, "commit", "--allow-empty", "-qm", subject)
+		return d
+	}
+	rtOther := reftableRepo("rt-other", "other reftable repo")
+	rtMine := reftableRepo("rt-mine", "mine")
+	rtDir := filepath.Join(rtMine, ".git", "reftable")
+	os.RemoveAll(rtDir)
+	os.MkdirAll(rtDir, 0o755)
+	tables, _ := os.ReadDir(filepath.Join(rtOther, ".git", "reftable"))
+	for _, tb := range tables {
+		os.Symlink(filepath.Join(rtOther, ".git", "reftable", tb.Name()), filepath.Join(rtDir, tb.Name()))
+	}
+	rtOtherHead := f.git(rtOther, "rev-parse", "HEAD")
+	add("links in reftable", rtMine, 0, func() string {
+		if s := plainOut(f, rtMine, "rev-parse", "refs/heads/main"); s != rtOtherHead {
+			return "plain git's main is " + s
+		}
+		return ""
+	})
 
 	for _, c := range cases {
 		if msg := c.control(); msg != "" {
@@ -867,6 +1225,224 @@ esac`))
 	var herr *HSError
 	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "reads the common dir") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Each rule of the repo check has a fixture that fails once the rule is gone, and every folder the
+// check lists must be a folder it can read. Refused within a second, before git starts.
+func TestRepoCheckRules(t *testing.T) {
+	f := newFixture(t)
+	tmp := t.TempDir()
+	repo := func(name string) string {
+		d := filepath.Join(tmp, name)
+		f.repo(d, map[string]string{"f.txt": "f\n"})
+		return d
+	}
+	refused := func(name, dir, reason string) {
+		t.Helper()
+		pids := countGitStarts(t)
+		start := time.Now()
+		_, err := gitRepoOf(dir)
+		var herr *HSError
+		if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, reason) {
+			t.Errorf("%s: %v, want HS002 naming %q", name, err, reason)
+		}
+		if len(*pids) > 0 {
+			t.Errorf("%s: %d git processes started", name, len(*pids))
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("%s: refused after %s", name, d)
+		}
+	}
+
+	r := repo("objects-info")
+	os.RemoveAll(filepath.Join(r, ".git", "objects", "info"))
+	os.Symlink(t.TempDir(), filepath.Join(r, ".git", "objects", "info"))
+	refused("a link at objects/info", r, "objects/info is a link")
+
+	pack := func(r string) string { return filepath.Join(r, ".git", "objects", "pack") }
+	r = repo("pack-fifo")
+	os.RemoveAll(pack(r))
+	if err := syscall.Mkfifo(pack(r), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused("a FIFO at objects/pack", r, "objects/pack is not a folder")
+	r = repo("pack-file")
+	os.RemoveAll(pack(r))
+	putFile(t, pack(r), "x\n")
+	refused("a regular file at objects/pack", r, "objects/pack is not a folder")
+	if os.Getuid() != 0 {
+		r = repo("pack-unreadable")
+		os.Chmod(pack(r), 0o100)
+		t.Cleanup(func() { os.Chmod(pack(r), 0o755) })
+		refused("an objects/pack that cannot be read", r, "cannot read")
+	}
+
+	r = repo("wt-main")
+	wt := filepath.Join(tmp, "wt")
+	f.git(r, "worktree", "add", "-q", wt)
+	wtGit := filepath.Join(r, ".git", "worktrees", "wt")
+	head, _ := os.ReadFile(filepath.Join(wtGit, "HEAD"))
+	putFile(t, filepath.Join(wtGit, "HEAD"), "garbage\n")
+	refused("a linked worktree whose HEAD holds garbage", wt, "holds neither a branch name nor a commit id")
+	putFile(t, filepath.Join(wtGit, "HEAD"), string(head))
+	os.Rename(filepath.Join(wtGit, "index"), filepath.Join(wtGit, "index.real"))
+	os.Symlink(filepath.Join(wtGit, "index.real"), filepath.Join(wtGit, "index"))
+	refused("a linked worktree whose index is a link", wt, "index is a link")
+	os.Remove(filepath.Join(wtGit, "index"))
+	os.Rename(filepath.Join(wtGit, "index.real"), filepath.Join(wtGit, "index"))
+	other := repo("other")
+	putFile(t, filepath.Join(r, ".git", "objects", "info", "alternates"), filepath.Join(other, ".git", "objects")+"\n")
+	refused("a linked worktree whose common dir has objects/info/alternates", wt, "alternates is there")
+	os.Remove(filepath.Join(r, ".git", "objects", "info", "alternates"))
+	if _, err := gitRepoOf(wt); err != nil {
+		t.Errorf("the linked worktree, put back: %v", err)
+	}
+
+	// The entries listed in one git dir are capped.
+	r = repo("many-refs")
+	sha := f.git(r, "rev-parse", "HEAD")
+	for i := 0; i < 50; i++ {
+		putFile(t, filepath.Join(r, ".git", "refs", "heads", fmt.Sprintf("b%02d", i)), sha+"\n")
+	}
+	if _, err := findRepo(r); err != nil {
+		t.Errorf("50 refs: %v", err)
+	}
+	old := maxGitDirEntries
+	maxGitDirEntries = 40
+	refused("more refs and object folders than the cap", r, "holds more than 40 refs and object folders")
+	maxGitDirEntries = old
+
+	// The walk up stops where the device changes, through the seam: no disk image needed.
+	r = repo("dev")
+	mnt := filepath.Join(r, "mnt")
+	os.MkdirAll(mnt, 0o755)
+	if found, err := findRepo(mnt); err != nil || !sameFile(found.top, r) {
+		t.Fatalf("positive control: a folder on the same device finds %q, %v", found.top, err)
+	}
+	mfi, err := os.Lstat(mnt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := fileDevice
+	fileDevice = func(fi fs.FileInfo) (uint64, bool) {
+		if os.SameFile(fi, mfi) {
+			return 1 << 40, true
+		}
+		return orig(fi)
+	}
+	defer func() { fileDevice = orig }()
+	wantNoRepo(t, "a folder on another device inside a repo", mnt, false)
+}
+
+// Work-tree files named HEAD, objects/ and refs/ beside a real .git do not hide the repo: the
+// .git is looked at first.
+func TestWorkTreeMayHoldGitNames(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"HEAD": "a file\n", "objects/o.txt": "o\n", "refs/r.txt": "r\n"})
+	if top := plainOut(f, dir, "rev-parse", "--show-toplevel"); !sameFile(top, dir) {
+		t.Fatalf("positive control: plain git's top level is %q", top)
+	}
+	if found, err := findRepo(dir); err != nil || !sameFile(found.top, dir) {
+		t.Errorf("findRepo: %q, %v; want the repo", found.top, err)
+	}
+}
+
+// A relative folder is made absolute first, so the walk climbs from it.
+func TestFindRepoFromARelativePath(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"src/a.js": "a\n"})
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(filepath.Join(dir, "src")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(wd) })
+	found, err := findRepo(".")
+	os.Chdir(wd)
+	if err != nil || !sameFile(found.top, dir) {
+		t.Errorf("findRepo(\".\") in a subfolder: %q, %v; want the repo", found.top, err)
+	}
+}
+
+// Submodules nested 8 deep are read; one more is refused. Built by hand: git dirs under
+// modules/s/modules/s/..., each with core.worktree naming its folder.
+func TestNestedSubmodulesStopAtEight(t *testing.T) {
+	newFixture(t)
+	top, _ := filepath.EvalSymlinks(t.TempDir())
+	g := filepath.Join(top, ".git")
+	gitDir := func(g, worktree string) {
+		putFile(t, filepath.Join(g, "HEAD"), "ref: refs/heads/main\n")
+		os.MkdirAll(filepath.Join(g, "objects"), 0o755)
+		os.MkdirAll(filepath.Join(g, "refs"), 0o755)
+		cfg := "[core]\n\trepositoryformatversion = 0\n"
+		if worktree != "" {
+			cfg += "\tworktree = " + worktree + "\n"
+		}
+		putFile(t, filepath.Join(g, "config"), cfg)
+	}
+	gitDir(g, "")
+	var levels []string
+	for k := 1; k <= maxSubmoduleDepth+1; k++ {
+		top, g = filepath.Join(top, "s"), filepath.Join(g, "modules", "s")
+		gitDir(g, top)
+		putFile(t, filepath.Join(top, ".git"), "gitdir: "+g+"\n")
+		levels = append(levels, top)
+	}
+	if _, err := findRepo(levels[maxSubmoduleDepth-1]); err != nil {
+		t.Errorf("a submodule %d deep: %v", maxSubmoduleDepth, err)
+	}
+	_, err := findRepo(levels[maxSubmoduleDepth])
+	var herr *HSError
+	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "nested more than 8 deep") {
+		t.Errorf("a submodule %d deep: %v, want HS002", maxSubmoduleDepth+1, err)
+	}
+}
+
+// The submodule check compares folders, not text: a path typed in another letter case on a file
+// system that does not tell case apart reads a normal submodule.
+func TestSubmoduleFromACaseVariantPath(t *testing.T) {
+	f := newFixture(t)
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	src := filepath.Join(tmp, "src")
+	f.repo(src, map[string]string{"s.txt": "s\n"})
+	r := filepath.Join(tmp, "repo")
+	f.repo(r, map[string]string{"r.txt": "r\n"})
+	f.git(r, "-c", "protocol.file.allow=always", "submodule", "add", "-q", src, "a")
+	variant := filepath.Join(tmp, "REPO", "a")
+	if _, err := os.Stat(variant); err != nil {
+		t.Skip("this file system tells letter case apart")
+	}
+	// An absolute gitdir in the true case, as older git and absorbgitdirs wrote it.
+	putFile(t, filepath.Join(r, "a", ".git"), "gitdir: "+filepath.Join(r, ".git", "modules", "a")+"\n")
+	if _, err := gitRepoOf(variant); err != nil {
+		t.Errorf("a submodule reached as %s: %v", variant, err)
+	}
+}
+
+// A name the repo chose cannot drive the terminal: refusal and warning text is printed without
+// control characters or hidden format characters.
+func TestRefusalTextIsClean(t *testing.T) {
+	newFixture(t)
+	tmp := t.TempDir()
+	name := "\x1b]0;pwned\x07\x1b[2J"
+	os.MkdirAll(filepath.Join(tmp, name), 0o755)
+	top := filepath.Join(tmp, "top")
+	putFile(t, filepath.Join(top, ".git"), "gitdir: "+filepath.Join(tmp, name)+"\n")
+	var out, errb bytes.Buffer
+	code := run([]string{"-C", top, "--no-input", "check"}, &out, &errb)
+	if s := errb.String(); code != 3 || !strings.Contains(s, "does not read this repo") || !strings.Contains(s, "]0;pwned[2J") || strings.ContainsAny(s, "\x1b\x07") {
+		t.Errorf("hs check: exit %d, want 3 with the folder named without control characters:\n%q", code, s)
+	}
+	var w bytes.Buffer
+	u := &UI{err: &w}
+	u.Warn("a\x1b[2Jb", "c\x07d‮e\nf\tg")
+	if got, want := w.String(), "! a[2Jb\n  cde\nf\tg\n"; got != want {
+		t.Errorf("Warn printed %q, want %q", got, want)
 	}
 }
 
@@ -1102,6 +1678,71 @@ func TestHooksFolder(t *testing.T) {
 		_, o := hs(dir, "install", "pre-commit")
 		refused(t, o, hooksPathOutside, filepath.Join(elsewhere, "pre-commit"))
 	})
+	t.Run("global relative core.hooksPath, .githooks a link to nothing", func(t *testing.T) {
+		f, tmp, dir := setup(t)
+		t.Setenv("HOME", t.TempDir()) // a crash report, if any, stays out of the real home
+		setGlobal(t, f, ".githooks")
+		missing := filepath.Join(tmp, "missing")
+		os.Symlink(missing, filepath.Join(dir, ".githooks"))
+		code, o := hs(dir, "install", "pre-commit")
+		if code != 0 {
+			t.Errorf("install: exit %d, want 0 with the link line\n%s", code, o)
+		}
+		refused(t, o, ".githooks is a link; "+tail, filepath.Join(missing, "pre-commit"), missing)
+	})
+	t.Run("repo core.hooksPath with .. past a missing folder", func(t *testing.T) {
+		f, tmp, dir := setup(t)
+		f.git(dir, "config", "core.hooksPath", "missing/../../outside")
+		_, o := hs(dir, "install", "pre-commit")
+		refused(t, o, hooksPathOutside, filepath.Join(tmp, "outside", "pre-commit"), filepath.Join(dir, "missing"))
+	})
+	t.Run("repo core.hooksPath=.githooks, asked from a subfolder", func(t *testing.T) {
+		f, _, dir := setup(t)
+		f.git(dir, "config", "core.hooksPath", ".githooks")
+		src := filepath.Join(dir, "src")
+		os.MkdirAll(src, 0o755)
+		// Pinned, git prints the path relative to the folder the call ran in.
+		r, err := gitRepoOf(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := git(src, "rev-parse", "--git-path", "hooks"); err != nil || p != "../.githooks" {
+			t.Fatalf("positive control: git's hooks folder from src is %q, %v", p, err)
+		}
+		if d, err := gitHooksDir(src); err != nil || d != filepath.Join(r.top, ".githooks") {
+			t.Errorf("gitHooksDir from src: %q, %v; want %s", d, err, filepath.Join(r.top, ".githooks"))
+		}
+	})
+	t.Run("hooks status reads pre-commit as install does", func(t *testing.T) {
+		_, tmp, dir := setup(t)
+		hook := filepath.Join(dir, ".git", "hooks", "pre-commit")
+		// A link to a hook that runs hs check: install leaves it alone, and status says why.
+		target := filepath.Join(tmp, "their-hook")
+		putFile(t, target, "#!/bin/sh\nhs check --staged\n")
+		os.Symlink(target, hook)
+		if _, o := hs(dir, "status"); strings.Contains(o, "on   .git/hooks/pre-commit") || !strings.Contains(o, "pre-commit is a link; "+tail) {
+			t.Errorf("hooks status with pre-commit a link:\n%s", o)
+		}
+		// A FIFO cannot hang it.
+		os.Remove(hook)
+		if err := syscall.Mkfifo(hook, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan string, 1)
+		go func() { _, o := hs(dir, "status"); done <- o }()
+		select {
+		case o := <-done:
+			if strings.Contains(o, "on   .git/hooks/pre-commit") {
+				t.Errorf("hooks status with pre-commit a FIFO:\n%s", o)
+			}
+		case <-time.After(5 * time.Second):
+			if w, err := os.OpenFile(hook, os.O_WRONLY, 0); err == nil {
+				w.Close() // lets the stuck read end
+			}
+			<-done
+			t.Error("hooks status waited on a FIFO at pre-commit")
+		}
+	})
 	t.Run(".git/hooks a link out", func(t *testing.T) {
 		_, tmp, dir := setup(t)
 		linked := filepath.Join(tmp, "linked-hooks")
@@ -1240,12 +1881,25 @@ func TestHookRunsOnRefusedRepos(t *testing.T) {
 	f.repo(alternates, map[string]string{"a": "a\n"})
 	setUp(alternates)
 	putFile(t, filepath.Join(alternates, ".git", "objects", "info", "alternates"), filepath.Join(other, ".git", "objects")+"\n")
+	// Opening a FIFO to read waits for a writer; no deadline covers Go's own reads.
+	fifo := filepath.Join(tmp, "fifo-pack")
+	f.repo(fifo, map[string]string{"f": "f\n"})
+	setUp(fifo)
+	os.RemoveAll(filepath.Join(fifo, ".git", "objects", "pack"))
+	if err := syscall.Mkfifo(filepath.Join(fifo, ".git", "objects", "pack"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	for _, dir := range []string{empty, badHead, gitLink, commondir, alternates} {
+	for _, dir := range []string{empty, badHead, gitLink, commondir, alternates, fifo} {
 		code, out, starts, d := preToolUseIn(t, dir)
 		if code != 0 || out != "" || starts != 0 || d > 3*time.Second {
 			t.Errorf("%s: exit %d, stdout %q, %d git processes, after %s; want 0, nothing, none, within 3 s", filepath.Base(dir), code, out, starts, d)
 		}
+	}
+	start := time.Now()
+	var out, errb bytes.Buffer
+	if code := run([]string{"-C", fifo, "--no-input", "check"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "HS002") || time.Since(start) > time.Second {
+		t.Errorf("hs check with a FIFO at objects/pack: exit %d after %s, want HS002 within 1 s\n%s%s", code, time.Since(start), out.String(), errb.String())
 	}
 
 	// A check 1 fixture: the first call's git grows until the hook's 2 s budget stops it. A hook

@@ -1013,9 +1013,6 @@ const (
 	gitMemFast  = 512 << 20 // past this the watch reads every 2 ms instead of 10
 )
 
-// errProcGone: the process has exited and been reaped (memwatch_*.go), so the watch is over.
-var errProcGone = errors.New("no such process")
-
 // Test seams: production code never changes them.
 var (
 	gitMemRead   = procMemory
@@ -1037,16 +1034,18 @@ func watchMemory(p *os.Process) *memWatch {
 	return w
 }
 
-// run kills git (SIGKILL) above the limit, and on any read error but "no such process": the
-// guard fails closed. Process.Kill never signals a process Go has already waited for.
+// run kills git (SIGKILL) above the limit, and on any read error: the guard fails closed. A read
+// that fails because Wait has already reaped git stays quiet, since Kill then returns
+// os.ErrProcessDone. On Linux Go signals through a pidfd, which cannot reach another process. On
+// macOS Go cannot wait for git to become waitable without reaping it (os/wait_unimp.go, Go issue
+// 13987), so a Kill that races the reap could, in a very unlikely case, signal a process that
+// took git's pid since.
 func (w *memWatch) run(p *os.Process) {
 	defer close(w.done)
 	var t *time.Timer
 	for {
 		n, err := gitMemRead(p.Pid)
 		switch {
-		case errors.Is(err, errProcGone):
-			return
 		case err != nil:
 			if p.Kill() == nil {
 				w.readErr = err
@@ -1129,6 +1128,18 @@ func memoryKilledIn(common string) bool {
 	return memKilled[common]
 }
 
+// memoryStopped is the guard's error once a call of this command got it, or nil. From then on hs
+// writes no file (writeTemp, writeHook, uninstall), so code that drops the error changes nothing
+// before the command exits with it.
+func memoryStopped() error {
+	memMu.Lock()
+	defer memMu.Unlock()
+	if !memHit {
+		return nil
+	}
+	return memoryErr()
+}
+
 // takeMemoryHit returns the guard's error when a call since the last take got it, and resets.
 func takeMemoryHit() *HSError {
 	memMu.Lock()
@@ -1142,10 +1153,10 @@ func takeMemoryHit() *HSError {
 }
 
 // parseProcStatus reads Linux's /proc/<pid>/status (memwatch_linux.go): RssAnon plus VmSwap, in
-// bytes. It lives here so every build tests it. A zombie (exited, not reaped) has neither: 0.
+// bytes. A kernel without RssAnon (before 4.5) gives VmRSS, less RssFile and RssShmem when it
+// has them. It lives here so every build tests it. A zombie (exited, not reaped) has none: 0.
 func parseProcStatus(b []byte) (uint64, error) {
-	var anon, swap uint64
-	seen := false
+	v := map[string]uint64{}
 	for _, ln := range strings.Split(string(b), "\n") {
 		key, val, ok := strings.Cut(ln, ":")
 		if !ok {
@@ -1158,7 +1169,7 @@ func parseProcStatus(b []byte) (uint64, error) {
 				return 0, nil
 			}
 			continue
-		case "RssAnon", "VmSwap":
+		case "RssAnon", "VmSwap", "VmRSS", "RssFile", "RssShmem":
 		default:
 			continue
 		}
@@ -1169,14 +1180,15 @@ func parseProcStatus(b []byte) (uint64, error) {
 		if err != nil {
 			return 0, fmt.Errorf("/proc status: cannot read %q", ln)
 		}
-		if key == "RssAnon" {
-			anon, seen = kb<<10, true
-		} else {
-			swap = kb << 10
+		v[key] = kb << 10
+	}
+	anon, ok := v["RssAnon"]
+	if !ok {
+		rss, ok := v["VmRSS"]
+		if !ok {
+			return 0, errors.New("/proc status: no RssAnon or VmRSS line")
 		}
+		anon = rss - min(rss, v["RssFile"]+v["RssShmem"])
 	}
-	if !seen {
-		return 0, errors.New("/proc status: no RssAnon line")
-	}
-	return anon + swap, nil
+	return anon + v["VmSwap"], nil
 }

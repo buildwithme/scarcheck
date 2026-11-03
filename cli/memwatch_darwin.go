@@ -19,13 +19,11 @@ const (
 
 // procMemory is a process's physical footprint, the memory macOS charges it: proc_pid_rusage,
 // called as the proc_info system call so no cgo is needed. Clean pages of mapped files are not
-// in it. An exited process not yet reaped reads 0.
+// in it. An exited process not yet reaped reads 0; a reaped one fails with ESRCH, which the
+// watch judges like any other read error.
 func procMemory(pid int) (uint64, error) {
 	var buf [256]byte // rusage_info_v2 is 160 bytes
 	_, _, e := syscall.Syscall6(sysProcInfo, procInfoCallPidRusage, uintptr(pid), rusageInfoV2, 0, uintptr(unsafe.Pointer(&buf[0])), 0)
-	if e == syscall.ESRCH {
-		return 0, errProcGone
-	}
 	if e != 0 {
 		return 0, e
 	}
