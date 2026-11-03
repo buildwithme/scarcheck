@@ -244,24 +244,27 @@ func trustedDir(t *testing.T) string {
 	return ""
 }
 
-// fakeGit is a git in a trusted folder that answers version, the first call and the repo config
-// read like git, then runs body for every other subcommand.
+// fakeGit is a git in a trusted folder that answers version, the first call (from the pinned
+// repo) and the repo config read like git, then runs body for every other subcommand.
 func fakeGit(t *testing.T, body string) string {
 	t.Helper()
 	return writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
 version) echo "git version 2.54.0"; exit 0;;
-rev-parse) pwd -P; echo "$(pwd -P)/.git"; exit 0;;
+rev-parse) echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR"; exit 0;;
 config) exit 1;;
 esac
 `+body)
 }
 
-// fakeRepo is a folder with a .git folder, for a fake git.
+// fakeRepo is a folder whose .git passes the main git dir test, for a fake git.
 func fakeRepo(t *testing.T) string {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(dir, ".git", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	putFile(t, filepath.Join(dir, ".git", "HEAD"), "ref: refs/heads/main\n")
 	return dir
 }
 
@@ -769,7 +772,17 @@ func TestGitEnvironmentIsExact(t *testing.T) {
 		t.Setenv(k, v)
 	}
 	t.Setenv("HS_TEST_HOME", home)
+	// The repo Go found, as the runner pins it: the person's GIT_DIR and GIT_WORK_TREE never pass.
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dotGit, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := &gitRepo{top: dir, gitDir: dir + "/.git", common: dir + "/.git", dotGit: dotGit}
 	want := []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home, "XDG_CONFIG_HOME=" + home + "/.config", "LC_ALL=C",
+		"GIT_DIR=" + dir + "/.git", "GIT_WORK_TREE=" + dir,
 		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1", "GIT_INDEX_FILE=/x/.git/index", "GIT_CEILING_DIRECTORIES=/ceil"}
 	// The spec's override list, written out again so a dropped or changed override fails here.
@@ -780,6 +793,7 @@ func TestGitEnvironmentIsExact(t *testing.T) {
 		{"log.showSignature", "false"}, {"log.mailmap", "false"}, {"status.renames", "false"}, {"diff.renameLimit", "1000"},
 		{"safe.bareRepository", "explicit"}, {"diff.ignoreSubmodules", "all"}, {"submodule.recurse", "false"},
 		{"status.submoduleSummary", "false"}, {"user.useConfigOnly", "true"}, {"diff.orderFile", "/dev/null"},
+		{"index.threads", "1"}, {"core.deltaBaseCacheLimit", "96m"},
 		{"core.hooksPath", "/dev/null"},
 	}
 	want = append(want, "GIT_CONFIG_COUNT="+strconv.Itoa(len(overrides)))
@@ -792,7 +806,7 @@ func TestGitEnvironmentIsExact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := gitExec(exe, dir, []string{"hs-print-env"}, []string{"env"}, gitConfig([]string{"status"}), "/x/.git/index", false)
+	out, err := gitExec(exe, dir, pin, []string{"hs-print-env"}, []string{"env"}, gitConfig([]string{"status"}), "/x/.git/index", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -802,18 +816,27 @@ func TestGitEnvironmentIsExact(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("runner environment:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	for _, kv := range gitEnviron(home, false, "", nil) {
+	for _, kv := range gitEnviron(home, false, nil, "", nil) {
 		if strings.HasPrefix(kv, "GIT_CEILING_DIRECTORIES=") {
 			t.Fatal("a build without the hstest tag passes GIT_CEILING_DIRECTORIES")
 		}
 	}
-	for _, kv := range gitEnviron("", true, "", nil) {
-		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
-			t.Fatal("an unknown home still sets HOME or XDG_CONFIG_HOME")
+	for _, kv := range gitEnviron("", true, nil, "", nil) {
+		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") || strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_WORK_TREE=") {
+			t.Fatal("an unknown home still sets HOME or XDG_CONFIG_HOME, or a call without a repo names one")
 		}
 	}
 	if slices.Contains(gitConfig([]string{"rev-parse", "--git-path", "hooks"}), [2]string{"core.hooksPath", "/dev/null"}) {
 		t.Fatal("rev-parse --git-path hooks must report the real hooks folder, without core.hooksPath=/dev/null")
+	}
+	// The core.hooksPath read is exempt too, exactly that call (spec 1b, check 6).
+	if slices.Contains(gitConfig(hooksPathArgs), [2]string{"core.hooksPath", "/dev/null"}) {
+		t.Fatal("the core.hooksPath read must see the real value, without core.hooksPath=/dev/null")
+	}
+	for _, args := range [][]string{{"config", "-z", "--get", "core.hooksPath"}, {"config", "-z", "--show-scope", "--get-all", "core.hooksPath"}, {"config", "--get", "core.worktree"}} {
+		if !slices.Contains(gitConfig(args), [2]string{"core.hooksPath", "/dev/null"}) {
+			t.Errorf("%q runs without core.hooksPath=/dev/null", args)
+		}
 	}
 }
 
@@ -1031,6 +1054,9 @@ func TestGitDeadline(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("hook mode took %s", d)
 	}
+	if len(*pids) < 2 {
+		t.Fatalf("%d git processes started, want the FIFO call in both modes: a refusal must not pass this test", len(*pids))
+	}
 	for _, pid := range *pids {
 		if !processGone(pid) {
 			t.Errorf("git process %d is still there", pid)
@@ -1100,7 +1126,9 @@ func TestHookRunReturnsInTime(t *testing.T) {
 // The hook budget is for all git calls together, not per call, and a git that ignores SIGTERM
 // is still killed after WaitDelay.
 func TestHookBudgetIsShared(t *testing.T) {
-	useGitCandidates(t, fakeGit(t, "exec sleep 1.5"))
+	// Each call fits the 2 s alone, with room for the first call's git checks on a busy machine;
+	// two do not.
+	useGitCandidates(t, fakeGit(t, "exec sleep 1.2"))
 	dir := fakeRepo(t)
 	setHookRun(true)
 	start := time.Now()
@@ -1109,7 +1137,7 @@ func TestHookBudgetIsShared(t *testing.T) {
 	d := time.Since(start)
 	setHookRun(false)
 	if err1 != nil || err2 == nil || d > 2600*time.Millisecond {
-		t.Fatalf("two 1.5 s calls in one hook run: first %v, second %v, after %s; want the second to fail within 2.6 s", err1, err2, d)
+		t.Fatalf("two 1.2 s calls in one hook run: first %v, second %v, after %s; want the second to fail within 2.6 s", err1, err2, d)
 	}
 
 	useGitCandidates(t, fakeGit(t, "trap '' TERM\nwhile :; do sleep 0.1; done"))
@@ -1122,6 +1150,9 @@ func TestHookBudgetIsShared(t *testing.T) {
 	setHookRun(false)
 	if err == nil || d > hookGitBudget+500*time.Millisecond+500*time.Millisecond {
 		t.Fatalf("a git that ignores SIGTERM: %v after %s", err, d)
+	}
+	if len(*pids) == 0 {
+		t.Fatal("no git process started: a refusal must not pass this test")
 	}
 	time.Sleep(200 * time.Millisecond) // the last sleep 0.1 of its loop
 	for _, pid := range *pids {
@@ -1179,6 +1210,7 @@ func TestWorktreeDeadlineStopsItsChild(t *testing.T) {
 	// Ctrl-C reaches git in its own process group (main.go's handler calls interruptGitGroups).
 	useGitCandidates(t, fakeGit(t, "exec sleep 30"))
 	fake := fakeRepo(t)
+	pids := countGitStarts(t)
 	go func() {
 		time.Sleep(500 * time.Millisecond)
 		interruptGitGroups()
@@ -1189,6 +1221,9 @@ func TestWorktreeDeadlineStopsItsChild(t *testing.T) {
 	}
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("Ctrl-C did not reach the worktree add: it returned after %s", d)
+	}
+	if d := time.Since(start); len(*pids) < 2 || d < 400*time.Millisecond {
+		t.Fatalf("%d git processes after %s: the worktree add must have started and run until Ctrl-C", len(*pids), d)
 	}
 }
 
@@ -1230,9 +1265,10 @@ func TestGitOutputCap(t *testing.T) {
 	within("batch reader", func() error { _, err := tree.Read("big.txt"); return err })
 	// A git whose output never ends.
 	useGitCandidates(t, fakeGit(t, "exec yes"))
+	before := len(*pids)
 	within("endless output", func() error { _, err := runGit(fakeRepo(t), "ls-files", "-z"); return err })
-	if len(*pids) == 0 {
-		t.Fatal("no git process started")
+	if len(*pids) < before+2 { // the first call, then ls-files
+		t.Fatal("the endless output call started no git process: a refusal must not pass this test")
 	}
 	for _, pid := range *pids {
 		if !processGone(pid) {
@@ -1624,10 +1660,29 @@ func TestBatchReaderStderrIsGuarded(t *testing.T) {
 	useGitCandidates(t, fakeGit(t, `read obj
 i=0; while [ $i -lt 200 ]; do echo "fatal: bad object $obj" >&2; i=$((i+1)); done
 exit 1`))
+	pids := countGitStarts(t)
 	tree := &objTree{root: fakeRepo(t), blobs: map[string]string{"a": strings.Repeat("a", 40)}}
 	defer tree.Close()
 	if _, err := tree.Read("a"); err == nil || !strings.Contains(err.Error(), "git cat-file --batch") {
 		t.Fatalf("got %v", err)
+	}
+	if len(*pids) < 2 { // the first call, then the batch reader
+		t.Fatal("the batch reader started no git process: a refusal must not pass this test")
+	}
+}
+
+// The batch reader is told the repo Go found, like every other git process.
+func TestBatchReaderIsPinned(t *testing.T) {
+	useGitCandidates(t, fakeGit(t, `read obj
+c="$GIT_DIR|$GIT_WORK_TREE"
+echo "$obj blob ${#c}"
+printf '%s\n' "$c"`))
+	top, _ := filepath.EvalSymlinks(fakeRepo(t))
+	tree := &objTree{root: top, blobs: map[string]string{"a": strings.Repeat("a", 40)}}
+	defer tree.Close()
+	want := top + "/.git|" + top
+	if got, err := tree.Read("a"); err != nil || string(got) != want {
+		t.Fatalf("the batch reader saw %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -1695,9 +1750,10 @@ func TestCheckFailsOnUnreadableFile(t *testing.T) {
 	}
 }
 
-// A hook run fails open on HS009, with one line on stderr instead of silence.
+// A hook run fails open on HS009, with one line on stderr instead of silence. The folder is a
+// repo: outside one, Go decides before any git is looked for.
 func TestHookSaysWhenNoGitIsFound(t *testing.T) {
-	dir := t.TempDir()
+	dir := fakeRepo(t)
 	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n")
 	useGitCandidates(t, filepath.Join(dir, "no-such-git"))
 	var out, errb bytes.Buffer
@@ -1723,7 +1779,8 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	if fix := cols[len(cols)-1]; fix != hs009Fix {
 		t.Errorf("HS009 fix in cli.md %q, in gitx.go %q", fix, hs009Fix)
 	}
-	for _, msg := range []string{"too many filter drivers and hooks", "cannot read the index git is committing", "does not replay commits in this repo"} {
+	for _, msg := range []string{"too many filter drivers and hooks", "cannot read the index git is committing", "does not replay commits in this repo",
+		strings.TrimSuffix(refuseRepo("").Message, " "), memoryErr().Message} {
 		if !strings.Contains(rows["HS002"], msg) {
 			t.Errorf("the HS002 row in cli.md does not name %q", msg)
 		}

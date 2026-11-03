@@ -39,6 +39,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) (exit int) {
 	resetNetwork()
+	takeMemoryHit() // a test's earlier command in this process must not end this one
 	hookCall := false
 	defer func() {
 		if hookCall && exit != 2 {
@@ -157,6 +158,14 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	stopSig := handleInterrupt(u)
 	defer stopSig()
 	data, herr := cmd(g, cmdArgs)
+	if merr := takeMemoryHit(); merr != nil {
+		// The memory guard killed git: the command ends with that error, whatever its code did
+		// with it. A hook run fails open, as on any git error.
+		if name == "hook" {
+			return 0
+		}
+		return finish(u, name, nil, merr)
+	}
 	if name == "hook" {
 		// Hooks own their stdout and exit code; nothing else is printed.
 		if herr != nil {

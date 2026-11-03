@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -206,15 +208,89 @@ command -v hs >/dev/null 2>&1 || { echo "hindsight: hs not found, lesson checks 
 exec hs check --staged
 `
 
+// hooksPathOutside is what install and uninstall say when they write nothing because of where
+// core.hooksPath points.
+const hooksPathOutside = "this repo's core.hooksPath points outside the repo; add `hs check --staged` to that hook yourself"
+
+// hooksRefused: install and uninstall write nothing in this hooks folder; line says why.
+type hooksRefused struct{ line string }
+
+func (e *hooksRefused) Error() string { return e.line }
+
+func linkRefused(p string) *hooksRefused {
+	return &hooksRefused{tilde(p) + " is a link; add `hs check --staged` to that hook yourself"}
+}
+
+// gitHooksDir is the folder git runs hooks from, links resolved. Without core.hooksPath it is
+// <common dir>/hooks, which must not be a link. A core.hooksPath the person set in their global
+// or system config by an absolute or ~/ path is trusted; any other (repo scope, or relative)
+// must resolve inside the repo, or the result is a *hooksRefused.
 func gitHooksDir(root string) (string, error) {
+	r, err := gitRepoOf(root)
+	if err != nil {
+		return "", err
+	}
+	out, err := runGit(root, hooksPathArgs...)
+	if exitCode(err) == 1 {
+		d := sub(r.common, "hooks")
+		if isLink(d) {
+			return "", linkRefused(d)
+		}
+		return d, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	scope, value, _ := strings.Cut(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	d, err := git(root, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return "", err
 	}
-	if !filepath.IsAbs(d) {
-		d = filepath.Join(root, d)
+	if !strings.HasPrefix(d, "/") {
+		d = sub(r.top, d) // relative to where hooks run: the top level
 	}
-	return d, nil
+	// A folder that does not exist yet is judged by its nearest existing parent.
+	segs := strings.Split(d, "/")
+	for i := len(segs); i > 0; i-- {
+		head := strings.Join(segs[:i], "/")
+		real, err := filepath.EvalSymlinks(head + "/")
+		if err != nil {
+			continue
+		}
+		rest := segs[i:]
+		dir := strings.Join(append([]string{real}, rest...), "/")
+		if (scope == "global" || scope == "system") && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/")) {
+			return dir, nil // the person's own choice
+		}
+		if slices.Contains(rest, "..") || real != r.top && !strings.HasPrefix(real, r.top+"/") {
+			return "", &hooksRefused{hooksPathOutside}
+		}
+		return dir, nil
+	}
+	return "", &hooksRefused{hooksPathOutside}
+}
+
+// hookLinks refuses a hooks folder whose pre-commit or pre-commit.local is a link.
+func hookLinks(dir string) error {
+	for _, n := range []string{"pre-commit", "pre-commit.local"} {
+		if p := filepath.Join(dir, n); isLink(p) {
+			return linkRefused(p)
+		}
+	}
+	return nil
+}
+
+// readHook reads a hook file without following a link at it or waiting on a FIFO.
+func readHook(p string) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New(p + " is not a regular file")
+	}
+	return io.ReadAll(f)
 }
 
 func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
@@ -260,6 +336,14 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		}
 	}
 	dir, err := gitHooksDir(r.Root)
+	if err == nil {
+		err = hookLinks(dir)
+	}
+	var refused *hooksRefused
+	if errors.As(err, &refused) {
+		u.Warn(refused.line, "")
+		return nil
+	}
 	if err != nil {
 		return internalErr(err)
 	}
@@ -270,7 +354,7 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		return nil
 	}
 	note := ""
-	if old, err := os.ReadFile(p); err == nil && !strings.Contains(string(old), preCommitMark) {
+	if old, err := readHook(p); err == nil && !strings.Contains(string(old), preCommitMark) {
 		if strings.Contains(string(old), "hs check --staged") {
 			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
 			return nil
@@ -282,17 +366,13 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		}
 		note = " · kept your hook as pre-commit.local"
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return internalErr(err)
-	}
-	write := func() error { return writeAtomic(p, []byte(preCommitScript), 0o755) }
+	keep := ""
 	if note != "" {
-		write = func() error { return moveAndWrite(p, p+".local", []byte(preCommitScript), 0o755) }
+		keep = p + ".local"
 	}
-	if err := write(); err != nil {
+	if err := writeHook(p, keep, []byte(preCommitScript), 0o755); err != nil {
 		return internalErr(err)
 	}
-	os.Chmod(p, 0o755)
 	u.Out("%s %s%s", u.sym("✓"), rel, note)
 	return nil
 }
@@ -336,11 +416,19 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 		}
 	}
 	dir, err := gitHooksDir(r.Root)
+	if err == nil {
+		err = hookLinks(dir)
+	}
+	var refused *hooksRefused
+	if errors.As(err, &refused) {
+		g.ui.Warn(refused.line, "")
+		return false, nil
+	}
 	if err != nil {
 		return false, nil
 	}
 	p := filepath.Join(dir, "pre-commit")
-	old, err := os.ReadFile(p)
+	old, err := readHook(p)
 	if err != nil || !strings.Contains(string(old), preCommitMark) {
 		return false, nil
 	}

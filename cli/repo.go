@@ -139,15 +139,19 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	return writeLocked(path, data, mode)
 }
 
-// moveAndWrite renames path to keep, then writes path, as one step for Ctrl-C.
-func moveAndWrite(path, keep string, data []byte, mode os.FileMode) error {
+// writeHook writes a git hook. Unlike writeAtomic it never follows a link at path (the rename
+// replaces the link), and the file gets exactly mode, set on the open file. With keep, the old
+// hook is first renamed to keep, as one step for Ctrl-C.
+func writeHook(path, keep string, data []byte, mode os.FileMode) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
-	if err := os.Rename(path, keep); err != nil {
-		return err
+	if keep != "" {
+		if err := os.Rename(path, keep); err != nil {
+			return err
+		}
+		wrote++
 	}
-	wrote++
-	return writeLocked(path, data, mode)
+	return writeTemp(path, data, mode)
 }
 
 func writeLocked(path string, data []byte, mode os.FileMode) error {
@@ -155,13 +159,18 @@ func writeLocked(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	path = followLink(path)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()
 	} else {
 		mode &^= umask
+	}
+	return writeTemp(path, data, mode)
+}
+
+// writeTemp writes a temp file in path's folder with mode, then renames it over path.
+func writeTemp(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".hs-tmp-*")
 	if err != nil {
@@ -426,9 +435,12 @@ func zsplit(s string) []string {
 	return out
 }
 
+// hasHead is false only when git says there is no HEAD (exit 1). A runner error (a deadline, the
+// memory guard) is passed on: it counts as a HEAD, so the caller's next call, which reads HEAD
+// or the index, fails with it instead of the caller quietly checking less.
 func hasHead(root string) bool {
 	_, err := git(root, "rev-parse", "--verify", "-q", "HEAD")
-	return err == nil
+	return exitCode(err) != 1
 }
 
 // resolveCommit returns the full sha, or HS012.

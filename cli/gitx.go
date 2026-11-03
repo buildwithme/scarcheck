@@ -2,7 +2,9 @@ package main
 
 // The one git runner every git call goes through. Through it, a repo's config, attributes and
 // submodules cannot make git run a command, and hs's own environment cannot change which git
-// runs or which repo it reads. Spec: docs/specs/hands-off-p1a-git-runner.md.
+// runs or which repo it reads. Git works only on the repo Go found (gitrepo.go), named to it by
+// GIT_DIR and GIT_WORK_TREE, and a git process that grows past 1 GB is killed.
+// Specs: docs/specs/hands-off-p1a-git-runner.md, docs/specs/hands-off-p1b-repo-check.md.
 
 import (
 	"bufio"
@@ -35,10 +37,11 @@ const (
 
 // Test seams: production code never changes them.
 var (
-	gitOutCap     = 64 << 20 // stdout per call, and per object for the batch reader
-	gitErrCap     = 64 << 10
-	gitCandidates = defaultGitCandidates
-	gitStarted    func(*exec.Cmd) // called for every git process started
+	gitOutCap      = 64 << 20 // stdout per call, and per object for the batch reader
+	gitSmallOutCap = 64 << 10 // stdout of the calls that print a line or a few (gitOutCapFor)
+	gitErrCap      = 64 << 10
+	gitCandidates  = defaultGitCandidates
+	gitStarted     func(*exec.Cmd) // called for every git process started
 )
 
 // --- hook budget ---
@@ -198,7 +201,7 @@ func statOf(fi fs.FileInfo) (*syscall.Stat_t, bool) {
 }
 
 func gitVersionCheck(bin string) string {
-	out, err := gitExec(bin, "/", []string{"version"}, []string{"version"}, gitConfig(nil), "", false)
+	out, err := gitExec(bin, "/", nil, []string{"version"}, []string{"version"}, gitConfig(nil), "", false)
 	if err != nil {
 		return err.Error()
 	}
@@ -221,12 +224,17 @@ func gitVersionCheck(bin string) string {
 
 // --- environment and config ---
 
-// gitEnviron is git's whole environment, built from nothing. GIT_CEILING_DIRECTORIES passes only
-// in hstest builds: tests need it, elsewhere it can make hs think it is outside a repo.
-func gitEnviron(home string, keepCeiling bool, index string, config [][2]string) []string {
+// gitEnviron is git's whole environment, built from nothing. With a repo, git is told its git
+// dir and work tree, so it never searches folders and a repo's core.worktree cannot move the
+// top level. GIT_CEILING_DIRECTORIES passes only in hstest builds: tests need it, elsewhere it
+// can make hs think it is outside a repo.
+func gitEnviron(home string, keepCeiling bool, pin *gitRepo, index string, config [][2]string) []string {
 	env := []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
 	if home != "" {
 		env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+	}
+	if pin != nil {
+		env = append(env, "GIT_DIR="+pin.gitDir, "GIT_WORK_TREE="+pin.top)
 	}
 	env = append(env, "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0",
 		// A promisor remote with an ext:: URL in .git/config runs a command when git lazily
@@ -259,14 +267,21 @@ var gitOverrides = [][2]string{
 	{"user.useConfigOnly", "true"},
 	// status reads a repo's diff.orderFile too, and takes no -O; a FIFO there hangs it.
 	{"diff.orderFile", "/dev/null"},
+	// Keep git's own memory small and in one thread, under the memory guard's limit.
+	{"index.threads", "1"}, {"core.deltaBaseCacheLimit", "96m"},
 }
+
+// hooksPathArgs reads core.hooksPath and the scope that set it, for the hooks folder rule.
+var hooksPathArgs = []string{"config", "-z", "--show-scope", "--get", "core.hooksPath"}
 
 // gitConfig is the overrides for one call. `diff <rev>` refreshes .git/index when files are
 // stat-dirty, and writing the index runs the post-index-change hook, so hooks are off, except
-// for `rev-parse --git-path hooks`, which must report the real hooks folder.
+// for the two calls that must see the real hooks folder and run no hook: `rev-parse --git-path
+// hooks` and the core.hooksPath read.
 func gitConfig(args []string) [][2]string {
 	c := slices.Clone(gitOverrides)
-	if len(args) == 0 || args[0] != "rev-parse" || !slices.Contains(args, "--git-path") {
+	hooksQuery := len(args) > 0 && args[0] == "rev-parse" && slices.Contains(args, "--git-path") || slices.Equal(args, hooksPathArgs)
+	if !hooksQuery {
 		c = append(c, [2]string{"core.hooksPath", "/dev/null"})
 	}
 	return c
@@ -274,7 +289,23 @@ func gitConfig(args []string) [][2]string {
 
 // --- per folder and per git dir ---
 
-type gitRepo struct{ top, gitDir string }
+// gitRepo is a repo Go found and checked (gitrepo.go), as every call there names it to git.
+type gitRepo struct {
+	top, gitDir, common string
+	dotGit              fs.FileInfo // <top>/.git as checked
+}
+
+// usable is the check before every git process in a repo: no call there was killed for memory,
+// and <top>/.git is still the entry Go checked.
+func (r *gitRepo) usable() error {
+	if memoryKilledIn(r.common) {
+		return gitMemoryErr(r)
+	}
+	if fi, err := os.Lstat(sub(r.top, ".git")); err != nil || !os.SameFile(fi, r.dotGit) {
+		return refuseRepo(tilde(sub(r.top, ".git")) + " changed after Hindsight checked it")
+	}
+	return nil
+}
 
 type gitIndex struct {
 	path   string
@@ -295,8 +326,13 @@ var (
 	gitIndexes = map[string]*gitIndex{}  // git dir -> checked GIT_INDEX_FILE
 )
 
-// gitRepoOf is the first call for a folder, run without GIT_INDEX_FILE. A bare repo fails it
-// (no top level), so hs treats it as outside a repo. Only an answer is cached.
+// firstCallArgs: with GIT_DIR and GIT_WORK_TREE set, git repeats them as the top level and git
+// dir, while the common dir is the folder git really reads (a commondir file's target).
+var firstCallArgs = []string{"rev-parse", "--show-toplevel", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"}
+
+// gitRepoOf finds and checks the repo in Go, then makes the first call there, pinned and without
+// GIT_INDEX_FILE. Git must name the same folders Go found. Outside a repo it returns
+// errOutsideRepo and starts no process. Only an answer is cached.
 func gitRepoOf(dir string) (gitRepo, error) {
 	gitCacheMu.Lock()
 	r, ok := gitRepos[dir]
@@ -304,16 +340,25 @@ func gitRepoOf(dir string) (gitRepo, error) {
 	if ok {
 		return r, nil
 	}
-	args := []string{"rev-parse", "--show-toplevel", "--absolute-git-dir"}
-	out, err := gitRun(dir, args, args, gitConfig(args), "")
+	found, err := findRepo(dir)
 	if err != nil {
 		return gitRepo{}, err
 	}
-	top, gitDir, _ := strings.Cut(strings.TrimRight(string(out), "\n"), "\n")
-	if top == "" || gitDir == "" || strings.Contains(gitDir, "\n") {
+	r = gitRepo{top: found.top, gitDir: found.gitDir, common: found.common, dotGit: found.dotGit}
+	out, err := gitRun(dir, &r, firstCallArgs, firstCallArgs, gitConfig(firstCallArgs), "")
+	if err != nil {
+		return gitRepo{}, err
+	}
+	got := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(got) != 3 || slices.Contains(got, "") {
 		return gitRepo{}, fmt.Errorf("git rev-parse: unexpected answer %q", out)
 	}
-	r = gitRepo{top: top, gitDir: gitDir}
+	if !sameFile(got[0], r.top) || !sameFile(got[1], r.gitDir) {
+		return gitRepo{}, refuseRepo(fmt.Sprintf("git names the top level %s and the git dir %s, not the ones Hindsight checked", tilde(got[0]), tilde(got[1])))
+	}
+	if !sameFile(got[2], r.common) {
+		return gitRepo{}, refuseRepo(fmt.Sprintf("git reads the common dir %s, not %s", tilde(got[2]), tilde(r.common)))
+	}
 	gitCacheMu.Lock()
 	gitRepos[dir] = r
 	gitCacheMu.Unlock()
@@ -332,9 +377,8 @@ func gitRepoConfig(dir string, r gitRepo) (repoConfig, error) {
 	if ok {
 		return c, nil
 	}
-	out, err := gitRun(dir, repoConfigArgs, repoConfigArgs, gitConfig(repoConfigArgs), "")
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+	out, err := gitRun(dir, &r, repoConfigArgs, repoConfigArgs, gitConfig(repoConfigArgs), "")
+	if exitCode(err) == 1 {
 		out, err = nil, nil // none of these keys
 	}
 	if err != nil {
@@ -468,7 +512,7 @@ func stagedIndexErr(dir string) *HSError {
 
 // gitOptions are exactly the options the code uses. A new one is added here, and in the spec, first.
 var gitOptions = map[string][]string{
-	"rev-parse":    {"--show-toplevel", "--absolute-git-dir", "--is-shallow-repository", "--verify", "-q", "--short=7", "--git-path"},
+	"rev-parse":    {"--show-toplevel", "--absolute-git-dir", "--is-shallow-repository", "--verify", "-q", "--short=7", "--git-path", "--path-format=absolute", "--git-common-dir"},
 	"merge-base":   nil,
 	"diff":         {"--cached", "--name-only", "-z", "--diff-filter=ACMR", "--diff-filter=D", "-M"},
 	"ls-files":     {"-z", "-s", "--others", "--exclude-standard"},
@@ -576,7 +620,7 @@ func runGit(dir string, args ...string) ([]byte, error) {
 	case "cat-file":
 		return nil, errors.New("git cat-file runs only through the batch reader")
 	case "version":
-		return gitRun(dir, args, args, gitConfig(args), "")
+		return gitRun(dir, nil, args, args, gitConfig(args), "")
 	}
 	r, err := gitRepoOf(dir)
 	if err != nil {
@@ -586,7 +630,54 @@ func runGit(dir string, args ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gitRun(dir, gitRunnerFlags(args), args, append(gitConfig(args), rc.off...), gitIndexPath(r))
+	return gitRun(dir, &r, gitRunnerFlags(args), args, append(gitConfig(args), rc.off...), gitIndexPath(r))
+}
+
+// gitConfigGet reads one config key in a repo whose check is not finished (a submodule's
+// core.worktree, gitrepo.go), pinned to it. ok is false when the key is unset.
+func gitConfigGet(pin *gitRepo, key string) (value string, ok bool, err error) {
+	args := []string{"config", "--get", key}
+	if err := gitAllowed(args); err != nil {
+		return "", false, err
+	}
+	out, err := gitRun(pin.top, pin, args, args, gitConfig(args), "")
+	if exitCode(err) == 1 {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return strings.TrimSuffix(string(out), "\n"), true, nil
+}
+
+// gitOutCapFor is a call's stdout cap: the calls that print a line or a few get the small one.
+func gitOutCapFor(args []string) int {
+	opts := args
+	if i := slices.Index(args, "--"); i >= 0 {
+		opts = args[:i]
+	}
+	switch opts[0] {
+	case "rev-parse", "symbolic-ref", "merge-base", "version":
+		return gitSmallOutCap
+	case "log":
+		if slices.Contains(opts, "-1") {
+			return gitSmallOutCap
+		}
+	case "config":
+		if slices.Contains(opts, "--get") || slices.Contains(opts, "--get-all") {
+			return gitSmallOutCap
+		}
+	}
+	return gitOutCap
+}
+
+// exitCode is git's exit code for a call that ran and exited, or -1.
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
 }
 
 // gitWorktree runs `worktree add` and `worktree remove` for the replay in cli/learn.go, the only
@@ -615,31 +706,39 @@ func gitWorktree(root string, args ...string) error {
 		return err
 	}
 	args = append([]string{"worktree"}, args...)
-	_, err = gitExec(bin, root, args, args, append(gitConfig(args), rc.off...), "", true)
+	_, err = gitExec(bin, root, &r, args, args, append(gitConfig(args), rc.off...), "", true)
 	return err
 }
 
-func gitRun(dir string, args, shown []string, config [][2]string, index string) ([]byte, error) {
+func gitRun(dir string, pin *gitRepo, args, shown []string, config [][2]string, index string) ([]byte, error) {
 	bin, err := gitBinary()
 	if err != nil {
 		return nil, err
 	}
-	return gitExec(bin, dir, args, shown, config, index, false)
+	return gitExec(bin, dir, pin, args, shown, config, index, false)
 }
 
 // gitExec streams stdout into a capped buffer; past the cap git is stopped and the call fails.
+// pin is the repo the call works on (nil for `git version`): git is told it, and the call starts
+// no process once the repo fails pin.usable. The memory guard watches git until Wait returns.
 // group runs git in its own process group, for a git that starts git children (worktree add).
-func gitExec(bin, dir string, args, shown []string, config [][2]string, index string, group bool) ([]byte, error) {
+func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]string, index string, group bool) ([]byte, error) {
 	name := "git " + strings.Join(shown, " ")
+	if pin != nil {
+		if err := pin.usable(); err != nil {
+			return nil, err
+		}
+	}
 	deadline, wait, err := gitDeadline(false)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", name, err)
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	out := &capBuffer{max: gitOutCap, full: cancel}
+	outCap := gitOutCapFor(args)
+	out := &capBuffer{max: outCap, full: cancel}
 	errb := &capBuffer{max: gitErrCap}
-	cmd := gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, index, config), wait)
+	cmd := gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, pin, index, config), wait)
 	cmd.Stdout, cmd.Stderr = out, errb
 	var termAt atomic.Int64 // when the group got SIGTERM, in unix nanoseconds
 	if group {
@@ -652,6 +751,7 @@ func gitExec(bin, dir string, args, shown []string, config [][2]string, index st
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	watch := watchMemory(cmd.Process)
 	if gitStarted != nil {
 		gitStarted(cmd)
 	}
@@ -660,9 +760,13 @@ func gitExec(bin, dir string, args, shown []string, config [][2]string, index st
 		defer stopGitGroup(g, &termAt, wait)
 	}
 	err = cmd.Wait()
+	watch.end()
+	if kerr := watch.killErr(cmd.ProcessState, pin, name); kerr != nil {
+		return nil, kerr
+	}
 	switch {
 	case out.overCap():
-		return nil, fmt.Errorf("%s: output too large (over %d bytes)", name, gitOutCap)
+		return nil, fmt.Errorf("%s: output too large (over %d bytes)", name, outCap)
 	case err != nil && ctx.Err() != nil:
 		return nil, fmt.Errorf("%s: no answer in time, stopped", name)
 	case err != nil:
@@ -785,12 +889,16 @@ var fullObjectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 // gitBatch is one long-lived `git cat-file --batch`. It lives until its deadline: 60 s, or the
 // hook budget in a hook run.
 type gitBatch struct {
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
-	in     io.WriteCloser
-	out    *bufio.Reader
-	errb   *capBuffer
-	broken bool // out of step with the stream; close it
+	cmd     *exec.Cmd
+	cancel  context.CancelFunc
+	in      io.WriteCloser
+	out     *bufio.Reader
+	errb    *capBuffer
+	pin     gitRepo
+	watch   *memWatch
+	broken  bool // out of step with the stream; close it
+	stopped bool
+	killErr error // the memory guard's error, once git has stopped
 }
 
 func startGitBatch(dir string) (*gitBatch, error) {
@@ -800,6 +908,9 @@ func startGitBatch(dir string) (*gitBatch, error) {
 	}
 	rc, err := gitRepoConfig(dir, r)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.usable(); err != nil {
 		return nil, err
 	}
 	bin, err := gitBinary()
@@ -812,8 +923,8 @@ func startGitBatch(dir string) (*gitBatch, error) {
 	}
 	args := []string{"cat-file", "--batch"}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	b := &gitBatch{cancel: cancel, errb: &capBuffer{max: gitErrCap}}
-	b.cmd = gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, gitIndexPath(r), append(gitConfig(args), rc.off...)), wait)
+	b := &gitBatch{cancel: cancel, errb: &capBuffer{max: gitErrCap}, pin: r}
+	b.cmd = gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, &r, gitIndexPath(r), append(gitConfig(args), rc.off...)), wait)
 	b.cmd.Stderr = b.errb
 	if b.in, err = b.cmd.StdinPipe(); err == nil {
 		var stdout io.ReadCloser
@@ -826,24 +937,32 @@ func startGitBatch(dir string) (*gitBatch, error) {
 		cancel()
 		return nil, fmt.Errorf("git cat-file --batch: %w", err)
 	}
+	b.watch = watchMemory(b.cmd.Process)
 	if gitStarted != nil {
 		gitStarted(b.cmd)
 	}
 	return b, nil
 }
 
-// read sends one full hex object id and returns that object, capped at gitOutCap.
+// read sends one full hex object id and returns that object, capped at gitOutCap. When the
+// stream fails because the memory guard killed git, it returns the guard's error.
 func (b *gitBatch) read(obj string) ([]byte, error) {
 	if !fullObjectID.MatchString(obj) {
 		return nil, fmt.Errorf("git cat-file --batch: %q is not a full object id", obj)
 	}
 	if _, err := io.WriteString(b.in, obj+"\n"); err != nil {
 		b.broken = true
+		if kerr := b.stop(); kerr != nil {
+			return nil, kerr
+		}
 		return nil, err
 	}
 	header, err := b.out.ReadString('\n')
 	if err != nil {
 		b.broken = true
+		if kerr := b.stop(); kerr != nil {
+			return nil, kerr
+		}
 		return nil, fmt.Errorf("git cat-file --batch: %v %s", err, cleanStderr(b.errb.bytes()))
 	}
 	f := strings.Fields(header)
@@ -863,13 +982,201 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 	buf := make([]byte, size+1) // content plus the trailing newline
 	if _, err := io.ReadFull(b.out, buf); err != nil {
 		b.broken = true
+		if kerr := b.stop(); kerr != nil {
+			return nil, kerr
+		}
 		return nil, err
 	}
 	return buf[:size], nil
 }
 
-func (b *gitBatch) close() {
-	b.in.Close()
-	b.cmd.Wait()
-	b.cancel()
+// stop ends git once (stdin closed, then Wait) and the memory watch with it. It returns the
+// guard's error when the guard killed git; that error sticks to the repo either way.
+func (b *gitBatch) stop() error {
+	if !b.stopped {
+		b.stopped = true
+		b.in.Close()
+		b.cmd.Wait()
+		b.watch.end()
+		b.cancel()
+		b.killErr = b.watch.killErr(b.cmd.ProcessState, &b.pin, "git cat-file --batch")
+	}
+	return b.killErr
+}
+
+func (b *gitBatch) close() { b.stop() }
+
+// --- memory guard ---
+
+const (
+	gitMemLimit = 1 << 30   // git is killed above this
+	gitMemFast  = 512 << 20 // past this the watch reads every 2 ms instead of 10
+)
+
+// errProcGone: the process has exited and been reaped (memwatch_*.go), so the watch is over.
+var errProcGone = errors.New("no such process")
+
+// Test seams: production code never changes them.
+var (
+	gitMemRead   = procMemory
+	gitMemKilled func(pid int, bytes uint64) // called when the guard kills git for memory
+)
+
+// memWatch reads one git process's memory from start until its Wait returns. Pages of files
+// git maps (packs, packed-refs) are not counted: the system can drop them, and the deadline
+// bounds the time.
+type memWatch struct {
+	stop, done chan struct{}
+	memory     bool  // git was killed for using more than gitMemLimit
+	readErr    error // git was killed because its memory could not be read
+}
+
+func watchMemory(p *os.Process) *memWatch {
+	w := &memWatch{stop: make(chan struct{}), done: make(chan struct{})}
+	go w.run(p)
+	return w
+}
+
+// run kills git (SIGKILL) above the limit, and on any read error but "no such process": the
+// guard fails closed. Process.Kill never signals a process Go has already waited for.
+func (w *memWatch) run(p *os.Process) {
+	defer close(w.done)
+	var t *time.Timer
+	for {
+		n, err := gitMemRead(p.Pid)
+		switch {
+		case errors.Is(err, errProcGone):
+			return
+		case err != nil:
+			if p.Kill() == nil {
+				w.readErr = err
+			}
+			return
+		case n > gitMemLimit:
+			if p.Kill() == nil {
+				w.memory = true
+				if gitMemKilled != nil {
+					gitMemKilled(p.Pid, n)
+				}
+			}
+			return
+		}
+		next := 10 * time.Millisecond
+		if n > gitMemFast {
+			next = 2 * time.Millisecond
+		}
+		if t == nil {
+			t = time.NewTimer(next)
+			defer t.Stop()
+		} else {
+			t.Reset(next) // its last value was received below
+		}
+		select {
+		case <-w.stop:
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// end stops the watch; call it once Wait has returned.
+func (w *memWatch) end() {
+	close(w.stop)
+	<-w.done
+}
+
+// killErr is the call's error when the watch killed git and git died of that SIGKILL.
+func (w *memWatch) killErr(ps *os.ProcessState, pin *gitRepo, name string) error {
+	if ps == nil || !w.memory && w.readErr == nil {
+		return nil
+	}
+	if ws, ok := ps.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
+		return nil
+	}
+	if w.memory {
+		return gitMemoryErr(pin)
+	}
+	return fmt.Errorf("%s: Hindsight cannot read how much memory git uses (%v), so it stopped git", name, w.readErr)
+}
+
+var (
+	memMu     sync.Mutex
+	memKilled = map[string]bool{} // common dirs where the guard killed a call
+	memHit    bool                // a call of this command got the memory error
+)
+
+// gitMemoryErr is the guard's error. It sticks: every later call in that repo returns it without
+// starting git, and the command exits with it (main.go), whatever the caller does with it.
+func gitMemoryErr(pin *gitRepo) *HSError {
+	memMu.Lock()
+	if pin != nil {
+		memKilled[pin.common] = true
+	}
+	memHit = true
+	memMu.Unlock()
+	return memoryErr()
+}
+
+func memoryErr() *HSError {
+	return &HSError{Code: "HS002", Exit: 3, Message: "git used more than 1 GB on this repo, so Hindsight stopped it",
+		Why: "A file git reads in this repo, in .git or in the work tree, made it grow past 1 GB.\nHindsight runs no more git in this repo until the command ends.",
+		Fix: []string{"Look for a huge or endless file git reads there, like a ref, info/exclude or a .gitignore"}}
+}
+
+func memoryKilledIn(common string) bool {
+	memMu.Lock()
+	defer memMu.Unlock()
+	return memKilled[common]
+}
+
+// takeMemoryHit returns the guard's error when a call since the last take got it, and resets.
+func takeMemoryHit() *HSError {
+	memMu.Lock()
+	hit := memHit
+	memHit = false
+	memMu.Unlock()
+	if !hit {
+		return nil
+	}
+	return memoryErr()
+}
+
+// parseProcStatus reads Linux's /proc/<pid>/status (memwatch_linux.go): RssAnon plus VmSwap, in
+// bytes. It lives here so every build tests it. A zombie (exited, not reaped) has neither: 0.
+func parseProcStatus(b []byte) (uint64, error) {
+	var anon, swap uint64
+	seen := false
+	for _, ln := range strings.Split(string(b), "\n") {
+		key, val, ok := strings.Cut(ln, ":")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(val)
+		switch key {
+		case "State":
+			if len(f) > 0 && (f[0] == "Z" || f[0] == "X") {
+				return 0, nil
+			}
+			continue
+		case "RssAnon", "VmSwap":
+		default:
+			continue
+		}
+		if len(f) != 2 || f[1] != "kB" {
+			return 0, fmt.Errorf("/proc status: cannot read %q", ln)
+		}
+		kb, err := strconv.ParseUint(f[0], 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("/proc status: cannot read %q", ln)
+		}
+		if key == "RssAnon" {
+			anon, seen = kb<<10, true
+		} else {
+			swap = kb << 10
+		}
+	}
+	if !seen {
+		return 0, errors.New("/proc status: no RssAnon line")
+	}
+	return anon + swap, nil
 }
