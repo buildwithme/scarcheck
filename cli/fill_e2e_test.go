@@ -176,6 +176,32 @@ func e2eChild() {
 			}
 			return freeSpace(d)
 		}
+	case "list", "read", "flag": // at commitTree's git or the reader's: Ctrl-C kills it and hs's copy comes 300 ms later, or the cancel flag is set with no signal
+		hit, want := false, "ls-tree"
+		if seam == "read" {
+			want = "cat-file"
+		}
+		gitStarted = func(c *exec.Cmd) {
+			if hit || c.Args[1] != want || slices.Contains(c.Args, "-l") {
+				return
+			}
+			hit = true
+			if seam == "flag" {
+				cancelReg.Lock()
+				cancelReg.on = true
+				cancelReg.Unlock()
+				go func() { // no handler runs, so hs still there after a second is hs blocked
+					time.Sleep(time.Second)
+					os.Exit(0)
+				}()
+				return
+			}
+			c.Process.Signal(syscall.SIGINT)
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				syscall.Kill(os.Getpid(), syscall.SIGINT)
+			}()
+		}
 	case "tick": // hs writes nothing while a command runs; the ticks stand for its next line, so the SIGPIPE comes mid-command
 		go func() {
 			for !fileExists(out + "/pgid") {
@@ -370,6 +396,35 @@ func TestFillEndToEndSignals(t *testing.T) {
 			}
 		})
 	}
+
+	// A grep replay: the git that lists the commit, or the one that reads its files, dies of the Ctrl-C before hs's handler sets the flag, so no draft may be saved.
+	for _, seam := range []string{"list", "read"} {
+		t.Run("SIGINT kills the "+seam+" before hs sees it", func(t *testing.T) {
+			r := newE2ERepo(t, 3000, nil)
+			before := r.state(t)
+			cmd := r.child(t, seam, "learn", "--from-commit", r.fix, "--rule", "No bad.", "--yes", "--check", "grep:bad")
+			var output strings.Builder
+			cmd.Stdout, cmd.Stderr = &output, &output
+			ended := e2eStart(t, cmd)
+			r.cancelledRun(t, e2eExit(t, cmd, ended), output.String(), before, 0)
+		})
+	}
+	// A cancel that came before a failed replay's draft is saved: hs blocks there, for the handler to exit 130.
+	t.Run("cancelled before the draft is saved", func(t *testing.T) {
+		r := newE2ERepo(t, 3000, nil)
+		before := r.state(t)
+		cmd := r.child(t, "flag", "learn", "--from-commit", r.fix, "--rule", "No x.", "--yes", "--check", "grep:nowhere")
+		var output strings.Builder
+		cmd.Stdout, cmd.Stderr = &output, &output
+		ended := e2eStart(t, cmd)
+		code := e2eExit(t, cmd, ended)
+		if code != 0 || !strings.Contains(output.String(), "check passes, but it must fail here") || strings.Contains(output.String(), "HS010") {
+			t.Errorf("exit %d, want the replay done and hs held after it (0):\n%s", code, output.String())
+		}
+		if after := r.state(t); !maps.Equal(before, after) {
+			t.Errorf("a draft was saved after the cancel:\nbefore %q\nafter  %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+		}
+	})
 
 	// A lesson whose command loops once out/loop exists, verified while it does not.
 	verified := func(t *testing.T, timeoutMS int) (*e2eRepo, map[string]string) {

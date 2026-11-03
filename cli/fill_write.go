@@ -28,6 +28,8 @@ var (
 	badTree = []string{"fatal: empty filename in tree entry", "fatal: too-short tree object", "fatal: malformed mode in tree entry"}
 	// badCommit is git refusing the commit object's own lines: garbage, or a tree or parent line that is not an id.
 	badCommit = []string{"error: bogus commit object ", "error: bad tree pointer in commit ", "error: bad parents in commit "}
+	// badName is git finding no object for the name it was given.
+	badName = regexp.MustCompile(`fatal: Not a valid object name (\S+)`)
 )
 
 // listTree lists the commit's entries with one runner call: ls-tree -r -z -l --full-tree.
@@ -65,12 +67,15 @@ func treeListErr(err error) error {
 	case wrongType.MatchString(msg), code == 128 && slices.ContainsFunc(badCommit, has):
 		return fillRefused("git cannot list its files: " + visible(msg))
 	case has("error: exceeded maximum allowed tree depth"):
-		e := fillRefused("a path in this commit is deeper than this clone's core.maxTreeDepth allows")
-		e.Fix = []string{"Check core.maxTreeDepth in this repo's git config, or use a grep or file-absent check for this lesson"}
+		// git reads the setting from its global and system config too, and no check kind reads past it
+		e := fillRefused("a path in this commit is deeper than git's core.maxTreeDepth allows")
+		e.Fix = []string{"Find the setting with git config --show-origin core.maxTreeDepth"}
 		return e
 	case code == 128 && has("fatal: not a tree object"):
 		// git says the same for a commit this clone lacks and for one whose own tree it lacks (a --filter=tree:0 clone)
 		return fillMissing("the commit or its top folder")
+	case code == 128 && badName.MatchString(msg):
+		return fillMissing("the commit " + visible(badName.FindStringSubmatch(msg)[1])) // a parent a shallow clone cut off, or a root commit's
 	case code == 1 && notTree.MatchString(msg), code == 128 && slices.ContainsFunc(badTree, has):
 		return fillRefused("git cannot list its files: " + visible(msg))
 	}

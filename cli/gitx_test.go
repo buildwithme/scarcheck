@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1529,7 +1531,8 @@ func TestReplayRunsNoRepoCode(t *testing.T) {
 // After a replay's line comes what its fills left out: how many of each kind, each path once
 // however many command checks fill that commit, the first 5 escaped, also after a replay line that
 // fails the proof (before the fix or after it). --json lists them raw on that replay, each commit
-// as its short sha, HEAD's too.
+// as git's shortest unique id of at least 7 characters (or its first 7 when git cannot say), HEAD's
+// too, and HEAD is read once: a commit landing during its replay changes neither its files nor its label.
 func TestReplayNotesWhatItSkipped(t *testing.T) {
 	old := fillMaxFile
 	t.Cleanup(func() { fillMaxFile = old })
@@ -1565,9 +1568,11 @@ func TestReplayNotesWhatItSkipped(t *testing.T) {
 	}
 	tr.write("a.txt", "good\n")
 	tr.git("add", "-A")
-	tr.git("commit", "-qm", "fix a")
-	fix := tr.git("rev-parse", "HEAD")
-	before := tr.git("rev-parse", "--short=7", "HEAD^")
+	fix := ambiguousCommit(t, tr, "fix a")
+	label := func(rev string) string { return tr.git("rev-parse", "--short=7", rev) }
+	if len(label(fix)) == 7 {
+		t.Fatalf("positive control: git names the fix %s, which no other object shares", label(fix))
+	}
 	beforeNote := "              Skipped in the replay: 4 files over 50 MB, 1 link that was refused, 1 HEAD file of a repo-shaped folder, 2 .hg files · bi\\ng.bin, big1.bin, big2.bin, big3.bin, abs"
 	fixNote := "              Skipped in the replay: 1 .hg file · .hg/store/x"
 	// noteAfter fails the test unless the line after the one holding mark is note.
@@ -1597,22 +1602,98 @@ func TestReplayNotesWhatItSkipped(t *testing.T) {
 	noteAfter("a check that also fails on the fix", se, "check fails, as it should", beforeNote)
 	noteAfter("a check that also fails on the fix", se, "check fails, but it must pass here", fixNote)
 
-	so, se := tr.hs(0, "--json", "lessons", "verify", "L-001")
-	var doc struct{ Data struct{ Replays []replayed } }
-	if err := json.Unmarshal([]byte(so), &doc); err != nil {
+	os.Remove(filepath.Join(tr.root, ".hg", "store", "x"))
+	tr.write("later.txt", "later\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "later")
+	head := tr.git("rev-parse", "HEAD")
+	// HEAD moves on once HEAD's first fill exists: the replays before and after the fix took two fills each.
+	fills := map[*fill]bool{}
+	limitSeam(t, &fillStepSeam, func(f *fill) {
+		if fills[f] {
+			return
+		}
+		if fills[f] = true; len(fills) == 5 {
+			tr.write(".hg/late", "[hooks]\n")
+			tr.git("add", "-A")
+			tr.git("commit", "-qm", "late")
+		}
+	})
+	replays := func() ([]replayed, string) {
+		t.Helper()
+		so, se := tr.hs(0, "--json", "lessons", "verify", "L-001")
+		var doc struct{ Data struct{ Replays []replayed } }
+		if err := json.Unmarshal([]byte(so), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Data.Replays, se
+	}
+	got, se := replays()
+	wantJSON := []replayed{{label(fix + "^"), skipped}, {label(fix), kept}, {label(head), []skippedFile{}}}
+	if !reflect.DeepEqual(got, wantJSON) || strings.Contains(se, "Skipped in the replay") {
+		t.Errorf("hs lessons verify --json: replays %+v, want %+v; stderr:\n%s", got, wantJSON, se)
+	}
+	if len(fills) != 6 {
+		t.Errorf("hs lessons verify made %d fills, want 6", len(fills))
+	}
+	// A git that cannot name the commits: their first 7 hex, never an empty commit.
+	realGit, err := gitBinary()
+	if err != nil {
 		t.Fatal(err)
 	}
-	wantJSON := []replayed{{before, skipped}, {short(fix), kept}, {short(fix), kept}} // HEAD is the fix
-	if !reflect.DeepEqual(doc.Data.Replays, wantJSON) || strings.Contains(se, "Skipped in the replay") {
-		t.Errorf("hs lessons verify --json: replays %+v, want %+v; stderr:\n%s", doc.Data.Replays, wantJSON, se)
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"),
+		`[ "$1" = rev-parse ] && [ "$2" = --short=7 ] && exit 128
+exec '`+realGit+`' "$@"`))
+	late := tr.git("rev-parse", "HEAD")
+	got, se = replays()
+	wantJSON = []replayed{{short(tr.git("rev-parse", fix+"^")), skipped}, {short(fix), kept}, {short(late), []skippedFile{{".hg/late", ".hg file"}}}}
+	if !reflect.DeepEqual(got, wantJSON) {
+		t.Errorf("hs lessons verify --json with no short ids: replays %+v, want %+v; stderr:\n%s", got, wantJSON, se)
 	}
+}
+
+// ambiguousCommit commits the index on HEAD with subject, its id sharing its first 7 hex with a
+// blob it also writes, so git names it with 8 or more: a label cut to 7 would name two objects.
+func ambiguousCommit(t *testing.T, tr *testRepo, subject string) string {
+	t.Helper()
+	id := func(kind, body string) string {
+		return fmt.Sprintf("%x", sha1.Sum([]byte(kind+" "+strconv.Itoa(len(body))+"\x00"+body)))
+	}
+	blobs := map[string]string{}
+	for i := range 1 << 16 {
+		b := "blob " + strconv.Itoa(i) + "\n"
+		blobs[id("blob", b)[:7]] = b
+	}
+	write := func(kind, body string) string {
+		cmd := exec.Command("git", "-C", tr.root, "hash-object", "-t", kind, "-w", "--stdin")
+		cmd.Stdin = strings.NewReader(body)
+		out, err := cmd.Output()
+		if got := strings.TrimSpace(string(out)); err != nil || got != id(kind, body) {
+			t.Fatalf("git hash-object -t %s: %q (%v), want %s", kind, got, err, id(kind, body))
+		}
+		return id(kind, body)
+	}
+	who := "Alex <alex@example.com> 1700000000 +0000"
+	head := "tree " + tr.git("write-tree") + "\nparent " + tr.git("rev-parse", "HEAD") + "\nauthor " + who + "\ncommitter " + who + "\n\n" + subject + "\n\n"
+	for n := range 1 << 24 { // about 4096 tries find one
+		c := head + strconv.Itoa(n) + "\n"
+		if b, ok := blobs[id("commit", c)[:7]]; ok {
+			write("blob", b)
+			sha := write("commit", c)
+			tr.git("update-ref", "HEAD", sha)
+			return sha
+		}
+	}
+	t.Fatal("no commit id shares its first 7 hex with a blob")
+	return ""
 }
 
 // A replay that cannot run keeps its own error: a fill's HSError with its code and Fix, a grep
 // that reads a blob the clone lacks is HS012 naming the file, and a git failure no fill rule
-// sorts is shown escaped with its own Why. None gets cantRunErr's Fix about the check's tool. A
-// draft keeps that Fix too: hs learn's then ends with "then hs lessons verify <id>", and a check
-// that could not run gets the draft's own way out instead of cantRunErr's.
+// sorts, in the list commitTree makes for every check kind or in a grep's read, is shown escaped
+// with its own Why. None gets cantRunErr's Fix about the check's tool. A draft keeps that Fix too:
+// hs learn's then ends with "then hs lessons verify <id>". A check whose command is missing or
+// times out keeps the tool's Fix, in hs learn's draft and in its verify.
 func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -1637,15 +1718,20 @@ func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 		t.Errorf("a draft's verify that cannot fill: want the fill's own Fix:\n%s", se)
 	}
 	t.Setenv("TMPDIR", t.TempDir())
-	// A command that cannot run is not a replay error: a draft gets its own way out, not the tool's.
+	// A command that is not found or times out is not a replay error: the draft keeps the tool's Fix, then the verify.
 	_, se = tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is fine.", "--yes", "--check", "command:exit 127")
-	if !strings.Contains(se, "L-002 could not run its check") || !strings.Contains(se, "› Fix the check in .hindsight/lessons/L-002.md, then hs lessons verify L-002\n") ||
-		strings.Contains(se, "Install the tool") {
-		t.Errorf("hs learn with a check that cannot run: want the draft's Fix:\n%s", se)
+	if !strings.Contains(se, "L-002 could not run its check") || !strings.Contains(se, "› "+toolFix+", then hs lessons verify L-002\n") ||
+		strings.Contains(se, "Fix the check") {
+		t.Errorf("hs learn with a check that cannot run: want the tool's Fix, then the verify:\n%s", se)
 	}
 	_, se = tr.hs(1, "lessons", "verify", "L-002")
-	if !strings.Contains(se, "› Some rules have no reliable check. L-002 stays a draft") || strings.Contains(se, "Install the tool") {
-		t.Errorf("a draft's verify with a check that cannot run: want the draft's Fix:\n%s", se)
+	if !strings.Contains(se, "› "+toolFix+"\n") || strings.Contains(se, "stays a draft") {
+		t.Errorf("a draft's verify with a check that cannot run: want the tool's Fix:\n%s", se)
+	}
+	_, se = tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is slow.", "--yes", "--check", "command:sleep 10") // timeout_ms = 3000
+	if !strings.Contains(se, "ran past its 3.0s timeout") || !strings.Contains(se, "› "+toolFix+", then hs lessons verify L-003\n") ||
+		strings.Contains(se, "Fix the check") {
+		t.Errorf("hs learn with a check that times out: want the tool's Fix, then the verify:\n%s", se)
 	}
 
 	// A commit whose tree names a blob this clone does not have, read by a grep check.
@@ -1662,9 +1748,21 @@ func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	bad := gitIn("", "commit-tree", gitIn("100644 blob "+gone+"\tgo\x1bne.js\n", "mktree", "--missing"), "-p", "HEAD", "-m", "bad")
 	fixed := gitIn("", "commit-tree", "HEAD^{tree}", "-p", bad, "-m", "fixed")
 	_, se = tr.hs(2, "learn", "--from-commit", fixed, "--rule", "No x.", "--yes", "--check", "grep:x")
-	if !strings.Contains(se, `A file of this commit is not in this clone: go\x1bne.js`) || !strings.Contains(se, "› Re-clone the repo from a source you trust, then hs lessons verify L-003\n") ||
+	if !strings.Contains(se, `A file of this commit is not in this clone: go\x1bne.js`) || !strings.Contains(se, "› Re-clone the repo from a source you trust, then hs lessons verify L-004\n") ||
 		!strings.Contains(se, "HS012") || strings.Contains(se, "\x1b") || strings.Contains(se, "Install the tool") {
 		t.Errorf("a grep that reads a blob the clone lacks: want HS012 naming it, escaped:\n%s", se)
+	}
+	// A fix commit git cannot list, through a grep check: commitTree comes before every check kind, so no kind is the way out.
+	raw, err := hex.DecodeString(gitIn("x\n", "hash-object", "-w", "--stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlisted := gitIn("", "commit-tree", gitIn("40000 d\x00"+string(raw), "hash-object", "-t", "tree", "--literally", "-w", "--stdin"), "-p", fix+"^", "-m", "unlisted")
+	_, se = tr.hs(3, "learn", "--from-commit", unlisted, "--rule", "No bad.", "--yes", "--check", "grep:bad")
+	if !strings.Contains(se, "Hindsight does not replay this commit: git cannot list its files: error: Object ") ||
+		!strings.Contains(se, "git cannot list this commit's files, so no check can read them.") ||
+		!strings.Contains(se, "› Pick another fix commit, or archive the lesson, then hs lessons verify L-005\n") || strings.Contains(se, "Use a grep or file-absent check") {
+		t.Errorf("a grep replay of a commit git cannot list: want HS002 with the list's own Why and Fix:\n%s", se)
 	}
 
 	// A git failure no fill rule sorts: escaped, and never the Fix about the check's tool.
@@ -1685,9 +1783,29 @@ exec '`+realGit+`' "$@"`))
 	_, se = tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is odd.", "--yes", "--check", "command:true")
 	if !strings.Contains(se, "The replay could not fill its files: git failed: git ls-tree -r -z -l --full-tree ") || !strings.Contains(se, `fatal: odd \x1b[2J thing`) ||
 		!strings.Contains(se, "git failed while reading this commit from the clone.") ||
-		!strings.Contains(se, "re-clone the repo from a source you trust, then hs lessons verify L-004\n") ||
+		!strings.Contains(se, "re-clone the repo from a source you trust, then hs lessons verify L-006\n") ||
 		!strings.Contains(se, "HS015") || strings.Contains(se, "\x1b") || strings.Contains(se, "Install the tool") {
 		t.Errorf("an unsorted git failure through hs learn: want HS015 with git's words escaped and its own Why and Fix:\n%s", se)
+	}
+	// The same in commitTree's list, which has no -l and comes before every check kind.
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"),
+		`if [ "$1" = ls-tree ]; then l=; for a; do [ "$a" = -l ] && l=1; done; [ -z "$l" ] && { printf 'fatal: odd \033[2J\nlist\n' >&2; exit 128; }; fi
+exec '`+realGit+`' "$@"`))
+	_, se = tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is listed.", "--yes", "--check", "grep:bad")
+	if !strings.Contains(se, "The replay could not fill its files: git failed: git ls-tree -r -z --full-tree ") || !strings.Contains(se, `fatal: odd \x1b[2J list`) ||
+		!strings.Contains(se, "git failed while reading this commit from the clone.") || !strings.Contains(se, "then hs lessons verify L-007\n") ||
+		!strings.Contains(se, "HS015") || strings.Contains(se, "\x1b") || strings.Contains(se, "Install the tool") {
+		t.Errorf("an unsorted failure of commitTree's list: want HS015 git failed with its own Why and Fix:\n%s", se)
+	}
+	// A grep's read that fails without an HSError (an answer for another object): a git failure too, not the check's tool.
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"),
+		`if [ "$1" = cat-file ]; then while read -r l; do echo `+strings.Repeat("0", 40)+` blob 1; echo x; done; exit 0; fi
+exec '`+realGit+`' "$@"`))
+	_, se = tr.hs(1, "learn", "--from-commit", fix, "--rule", "A is read.", "--yes", "--check", "grep:bad")
+	if !strings.Contains(se, "The replay could not fill its files: git failed: cannot read ") || !strings.Contains(se, "cat-file: "+strings.Repeat("0", 40)+" blob 1") ||
+		!strings.Contains(se, "git failed while reading this commit from the clone.") || !strings.Contains(se, "then hs lessons verify L-008\n") ||
+		strings.Contains(se, "could not run its check") || strings.Contains(se, "Install the tool") {
+		t.Errorf("a grep read out of step: want HS015 git failed with its own Why and Fix:\n%s", se)
 	}
 	own := fillMissing("x")
 	if e := replayErr(fmt.Errorf("wrapped: %w", own)); e.Code != "HS012" || e.Message != own.Message || !slices.Equal(e.Fix, own.Fix) {
@@ -1696,8 +1814,8 @@ exec '`+realGit+`' "$@"`))
 }
 
 // Checks 9 and 2: commitTree's ls-tree fails before any fill in a --filter=tree:0 clone, on a tree
-// holding an empty name and past the runner's output cap; evalAt sorts it like listTree does:
-// HS012 with the re-clone Fix, or HS002, never cantRunErr's Fix about the check's tool.
+// holding an empty name, past core.maxTreeDepth and past the runner's output cap; evalAt sorts it
+// like listTree does: HS012 with the re-clone Fix, or HS002, never cantRunErr's Fix about the check's tool.
 func TestReplayListErrorsAreSorted(t *testing.T) {
 	r := newE2ERepo(t, 3000, nil)
 	r.git("config", "uploadpack.allowFilter", "true")
@@ -1725,6 +1843,21 @@ func TestReplayListErrorsAreSorted(t *testing.T) {
 		_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, empty)
 		isHS(t, "a tree holding an empty name", err, "HS002", refused+"git cannot list its files: fatal: empty filename in tree entry")
 	}
+	// git's depth stop gets the list's Why and keeps its own Fix, which holds for every check kind
+	if gitAtLeast(t, f, 2, 46) {
+		deep := f.commitOf(dir, tfile{"d/d/d/d/d/x", "100644", "x"})
+		f.git(dir, "config", "core.maxTreeDepth", "3")
+		_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, deep)
+		isHS(t, "a tree past core.maxTreeDepth", err, "HS002", refused+"a path in this commit is deeper than git's core.maxTreeDepth allows")
+		var herr *HSError
+		if errors.As(err, &herr) && (herr.Why != "git cannot list this commit's files, so no check can read them." ||
+			!slices.Equal(herr.Fix, []string{"Find the setting with git config --show-origin core.maxTreeDepth"})) {
+			t.Errorf("a tree past core.maxTreeDepth: Why %q, Fix %q", herr.Why, herr.Fix)
+		}
+		f.git(dir, "config", "--unset", "core.maxTreeDepth")
+	} else {
+		t.Log("skipped the core.maxTreeDepth case: git 2.46 brought that setting, and this git is older")
+	}
 	var many []tfile
 	for i := range 40 {
 		many = append(many, tfile{fmt.Sprintf("f%02d", i), "100644", "x"})
@@ -1733,6 +1866,47 @@ func TestReplayListErrorsAreSorted(t *testing.T) {
 	limitSeam(t, &gitOutCap, 1024)
 	_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, rev)
 	isHS(t, "a list over the output cap", err, "HS002", refused+"its list of files is over 1 KB")
+}
+
+// The fix needs its parent: hs learn of a root commit, hs lessons verify --commit of one, and hs
+// lessons verify of a lesson whose fix is the last commit a shallow clone holds are HS012 "has no
+// parent to compare with" (the shallow one with the fetch Fix), never git's words about <sha>^.
+func TestReplayNeedsTheFixParent(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	t.Setenv("TMPDIR", t.TempDir())
+	root := tr.git("rev-parse", "HEAD")
+	tr.write("a.txt", "bad\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "bad a")
+	tr.write("a.txt", "good\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "fix a")
+	fix := tr.git("rev-parse", "HEAD")
+	noParent := func(how, se, sha, why, fix string) {
+		t.Helper()
+		if !strings.Contains(se, "✗ "+short(sha)+" has no parent to compare with\n  "+why+"\n› "+fix+"\n  HS012") || strings.Contains(se, "Not a valid object name") {
+			t.Errorf("%s: want HS012 with no parent, %q and %q:\n%s", how, why, fix, se)
+		}
+	}
+	_, se := tr.hs(2, "learn", "--from-commit", root, "--rule", "No bad.", "--yes", "--check", "grep:bad")
+	noParent("hs learn of the root commit", se, root, "Verification needs the commit before the fix.", "Pick the commit that fixed the mistake")
+	tr.hs(0, "learn", "--from-commit", fix, "--rule", "No bad.", "--yes", "--check", "grep:bad")
+	_, se = tr.hs(2, "lessons", "verify", "L-001", "--commit", root)
+	noParent("hs lessons verify --commit of the root commit", se, root, "Verification needs the commit before the fix.", "Pick the commit that fixed the mistake")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "lesson")
+	clone := filepath.Join(t.TempDir(), "clone")
+	if out, err := exec.Command("git", "clone", "-q", "--depth", "2", "file://"+tr.root, clone).CombinedOutput(); err != nil {
+		t.Fatalf("git clone: %v\n%s", err, out)
+	}
+	cr := &testRepo{t: t, root: clone, home: tr.home}
+	if cr.git("rev-parse", "--is-shallow-repository") != "true" || cr.git("rev-parse", "HEAD^") != fix {
+		t.Fatal("positive control: the clone is not shallow at the fix")
+	}
+	_, se = cr.hs(2, "lessons", "verify", "L-001")
+	noParent("hs lessons verify in a clone that ends at the fix", se, fix,
+		"Verification needs the commit before the fix, and the checkout is shallow, so it is missing.", "Run git fetch --unshallow; in CI set fetch-depth: 0")
 }
 
 // A panic in a command check once its fill exists still removes the fill: main recovers panics,

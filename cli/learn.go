@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os/signal"
 	"regexp"
 	"slices"
 	"sort"
@@ -21,9 +22,16 @@ const version = "0.1.0-dev"
 // fill of the commit's files (fill.go), never in the person's working tree. It also returns the
 // files skipped for being over the batch reader's cap, and what the fills left out.
 func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string, []skippedFile, error) {
+	sigs := watchSignals()
+	defer signal.Stop(sigs)
+	// failed returns shown unless raw is a cancel: Ctrl-C can kill the list's or the reader's git before the handler sets the flag, and the caller would save a draft
+	failed := func(raw, shown error) ([]Finding, []string, []skippedFile, error) {
+		stopIfSignalled(&fill{}, raw, sigs)
+		return nil, nil, nil, shown
+	}
 	tree, err := commitTree(r.Root, rev)
 	if err != nil {
-		return nil, nil, nil, replayErr(treeListErr(err))
+		return failed(err, listErr(err))
 	}
 	defer tree.Close()
 	files, _ := tree.Files()
@@ -53,14 +61,29 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string
 		}
 		fs, err := evalCheck(c, l, cr)
 		if err != nil {
-			if missing != "" && errors.Is(err, errObjectMissing) {
+			switch {
+			case missing != "" && errors.Is(err, errObjectMissing):
 				return nil, nil, nil, fillMissing(visible(missing))
+			case errors.Is(err, errTreeRead):
+				return failed(err, replayErr(err)) // git failed reading the commit, not the check's tool
 			}
 			return nil, nil, nil, err
 		}
 		out = append(out, fs...)
 	}
 	return out, cr.tooBig, skippedOf(skips), nil
+}
+
+// listErr is commitTree's failure, sorted like listTree's: it comes before any check reads the commit, so no check kind is a way out.
+func listErr(err error) *HSError {
+	e := replayErr(treeListErr(err))
+	if strings.HasPrefix(e.Message, fillRefused("").Message) {
+		e.Why = "git cannot list this commit's files, so no check can read them."
+		if slices.Equal(e.Fix, fillRefused("").Fix) {
+			e.Fix = []string{"Pick another fix commit, or archive the lesson"}
+		}
+	}
+	return e
 }
 
 // missingTree remembers the first file the clone does not have, so a replay's grep names it in HS012.
@@ -151,7 +174,7 @@ func replayData(l *Lesson, replays []replayed) map[string]any {
 }
 
 type replay struct {
-	before, after string // full shas
+	before, after string // full shas: the fix's parent and the fix
 	label         string // how "before" is shown: a41f9e2^ or a sha
 	bad, good     string // commands from the session, for guards
 }
@@ -188,8 +211,8 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 			u.Line("  %-11s %s", "", skipNote(skipped))
 		}
 	}
-	before, _ := git(r.Root, "rev-parse", "--short=7", rp.before) // "abc^" is shown as the parent sha
-	proof := &Proof{Before: ProofStep{Commit: before}, After: ProofStep{Commit: short(rp.after)},
+	before, after := commitLabel(r.Root, rp.before), commitLabel(r.Root, rp.after)
+	proof := &Proof{Before: ProofStep{Commit: before}, After: ProofStep{Commit: after},
 		VerifiedAt: time.Now().UTC().Format(time.RFC3339), HS: version}
 	if len(code) > 0 {
 		bf, big, skipped, err := evalAt(r, &tmp, code, rp.before)
@@ -212,13 +235,13 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		tooBig(big)
 		if len(af) > 0 {
 			u.Line("  %s %-9s check fails, but it must pass here", u.sym("✗"), short(rp.after))
-			noted(short(rp.after), skipped)
+			noted(after, skipped)
 			return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
 				Why: fmt.Sprintf("It matches %s the fix kept, like %s.\nA check that fails on good code would block your team for nothing.",
 					plural(len(af), "place", "places"), visible(firstPlace(af)))}
 		}
 		u.Line("  %s %-9s check passes", u.sym("✓"), short(rp.after))
-		noted(short(rp.after), skipped)
+		noted(after, skipped)
 		proof.Before.Result, proof.After.Result = "fail", "pass"
 	}
 	for _, gd := range guards {
@@ -244,8 +267,12 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		u.Line("  %s %-9s blocks %q%s", u.sym("✓"), "guard", rp.bad, allows)
 	}
 	if len(code) > 0 && hasHead(r.Root) {
-		head, _ := git(r.Root, "rev-parse", "--short=7", "HEAD")
-		hf, big, skipped, err := evalAt(r, &tmp, code, "HEAD")
+		// once: a commit landing during the replay changes neither the files its checks see nor its label
+		head, err := git(r.Root, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			return nil, replays, replayErr(err)
+		}
+		hf, big, skipped, err := evalAt(r, &tmp, code, head)
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
 		}
@@ -257,9 +284,31 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 			u.Line("  %s %-9s %s, like %s · held back from rules files until fixed", u.sym("!"), "HEAD",
 				plural(len(hf), "existing violation", "existing violations"), visible(firstPlace(hf)))
 		}
-		noted(head, skipped)
+		noted(commitLabel(r.Root, head), skipped)
 	}
 	return proof, replays, nil
+}
+
+// commitLabel names a replayed commit in --json and the proof: git's shortest unique id of at least 7 characters, or the first 7 when git cannot say.
+func commitLabel(root, full string) string {
+	if s, err := git(root, "rev-parse", "--short=7", full); err == nil && s != "" {
+		return s
+	}
+	return short(full)
+}
+
+// parentOf is the fix's parent, which the replay compares the fix with.
+func parentOf(root, full string) (string, *HSError) {
+	if p, err := git(root, "rev-parse", "--verify", "-q", full+"^"); err == nil && p != "" {
+		return p, nil
+	}
+	e := &HSError{Code: "HS012", Exit: 2, Message: short(full) + " has no parent to compare with",
+		Why: "Verification needs the commit before the fix.", Fix: []string{"Pick the commit that fixed the mistake"}}
+	if s, _ := git(root, "rev-parse", "--is-shallow-repository"); s == "true" {
+		e.Why = "Verification needs the commit before the fix, and the checkout is shallow, so it is missing."
+		e.Fix = []string{"Run git fetch --unshallow; in CI set fetch-depth: 0"}
+	}
+	return "", e
 }
 
 func cantRunErr(l *Lesson, err error) *HSError {
@@ -275,15 +324,13 @@ func cantRunErr(l *Lesson, err error) *HSError {
 	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: why, Fix: []string{toolFix}}
 }
 
-// toolFix is cantRunErr's Fix for a check that could not run; a draft's own way out replaces it.
+// toolFix is cantRunErr's Fix for a check that could not run: its tool is missing or it timed out.
 const toolFix = "Install the tool or raise check.timeout_ms in .hindsight/config.toml"
 
-// replayFix is a failed verify's own way out: a replay that could not run (a fill's or the runner's error) has one; cantRunErr's generic Fix does not count.
-func replayFix(herr *HSError) []string {
-	if slices.Equal(herr.Fix, []string{toolFix}) {
-		return nil
-	}
-	return herr.Fix
+// saveUncancelled saves l unless a signal came: then it blocks and the handler exits 130, so nothing is saved after a cancel.
+func saveUncancelled(r *Repo, l *Lesson) error {
+	afterCancel()
+	return r.saveLesson(l)
 }
 
 // --- drafting, local and deterministic ---
@@ -462,6 +509,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	l := &Lesson{Scope: scope, Status: "verified", LearnedBy: gitUser(r.Root)}
 	var rp replay
 	var cand *Candidate
+	var full string // the fix
 	rule, fix := f.str("rule", ""), ""
 
 	fromSession := f.has("from-session") || (f.str("from-commit", "") == "" && f.str("test", "") == "")
@@ -488,11 +536,10 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 				Fix:  []string{"Commit the fix, then run hs learn --from-session " + shortSession(cand.Session) + " again"},
 				Note: "The candidate is kept for 14 days"}
 		}
-		full, herr := resolveCommit(r.Root, sha)
-		if herr != nil {
+		if full, herr = resolveCommit(r.Root, sha); herr != nil {
 			return nil, herr
 		}
-		rp = replay{before: full + "^", after: full, label: short(full) + "^", bad: cand.Bad, good: cand.Good}
+		rp = replay{after: full, label: short(full) + "^", bad: cand.Bad, good: cand.Good}
 		l.Evidence = []Evidence{{Commit: short(full), Correction: correctionRef(cand)}}
 		if rule == "" {
 			rule = tidyRule(redact(stripRuleLabels(cand.Text)))
@@ -513,19 +560,17 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 	} else {
 		ref := f.str("from-commit", "HEAD")
-		full, herr := resolveCommit(r.Root, ref)
-		if herr != nil {
+		if full, herr = resolveCommit(r.Root, ref); herr != nil {
 			return nil, herr
 		}
-		if _, err := git(r.Root, "rev-parse", "--verify", "-q", full+"^"); err != nil {
-			return nil, &HSError{Code: "HS012", Exit: 2, Message: short(full) + " has no parent to compare with",
-				Why: "Verification needs the commit before the fix.", Fix: []string{"Pick the commit that fixed the mistake"}}
-		}
-		rp = replay{before: full + "^", after: full, label: short(full) + "^"}
+		rp = replay{after: full, label: short(full) + "^"}
 		l.Evidence = []Evidence{{Commit: short(full)}}
 		if len(checks) == 0 {
 			checks = draftFromCommit(r, full)
 		}
+	}
+	if rp.before, herr = parentOf(r.Root, full); herr != nil {
+		return nil, herr
 	}
 	subject, _ := git(r.Root, "log", "-1", "--format=%s", rp.after)
 	subject = strings.TrimSpace(subject) // git keeps trailing Unicode spaces; wireBody trims before it redacts
@@ -589,7 +634,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	l.ReviewAfter = time.Now().AddDate(0, 0, days).Format("2006-01-02")
 	if len(checks) == 0 || f.has("draft") {
 		l.Status, l.ProposedChecks = "draft", checks
-		if err := r.saveLesson(l); err != nil {
+		if err := saveUncancelled(r, l); err != nil {
 			return nil, internalErr(err)
 		}
 		why := "Saved without verifying (--draft)."
@@ -624,10 +669,10 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	proof, replays, herr := verify(g, r, l, checks, rp)
 	if herr != nil {
 		l.Status, l.ProposedChecks = "draft", append(checks, unproven...)
-		if err := r.saveLesson(l); err != nil {
+		if err := saveUncancelled(r, l); err != nil {
 			return nil, internalErr(err)
 		}
-		fix := slices.Clone(replayFix(herr)) // a replay that could not run keeps its own way out (a fill's HS002, HS012, HS015)
+		fix := slices.Clone(herr.Fix) // a replay or a check that could not run keeps its own way out (a fill's HS002, HS012, HS015, the tool's)
 		if len(fix) == 0 {
 			fix = []string{"Fix the check in " + relTo(r.Root, l.Path)}
 		}
@@ -639,7 +684,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	for _, c := range unproven {
 		u.Warn("Guard "+visibleSource(c.Arg())+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
 	}
-	if err := r.saveLesson(l); err != nil {
+	if err := saveUncancelled(r, l); err != nil {
 		return nil, internalErr(err)
 	}
 	warnTrust(u, l.ID, r.trust(checks)) // the user saw and approved these commands
@@ -761,6 +806,10 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	if herr != nil {
 		return nil, herr
 	}
+	parent, herr := parentOf(r.Root, full) // a root commit, or the last one a shallow clone holds
+	if herr != nil {
+		return nil, herr
+	}
 	subject, _ := git(r.Root, "log", "-1", "--format=%s", full)
 	u := g.ui
 	u.Line("%s Fix         %s %s", u.sym("●"), short(full), visible(subject))
@@ -771,7 +820,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 		}
 		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), visibleSource(c.Arg()))
 	}
-	rp := replay{before: full + "^", after: full, label: short(full) + "^"}
+	rp := replay{before: parent, after: full, label: short(full) + "^"}
 	// Guards replay against the session commands that drafted them, when there was a session.
 	for _, c := range r.loadCandidates() {
 		if len(l.Evidence) > 0 && l.Evidence[0].Correction == correctionRef(c) {
@@ -796,7 +845,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	}
 	proof, replays, herr := verify(g, r, l, toVerify, rp)
 	if herr != nil {
-		if l.Status == "draft" && len(replayFix(herr)) == 0 { // a replay that could not run keeps its own way out
+		if l.Status == "draft" && len(herr.Fix) == 0 { // a replay or a check that could not run keeps its own way out
 			herr.Fix = []string{"Some rules have no reliable check. " + l.ID + " stays a draft: out of rules files, never blocks. Or archive it: hs lessons archive " + l.ID}
 		}
 		return replayData(l, replays), herr
@@ -816,7 +865,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	}
 	l.Status, l.Proof = "verified", proof
 	l.ReviewAfter = time.Now().AddDate(0, 0, 90).Format("2006-01-02")
-	if err := r.saveLesson(l); err != nil {
+	if err := saveUncancelled(r, l); err != nil {
 		return nil, internalErr(err)
 	}
 	warnTrust(u, l.ID, r.trust(l.Checks))

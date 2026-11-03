@@ -555,8 +555,8 @@ func countIn(dir string) int {
 
 // Step 1: git's own words sort a list that fails, after an exit or a crash. A commit or tree git
 // will not read, one past core.maxTreeDepth, or a list past the runner's output cap is HS002; an
-// object this clone lacks or holds damaged is HS012 (the id from git's last line); any other
-// failure is the runner's error as it came, never blamed on the commit.
+// object this clone lacks or holds damaged is HS012 (the id from git's last line), and so is a name
+// git finds no object for; any other failure is the runner's error as it came, never blamed on the commit.
 func TestListTreeErrorKinds(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -623,7 +623,9 @@ func TestListTreeErrorKinds(t *testing.T) {
 		{"a commit whose parent line is not an id", badParentLine, "HS002", listErr + "error: bad parents in commit " + badParentLine + " fatal: not a tree object"},
 		// git has parsed the parent as a commit, then segfaults on the folder entry naming it
 		{"a folder entry that names the parent commit", f.git(dir, "commit-tree", tree("40000 d\x00"+raw(seed)), "-p", seed, "-m", "c"), "HS002", listErr + "error: object " + seed + " is a commit, not a tree"},
-		{"a tree deeper than core.maxTreeDepth", commit(deep), "HS002", refused + "a path in this commit is deeper than this clone's core.maxTreeDepth allows"},
+		{"a tree deeper than core.maxTreeDepth", commit(deep), "HS002", refused + "a path in this commit is deeper than git's core.maxTreeDepth allows"},
+		{"a name git cannot resolve", "nope", "HS012", missing + "the commit nope"},
+		{"a root commit's parent", seed + "^", "HS012", missing + "the commit " + seed + "^"},
 	}
 	f.git(dir, "config", "core.maxTreeDepth", "3")
 	damage(notZlibTop, false)
@@ -634,8 +636,8 @@ func TestListTreeErrorKinds(t *testing.T) {
 			t.Logf("this git lists a tree holding an empty name (%q); the name rule refuses it", es)
 			continue
 		}
-		if c.how == "a tree deeper than core.maxTreeDepth" && err == nil {
-			t.Logf("skipped the core.maxTreeDepth row: this git lists the 6-deep tree (git 2.46 or later has that setting)")
+		if c.how == "a tree deeper than core.maxTreeDepth" && !gitAtLeast(t, f, 2, 46) {
+			t.Logf("skipped the core.maxTreeDepth row: git 2.46 brought that setting, and this git is older")
 			continue
 		}
 		isHS(t, c.how, err, c.code, c.msg)
@@ -643,7 +645,7 @@ func TestListTreeErrorKinds(t *testing.T) {
 		if c.code == "HS002" && errors.As(err, &herr) {
 			want := []string{"Use a grep or file-absent check for this lesson: they read the commit without writing its files"}
 			if c.how == "a tree deeper than core.maxTreeDepth" {
-				want = []string{"Check core.maxTreeDepth in this repo's git config, or use a grep or file-absent check for this lesson"}
+				want = []string{"Find the setting with git config --show-origin core.maxTreeDepth"}
 			}
 			if !slices.Equal(herr.Fix, want) {
 				t.Errorf("%s: Fix %q, want %q", c.how, herr.Fix, want)
@@ -683,7 +685,6 @@ func TestListTreeErrorKinds(t *testing.T) {
 		t.Errorf("a packed tree damaged: %#v, want HS012 naming %s", err, sub)
 	}
 	for _, c := range []struct{ how, repo, rev string }{
-		{"a name git cannot resolve", dir, "nope"},
 		{"a folder that is no repo", t.TempDir(), gone},
 	} {
 		_, want := runGit(c.repo, "ls-tree", "-r", "-z", "-l", "--full-tree", c.rev)
@@ -701,6 +702,17 @@ func TestListTreeErrorKinds(t *testing.T) {
 	}
 	_, err = listTree(dir, commit(tree(strings.Join(many, ""))))
 	isHS(t, "a list over the output cap", err, "HS002", refused+"its list of files is over 1 KB")
+}
+
+// gitAtLeast says the git the runner uses is version major.minor or later.
+func gitAtLeast(t *testing.T, f *fixture, major, minor int) bool {
+	t.Helper()
+	v := strings.TrimPrefix(f.git(t.TempDir(), "version"), "git version ")
+	var ma, mi int
+	if _, err := fmt.Sscanf(v, "%d.%d", &ma, &mi); err != nil {
+		t.Fatalf("git version %q: %v", v, err)
+	}
+	return ma > major || ma == major && mi >= minor
 }
 
 // Steps 4 and 5: the writer makes every link's folders, so the links step makes none and a link's
