@@ -53,6 +53,7 @@ type checkRun struct {
 	files      []string
 	staged     bool
 	dir        string          // where command checks run
+	fill       *fill           // the replay's files dir holds; nil outside a replay
 	timeout    time.Duration   // per command check
 	commands   bool            // run command checks at all
 	ci         bool            // run commands of reviewed lessons even if this machine has not trusted them
@@ -163,7 +164,7 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 			out = append(out, grepFile(re, l, base, f, data, cr)...)
 		}
 	case "command":
-		ok, msg, err := runCommand(c.Command, cr.dir, cr.timeout)
+		ok, msg, err := runCommand(c.Command, cr.dir, cr.timeout, cr.fill)
 		if err != nil {
 			return nil, err
 		}
@@ -233,7 +234,8 @@ func allowedAt(src []string, i int, id string) (reason string, found bool) {
 // errCantRun marks a command that could not run at all, as opposed to one that failed.
 var errCantRun = errors.New("could not run")
 
-func runCommand(command, dir string, timeout time.Duration) (ok bool, msg string, err error) {
+// f is the replay's fill the command runs in, or nil (hs check).
+func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, msg string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)

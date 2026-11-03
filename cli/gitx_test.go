@@ -1525,15 +1525,18 @@ func TestGitBinarySearch(t *testing.T) {
 // processCalls start a process, or (exec.Cmd) build one to start.
 var processCalls = map[string][]string{"os/exec": {"Command", "CommandContext", "Cmd"}, "os": {"StartProcess"}, "syscall": {"ForkExec", "Exec"}}
 
-var processAllowed = map[string]bool{"check.go:runCommand": true, "sync.go:sshHostName": true, "account.go:openBrowser": true}
+// cancel.go's pair take the command runCommand built: one starts it, the other ends its group.
+var processAllowed = map[string]bool{"check.go:runCommand": true, "sync.go:sshHostName": true, "account.go:openBrowser": true,
+	"cancel.go:startCommand": true, "cancel.go:endCommand": true}
 
 // runnerInternals start git past the allow-list: outside gitx.go only where noted.
 var runnerInternals = map[string]func(file, fn string) bool{
-	"gitRun":        func(string, string) bool { return false },
-	"gitExec":       func(string, string) bool { return false },
-	"gitCommand":    func(string, string) bool { return false },
-	"startGitBatch": func(file, _ string) bool { return file == "repo.go" },
-	"gitWorktree":   func(file, fn string) bool { return file == "learn.go" && fn == "worktree" },
+	"gitRun":             func(string, string) bool { return false },
+	"gitExec":            func(string, string) bool { return false },
+	"gitCommand":         func(string, string) bool { return false },
+	"startGitBatch":      func(file, _ string) bool { return file == "repo.go" },
+	"startGitBatchUntil": func(file, _ string) bool { return file == "repo.go" },
+	"gitWorktree":        func(file, fn string) bool { return file == "learn.go" && fn == "worktree" },
 }
 
 // processStarts lists every reference to a process-starting call, a dot-import of a package
@@ -1613,6 +1616,11 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		{"check.go", check + `func planted() { startGitBatch("") }`, "check.go:planted uses startGitBatch"},
 		{"learn.go", "package main\nfunc worktree() { gitWorktree(\"\", \"add\") }\nfunc planted() { gitWorktree(\"\", \"remove\") }\n", "learn.go:planted uses gitWorktree"},
 		{"repo.go", "package main\nfunc anything() { startGitBatch(\"\") }\n", ""},
+		{"check.go", check + `func planted() { startGitBatchUntil("", time.Time{}) }`, "check.go:planted uses startGitBatchUntil"},
+		{"repo.go", "package main\nfunc anything() { startGitBatchUntil(\"\", time.Time{}) }\n", ""},
+		{"cancel.go", "package main\nimport \"os/exec\"\nfunc startCommand(cmd *exec.Cmd) error { return cmd.Start() }\nfunc endCommand(cmd *exec.Cmd) {}\n", ""},
+		{"cancel.go", "package main\nimport \"os/exec\"\nfunc planted() { exec.Command(\"sh\").Run() }\n", "cancel.go:planted uses exec.Command"},
+		{"check.go", "package main\nimport \"os/exec\"\nfunc startCommand() { exec.Command(\"sh\").Run() }\n", "check.go:startCommand uses exec.Command"},
 	} {
 		tmp := t.TempDir()
 		putFile(t, filepath.Join(tmp, p.file), p.src)
@@ -1795,7 +1803,7 @@ func TestOtherProcessesSkipPathAndGitVariables(t *testing.T) {
 	t.Setenv("GIT_"+"DIR", "/junk")
 	t.Setenv("GIT_INDEX_FILE", "/junk/index")
 	t.Setenv("HS_KEEP", "yes")
-	ok, msg, err := runCommand(`if env | grep -q '^GIT_'; then exit 3; fi; [ "$HS_KEEP" = yes ]`, t.TempDir(), 5*time.Second)
+	ok, msg, err := runCommand(`if env | grep -q '^GIT_'; then exit 3; fi; [ "$HS_KEEP" = yes ]`, t.TempDir(), 5*time.Second, nil)
 	if !ok || err != nil {
 		t.Errorf("the command saw GIT_* or lost the rest of the environment: %s %v", msg, err)
 	}
@@ -2543,4 +2551,151 @@ exit 0`)
 		t.Errorf("a version check past its own cap: %q, hook time up %v", herr.Message, hookTimeUp())
 	}
 	resume()
+}
+
+// --- piece 1c contracts: the fill's runner calls and its orchestrator ---
+
+// The fill's list, ls-tree -l, passes the runner and prints each blob's size before the tab.
+func TestLsTreeLongPassesTheRunner(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"a.txt": "hi\n"})
+	out, err := runGit(dir, "ls-tree", "-r", "-z", "-l", "--full-tree", "HEAD")
+	if want := "100644 blob " + f.git(dir, "rev-parse", "HEAD:a.txt") + " "; err != nil || !strings.HasPrefix(string(out), want) || !strings.HasSuffix(string(out), " 3\ta.txt\x00") {
+		t.Errorf("ls-tree -r -z -l --full-tree: %q, %v", out, err)
+	}
+	if err := gitAllowed([]string{"ls-files", "-l"}); err == nil {
+		t.Error("-l passes for ls-files too")
+	}
+}
+
+// The batch reader ends at the earlier of the runner's deadline and the fill's until: an until
+// already past starts no process, and either end passing while it runs gives the runner's HS002.
+func TestBatchReaderEndsAtUntil(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"a.txt": "hi\n"})
+	blobs := map[string]string{"a.txt": f.git(dir, "rev-parse", "HEAD:a.txt")}
+	if _, err := runGit(dir, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+		t.Fatal(err) // the repo's first calls, so the count below sees only the batch reader
+	}
+	pids := countGitStarts(t)
+	start := time.Now()
+	_, err := startGitBatchUntil(dir, start.Add(-time.Second))
+	var herr *HSError
+	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "took longer") || len(*pids) != 0 || time.Since(start) > time.Second {
+		t.Errorf("an until already past: %v after %s, %d git processes; want HS002 at once, none", err, time.Since(start), len(*pids))
+	}
+	read := func(tree *objTree) error {
+		b, err := tree.Read("a.txt")
+		if err == nil && string(b) != "hi\n" {
+			t.Errorf("read %q", b)
+		}
+		return err
+	}
+	for _, until := range []time.Time{{}, time.Now().Add(time.Hour)} {
+		tree := &objTree{root: dir, blobs: blobs, until: until}
+		if err := read(tree); err != nil {
+			t.Errorf("until %v: %v", until, err)
+		}
+		tree.Close()
+	}
+	stopsAt := func(until time.Time, want string) {
+		t.Helper()
+		tree := &objTree{root: dir, blobs: blobs, until: until}
+		defer tree.Close()
+		if err := read(tree); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(700 * time.Millisecond)
+		if err := read(tree); !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, want) {
+			t.Errorf("a read past the deadline: %v, want HS002 with %q", err, want)
+		}
+	}
+	stopsAt(time.Now().Add(300*time.Millisecond), "took longer")
+	old := gitBatchTimeout
+	t.Cleanup(func() { gitBatchTimeout = old })
+	gitBatchTimeout = 300 * time.Millisecond
+	stopsAt(time.Now().Add(time.Hour), "git took longer than 0.3 s")
+}
+
+// fillTree runs every step with the lanes' first versions: the files land in <tmp>/wt (none
+// while listTree is a stub), the root and the batch reader are closed, and done removes tmp.
+func TestFillTreeRunsItsSteps(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"a.txt": "hi\n"})
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+	fl, err := fillTree(dir, f.git(dir, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err1 := os.Stat(filepath.Dir(fl.tmp))
+	want, err2 := os.Stat(tmpdir)
+	if err1 != nil || err2 != nil || !os.SameFile(parent, want) || !strings.HasPrefix(filepath.Base(fl.tmp), "hs-verify-") || fl.dir != fl.tmp+"/wt" {
+		t.Errorf("tmp %q, dir %q: want hs-verify-* in TMPDIR with wt in it", fl.tmp, fl.dir)
+	}
+	if fl.wt != nil || fl.tree == nil || fl.tree.batch != nil || fl.until.IsZero() || !fl.tree.until.Equal(fl.until) || fl.lock == nil {
+		t.Errorf("after the fill: root %v, tree %+v, until %v, lock %v; want the root and the reader closed, the reader on the fill's until", fl.wt, fl.tree, fl.until, fl.lock)
+	}
+	ents, err := os.ReadDir(fl.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if b, err := os.ReadFile(filepath.Join(fl.dir, e.Name())); e.Name() != "a.txt" || err != nil || string(b) != "hi\n" {
+			t.Errorf("wt holds %q (%q, %v), which the commit does not", e.Name(), b, err)
+		}
+	}
+	fl.done()
+	fl.done()
+	if _, err := os.Lstat(fl.tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("tmp after done: %v", err)
+	}
+}
+
+// A blob git answers "missing" for is errObjectMissing, not os.ErrNotExist, the stream stays in
+// step, and a fill names it as HS012 with the path escaped and no git fetch in the Fix.
+func TestMissingBlobIsHS012InAFill(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"a.txt": "hi\n"})
+	gone := f.gitStdin(dir, "never written\n", "hash-object", "--stdin")
+	tree := &objTree{root: dir, blobs: map[string]string{"a\nb": gone, "a.txt": f.git(dir, "rev-parse", "HEAD:a.txt")}}
+	defer tree.Close()
+	if _, err := tree.Read("a\nb"); !errors.Is(err, errObjectMissing) || errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing blob: %v, want errObjectMissing", err)
+	}
+	if b, err := tree.Read("a.txt"); err != nil || string(b) != "hi\n" {
+		t.Errorf("the read after a missing blob: %q, %v", b, err)
+	}
+	_, err := (&fill{tree: tree}).blob("a\nb")
+	var herr *HSError
+	if !errors.As(err, &herr) || herr.Code != "HS012" || herr.Exit != 2 || herr.Message != "A file of this commit is not in this clone: a\\nb" ||
+		slices.ContainsFunc(herr.Fix, func(s string) bool { return strings.Contains(s, "fetch") }) {
+		t.Errorf("a fill's missing blob: %#v", err)
+	}
+}
+
+// Fill errors show the error number's text, never the OS error's raw path or link target.
+func TestErrnoTextDropsThePath(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&os.PathError{Op: "open", Path: "a\nb", Err: syscall.ENOENT}, syscall.ENOENT.Error()},
+		{&os.LinkError{Op: "symlink", Old: "../\n", New: "l", Err: syscall.EEXIST}, syscall.EEXIST.Error()},
+		{errors.New("open a\nb: odd"), "an error"},
+	} {
+		if got := errnoText(c.err); got != c.want {
+			t.Errorf("errnoText(%q) = %q, want %q", c.err, got, c.want)
+		}
+	}
+	if herr := fillRefused("x"); herr.Code != "HS002" || herr.Exit != 3 || herr.Message != "Hindsight does not replay this commit: x" {
+		t.Errorf("fillRefused: %#v", herr)
+	}
+	if herr := fillMachine("x", "y"); herr.Code != "HS015" || herr.Exit != 1 || herr.Message != "The replay could not fill its files: x" || !slices.Equal(herr.Fix, []string{"y"}) {
+		t.Errorf("fillMachine: %#v", herr)
+	}
 }

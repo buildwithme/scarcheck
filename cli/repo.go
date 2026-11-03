@@ -415,6 +415,7 @@ type objTree struct {
 	files []string
 	blobs map[string]string // path -> object name
 	batch *gitBatch
+	until time.Time // a replay fill's deadline for the batch reader; zero outside a fill
 }
 
 func (o *objTree) Files() ([]string, error) { return o.files, nil }
@@ -429,7 +430,7 @@ func (o *objTree) Read(p string) ([]byte, error) {
 		return nil, fmt.Errorf("git cat-file --batch: \"%s\" is not a full object id", obj)
 	}
 	if o.batch == nil {
-		b, err := startGitBatch(o.root)
+		b, err := startGitBatchUntil(o.root, o.until)
 		if err != nil {
 			return nil, err
 		}

@@ -630,7 +630,7 @@ var gitOptions = map[string][]string{
 	"merge-base":   nil,
 	"diff":         {"--cached", "--name-only", "-z", "--diff-filter=ACMR", "--diff-filter=D", "-M"},
 	"ls-files":     {"-z", "-s", "--others", "--exclude-standard"},
-	"ls-tree":      {"-r", "-z", "--full-tree"},
+	"ls-tree":      {"-r", "-z", "-l", "--full-tree"},
 	"status":       {"--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames"},
 	"log":          {"-1", "--reverse", "--no-merges", "--format=%s", "--format=%H", "--since=*", "--author=*"},
 	"symbolic-ref": {"--quiet"},
@@ -1013,6 +1013,14 @@ type gitBatch struct {
 }
 
 func startGitBatch(dir string) (*gitBatch, error) {
+	return startGitBatchUntil(dir, time.Time{})
+}
+
+// startGitBatchUntil also ends at until (zero: no end of its own), so a fill's reads stop with its writes.
+func startGitBatchUntil(dir string, until time.Time) (*gitBatch, error) {
+	if !until.IsZero() && !time.Now().Before(until) {
+		return nil, gitTimeErr("git cat-file --batch", true)
+	}
 	r, err := gitRepoOf(dir)
 	if err != nil {
 		return nil, err
@@ -1031,6 +1039,9 @@ func startGitBatch(dir string) (*gitBatch, error) {
 	deadline, wait, err := gitDeadline(true)
 	if err != nil {
 		return nil, fmt.Errorf("git cat-file --batch: %v", err)
+	}
+	if !until.IsZero() && until.Before(deadline) {
+		deadline = until
 	}
 	args := []string{"cat-file", "--batch"}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
@@ -1059,6 +1070,9 @@ func startGitBatch(dir string) (*gitBatch, error) {
 // it, as they skip a binary file.
 var errObjectTooBig = errors.New("too big to read")
 
+// errObjectMissing (git answered "<id> missing") is not os.ErrNotExist, so no check takes a missing blob for a deleted file.
+var errObjectMissing = errors.New("not in this clone")
+
 // read sends one full hex object id and returns that object. One over gitOutCap is not read
 // (errObjectTooBig). When the stream fails because the memory guard killed git or the deadline
 // passed, it returns that error.
@@ -1074,6 +1088,9 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 		return nil, b.fail(err)
 	}
 	f := strings.Fields(header)
+	if len(f) == 2 && f[1] == "missing" {
+		return nil, fmt.Errorf("cat-file: %s: %w", obj, errObjectMissing)
+	}
 	if len(f) != 3 {
 		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
 	}
