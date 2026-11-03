@@ -121,7 +121,7 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		if rr := []rune(rule); len(rr) > 44 {
 			rule = string(rr[:43]) + "…"
 		}
-		u.Result("%-6s %s %-9s %-9s %6s  %s", l.ID, u.sym(stateSym[l.State]), l.State, trunc(visible(scope), 9), c, visible(rule))
+		u.Result("%-6s %s %-9s %-9s %6s  %s", l.ID, u.sym(stateSym[l.State]), l.State, trunc(visible(scope), 9), c, visibleSource(rule))
 		rows = append(rows, map[string]any{"id": l.ID, "state": l.State, "scope": l.Scope, "caught": caught[l.ID], "rule": l.Rule, "note": l.Note})
 	}
 	parts := []string{fmt.Sprintf("%d apply here", len(out))}
@@ -160,12 +160,12 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		scope = "repo " + r.Cfg.Repo
 	}
 	u.Result("%s · %s %s · %s", l.ID, u.sym(stateSym[l.State]), l.State, visible(scope))
-	u.Result("%s", visible(l.Rule))
+	u.Result("%s", visibleSource(l.Rule))
 	if l.Note != "" {
 		u.Result("%s held back: %s", u.sym("!"), visible(l.Note))
 	}
 	u.Result("")
-	// field prints v line by line; callers escape the repo's text in v (visible, visibleLines).
+	// field prints v line by line; callers escape the repo's text in v.
 	field := func(k, v string) {
 		for i, ln := range strings.Split(v, "\n") {
 			if i == 0 {
@@ -175,11 +175,19 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 			}
 		}
 	}
+	// Lesson text keeps its line breaks: each line is escaped on its own.
+	lessonText := func(s string) string {
+		ls := strings.Split(s, "\n")
+		for i, l := range ls {
+			ls[i] = visibleSource(l)
+		}
+		return strings.Join(ls, "\n")
+	}
 	if w := l.Why(); w != "" {
-		field("why", visibleLines(w))
+		field("why", lessonText(w))
 	}
 	if fx := l.Fix(); fx != "" {
-		field("fix", visibleLines(fx))
+		field("fix", lessonText(fx))
 	}
 	for i, c := range l.Checks {
 		k, where := "checks", "pre-commit, CI"
@@ -191,14 +199,14 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		if i > 0 && k == "checks" {
 			k = ""
 		}
-		field(k, fmt.Sprintf("%-14s %s  %s", c.Kind(), visible(c.Arg()), where))
+		field(k, fmt.Sprintf("%-14s %s  %s", c.Kind(), visibleSource(c.Arg()), where))
 	}
 	for i, c := range l.ProposedChecks {
 		k := "proposed"
 		if i > 0 {
 			k = ""
 		}
-		field(k, fmt.Sprintf("%-14s %s  never runs until verified", c.Kind(), visible(c.Arg())))
+		field(k, fmt.Sprintf("%-14s %s  never runs until verified", c.Kind(), visibleSource(c.Arg())))
 	}
 	if p := l.Proof; p != nil {
 		when := p.VerifiedAt
@@ -217,7 +225,7 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 			ev = append(ev, "commit "+visible(e.Commit))
 		}
 		if e.Correction != "" {
-			ev = append(ev, visible(e.Correction))
+			ev = append(ev, visibleSource(e.Correction))
 		}
 	}
 	if len(ev) > 0 {
@@ -242,7 +250,7 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	}
 	field("by", visible(by))
 	if l.ArchivedReason != "" {
-		field("archived", visible(l.ArchivedReason))
+		field("archived", visibleSource(l.ArchivedReason))
 	}
 	field("file", visible(relTo(r.Root, l.Path)))
 	return map[string]any{"id": l.ID, "state": l.State, "rule": l.Rule, "scope": l.Scope, "checks": l.Checks,
@@ -272,7 +280,7 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 		if err := r.saveLesson(l); err != nil {
 			return nil, internalErr(err)
 		}
-		u.Out("%s Archived %s %s", u.sym("✓"), l.ID, visible(l.Rule))
+		u.Out("%s Archived %s %s", u.sym("✓"), l.ID, visibleSource(l.Rule))
 		u.Out("  Leaves rules files at the next compile, checks stop.")
 		u.Hint("Undo: hs lessons restore %s", l.ID)
 		return lessonData(l), nil

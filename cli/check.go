@@ -255,12 +255,12 @@ func runCommand(command, dir string, timeout time.Duration) (ok bool, msg string
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()
 	if ctx.Err() != nil {
-		return false, "", fmt.Errorf("%w: %q ran past its %s timeout", errCantRun, command, ms(timeout))
+		return false, "", fmt.Errorf("%w: \"%s\" ran past its %s timeout", errCantRun, command, ms(timeout))
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		if ee.ExitCode() == 127 {
-			return false, "", fmt.Errorf("%w: %q: command not found", errCantRun, command)
+			return false, "", fmt.Errorf("%w: \"%s\": command not found", errCantRun, command)
 		}
 		return false, fmt.Sprintf("%s exited %d", command, ee.ExitCode()), nil
 	}
@@ -371,7 +371,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		ref := f.str("base", "")
 		scope, scopeWord = "base", "changed files"
 		if _, herr := resolveCommit(r.Root, ref); herr != nil {
-			herr.Message = "Cannot find " + ref + " in this clone"
+			herr.Message = "Cannot find " + visible(ref) + " in this clone"
 			if s, _ := git(r.Root, "rev-parse", "--is-shallow-repository"); s == "true" {
 				herr.Why = "The checkout is shallow, so Hindsight cannot work out\nwhich files this change touched."
 				herr.Fix = []string{"Set fetch-depth: 0 on actions/checkout, or run hs check --ci --all"}
@@ -380,7 +380,11 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		}
 		mb, err := git(r.Root, "merge-base", ref, "HEAD")
 		if err != nil {
-			return nil, &HSError{Code: "HS012", Exit: 2, Message: "No merge base with " + ref, Why: err.Error(),
+			why := visible(err.Error())
+			if herr := (*HSError)(nil); errors.As(err, &herr) {
+				why = herr.Message // the runner's own error, built escaped
+			}
+			return nil, &HSError{Code: "HS012", Exit: 2, Message: "No merge base with " + visible(ref), Why: why,
 				Fix: []string{"git fetch, or run hs check --all"}}
 		}
 		out, err := git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", mb)
@@ -466,7 +470,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		if ci {
 			fix = "Review the lesson in a pull request and commit it: --ci runs only lessons committed at HEAD"
 		}
-		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped", "Command: "+visible(s.Reason)+"\n"+fix)
+		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped", "Command: "+visibleSource(s.Reason)+"\n"+fix)
 	}
 	data["untrusted"] = nonNil(cr.untrusted)
 	if ci {
@@ -488,7 +492,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	if len(cr.cantRun) > 0 {
 		c := cr.cantRun[0]
 		e := &HSError{Code: "HS015", Exit: 1, Message: c.Lesson + " could not run its " + c.Check + " check",
-			Why: strings.TrimPrefix(c.Reason, errCantRun.Error()+": "),
+			Why: visibleSource(strings.TrimPrefix(c.Reason, errCantRun.Error()+": ")),
 			Fix: []string{"Install the tool or raise check.timeout_ms in .hindsight/config.toml"}}
 		if ci && !f.has("allow-skip") {
 			e.Why += "\nIn CI a check that cannot run counts as a failure."
@@ -722,10 +726,10 @@ func printFindings(u *UI, fs []Finding) {
 		}
 		by[f.Lesson] = append(by[f.Lesson], f)
 	}
-	// File names, source lines and lesson text come from the repo: shown with visible escapes.
+	// File names, source lines and lesson text come from the repo: shown with escapes.
 	for _, id := range order {
 		group := by[id]
-		u.Result("%s %s  %s", u.sym("✗"), u.bold(visible(id)), visible(group[0].Rule))
+		u.Result("%s %s  %s", u.sym("✗"), u.bold(visible(id)), visibleSource(group[0].Rule))
 		for _, f := range group {
 			if f.Line > 0 {
 				loc := fmt.Sprintf("%s:%d", visible(f.File), f.Line)
@@ -760,7 +764,7 @@ func printFindings(u *UI, fs []Finding) {
 			}
 		}
 		if group[0].Fix != "" {
-			u.Result("  %s   %s", u.dim("fix"), u.code(visible(group[0].Fix)))
+			u.Result("  %s   %s", u.dim("fix"), u.code(visibleSource(group[0].Fix)))
 		}
 		u.Result("")
 	}

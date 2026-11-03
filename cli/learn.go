@@ -180,7 +180,11 @@ func cantRunErr(l *Lesson, err error) *HSError {
 		e := *herr // the runner's own errors (a replay it refuses, no usable git) keep their code
 		return &e
 	}
-	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: err.Error(),
+	why := visible(err.Error()) // a file name (errTreeRead)
+	if errors.Is(err, errCantRun) {
+		why = visibleSource(err.Error()) // a command
+	}
+	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: why,
 		Fix: []string{"Install the tool or raise check.timeout_ms in .hindsight/config.toml"}}
 }
 
@@ -380,7 +384,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			dirty, _ := git(r.Root, "status", "--porcelain")
 			why := "Verification compares the commit before the fix with the fix,\nand no commit was made after the correction."
 			if d := lines(dirty); len(d) > 0 {
-				why = "Verification compares the commit before the fix with the fix, and\n" + strings.TrimSpace(d[0][2:]) + " still has uncommitted changes."
+				why = "Verification compares the commit before the fix with the fix, and\n" + visible(strings.TrimSpace(d[0][2:])) + " still has uncommitted changes."
 			}
 			return nil, &HSError{Code: "HS014", Exit: 1, Message: "The fix is not committed yet", Why: why,
 				Fix:  []string{"Commit the fix, then run hs learn --from-session " + shortSession(cand.Session) + " again"},
@@ -457,16 +461,16 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if at := hiddenAt(wireBody(l), true, true); at != "" {
 		return nil, usageErr("The fix text has a hidden character, "+at, "Retype it, or paste it as plain text")
 	}
-	u.Line("%s Rule        %s", u.sym("✓"), visible(l.Rule))
-	u.Line("%s Fix text    %s", u.sym("✓"), visible(fix)) // the commit subject, which the hidden-character check skips
+	u.Line("%s Rule        %s", u.sym("✓"), visibleSource(l.Rule))
+	u.Line("%s Fix text    %s", u.sym("✓"), visibleSource(fix)) // the commit subject, which the hidden-character check skips
 	for _, c := range checks {
 		label := "Check"
 		if c.Kind() == "block-command" {
 			label = "Guard"
 		}
-		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), visible(c.Arg()))
+		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), visibleSource(c.Arg()))
 		if c.Instead != "" {
-			u.Line("  %-11s %s", "Instead", visible(c.Instead))
+			u.Line("  %-11s %s", "Instead", visibleSource(c.Instead))
 		}
 	}
 	n := nextLessonNumber(r) // before the prompt: no point approving a lesson that cannot be saved
@@ -531,7 +535,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	l.Checks, l.ProposedChecks, l.Proof = checks, unproven, proof
 	for _, c := range unproven {
-		u.Warn("Guard "+c.Arg()+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
+		u.Warn("Guard "+visibleSource(c.Arg())+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
 	}
 	if err := r.saveLesson(l); err != nil {
 		return nil, internalErr(err)
@@ -614,8 +618,8 @@ func pickCandidate(r *Repo, pos []string) (*Candidate, *HSError) {
 			ids = append(ids, shortSession(s))
 		}
 		sort.Strings(ids)
-		return nil, &HSError{Code: "HS070", Exit: 2, Message: pos[0] + " matches candidates from " + plural(len(sessions), "session", "sessions"),
-			Why: "Sessions " + strings.Join(ids, ", ") + " start with it.", Fix: []string{"Pass more of the session id, or a candidate id from hs status"}}
+		return nil, &HSError{Code: "HS070", Exit: 2, Message: visible(pos[0]) + " matches candidates from " + plural(len(sessions), "session", "sessions"),
+			Why: "Sessions " + visible(strings.Join(ids, ", ")) + " start with it.", Fix: []string{"Pass more of the session id, or a candidate id from hs status"}}
 	}
 	return hit, nil
 }
@@ -663,7 +667,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 		if c.Kind() == "block-command" {
 			label = "Guard"
 		}
-		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), visible(c.Arg()))
+		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), visibleSource(c.Arg()))
 	}
 	rp := replay{before: full + "^", after: full, label: short(full) + "^"}
 	// Guards replay against the session commands that drafted them, when there was a session.
@@ -705,7 +709,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 		}
 		l.Checks, l.ProposedChecks = append(l.Checks, promote...), unproven
 		for _, c := range unproven {
-			u.Warn("Guard "+c.Arg()+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
+			u.Warn("Guard "+visibleSource(c.Arg())+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
 		}
 	}
 	l.Status, l.Proof = "verified", proof

@@ -681,8 +681,17 @@ exit 0`, helper, 3*gb)))
 	if err := appendJSONL(filepath.Join(pre, "events.jsonl"), Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
 		t.Errorf("appendJSONL into an existing state folder after a memory stop: %v", err)
 	}
-	if _, err := restoreSettings(sr, settings, []byte("{}\n"), []byte("{}\n")); err == nil || !fileExists(settings) || !fileExists(backupPath(sr, settings)) {
+	if _, err := restoreSettings(sr, settings, settings, []byte("{}\n"), []byte("{}\n")); err == nil || !fileExists(settings) || !fileExists(backupPath(sr, settings)) {
 		t.Errorf("uninstall's restore after a memory stop: %v, settings there %v, backup there %v", err, fileExists(settings), fileExists(backupPath(sr, settings)))
+	}
+	// The allowance log, its folder and .gitignore there already.
+	if err := (&Repo{Root: filepath.Dir(filepath.Dir(pre))}).withAllowances(func(add func(allowance), _ []allowance) { add(allowance{Lesson: "L-001"}) }); err == nil || fileExists(filepath.Join(pre, "allowances.jsonl")) {
+		t.Errorf("withAllowances after a memory stop: %v, log there %v", err, fileExists(filepath.Join(pre, "allowances.jsonl")))
+	}
+	// A reinstall over a settings file changed since install drops its backup, unless a memory stop came first.
+	saveBackup(sr, settings, []byte("changed\n"), true, []byte("{}\n"))
+	if !fileExists(backupPath(sr, settings)) {
+		t.Error("saveBackup removed the backup of a changed file after a memory stop")
 	}
 	if herr := newPull().pull(false, ""); herr != nil || !fileExists(lp) || !fileExists(personal) {
 		t.Errorf("hs sync after a memory stop: %v, repo copy there %v, personal copy there %v", herr, fileExists(lp), fileExists(personal))
@@ -697,6 +706,11 @@ exit 0`, helper, 3*gb)))
 	}
 	if key := allowKey(); key != nil || fileExists(allowKeyPath()) {
 		t.Errorf("allowKey made a key after a memory stop")
+	}
+	// Without a key, install drops the backup (no exact restore later), unless a memory stop came first.
+	saveBackup(sr, settings, nil, false, []byte("{}\n"))
+	if !fileExists(backupPath(sr, settings)) {
+		t.Error("saveBackup without a key removed the backup after a memory stop")
 	}
 	installRepo := fakeRepo(t)
 	putFile(t, filepath.Join(installRepo, ".hindsight", "config.toml"), "version = 1\n")
@@ -1665,19 +1679,18 @@ func TestRefusalTextIsClean(t *testing.T) {
 		t.Errorf("a zero-width ref name: %v, want it shown as ma\\u200bin", err)
 	}
 
+	// The printers print what they get, so text escaped where it was built is not escaped again:
+	// a backslash stays one and a source line keeps its tab.
 	var w bytes.Buffer
 	u := &UI{err: &w}
-	u.Warn("a\x1b[2Jb", "c\x07d‮e\nf\tg")
-	if got, want := w.String(), "! a\\x1b[2Jb\n  c\\x07d\\u202ee\nf\\tg\n"; got != want {
+	u.Warn(visible("a\x1b[2J\\b"), visibleSource("c\x07d\tg")+"\nnext")
+	if got, want := w.String(), "! a\\x1b[2J\\\\b\n  c\\x07d\tg\nnext\n"; got != want {
 		t.Errorf("Warn printed %q, want %q", got, want)
 	}
-
-	// Only Why keeps its lines; a newline in Message, Fix or Note is shown as \n, and ESC as \x1b
-	// everywhere.
 	w.Reset()
-	u.PrintError(&HSError{Code: "HS002", Exit: 3, Message: "m\x1b[2J\nx", Why: "w1\x1b]0;t\x07\nw2",
-		Fix: []string{"f\n› Fix: evil"}, Note: "n\x1b[31m\n  HS099 · exit 10"})
-	want := "✗ m\\x1b[2J\\nx\n  w1\\x1b]0;t\\x07\n  w2\n› f\\n› Fix: evil\n  n\\x1b[31m\\n  HS099 · exit 10 · HS002 · exit 3\n"
+	u.PrintError(&HSError{Code: "HS002", Exit: 3, Message: visible("m\x1b[2J\nx"), Why: visibleSource("w1\x1b]0;t\x07\tw") + "\nw2",
+		Fix: []string{visible("f\n› Fix: evil")}, Note: "n"})
+	want := "✗ m\\x1b[2J\\nx\n  w1\\x1b]0;t\\x07\tw\n  w2\n› f\\n› Fix: evil\n  n · HS002 · exit 3\n"
 	if got := w.String(); got != want {
 		t.Errorf("PrintError printed\n%q, want\n%q", got, want)
 	}
@@ -2223,13 +2236,53 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 		}
 		untouched(t, dir, outside, hook, o)
 	})
+	row := func(out, name string) string {
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, name+" ") {
+				return l
+			}
+		}
+		return ""
+	}
 	t.Run("hooks status, .husky", func(t *testing.T) {
 		dir, outside := setup(t, ".husky", "pre-commit", hook)
-		_, o := hs(dir, "hooks", "status")
-		if strings.Contains(o, "on   .husky/pre-commit") {
-			t.Errorf("hooks status read the outside file:\n%s", o)
+		code, o := hs(dir, "hooks", "status")
+		if l := row(o, "pre-commit"); code != 0 || !strings.Contains(l, " off ") || !strings.Contains(l, ".husky/pre-commit links outside this repo") {
+			t.Errorf("hooks status: exit %d, want 0 and the refusal on an off pre-commit line:\n%s", code, o)
 		}
 		untouched(t, dir, outside, hook, o)
+	})
+	settings := func() string {
+		root := newObj()
+		addOurs(root, "claude-code", "")
+		return strings.Replace(string(root.marshal()), "{", "{\n  \"model\": \""+secret+"\",", 1)
+	}()
+	t.Run("hooks status, project settings", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir()) // no user-scope hooks
+		dir, outside := setup(t, ".claude", "settings.json", settings)
+		code, o := hs(dir, "hooks", "status")
+		if l := row(o, "claude-code"); code != 0 || !strings.Contains(l, " off ") || !strings.Contains(l, ".claude/settings.json links outside this repo") {
+			t.Errorf("hooks status: exit %d, want 0 and the refusal on an off claude-code line:\n%s", code, o)
+		}
+		untouched(t, dir, outside, settings, o)
+	})
+	t.Run("project settings uninstall", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		dir, outside := setup(t, ".claude", "settings.json", settings)
+		code, o := hs(dir, "hooks", "uninstall", "claude-code")
+		if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".claude/settings.json links outside this repo") {
+			t.Errorf("uninstall: exit %d, want 1 with HS020:\n%s", code, o)
+		}
+		untouched(t, dir, outside, settings, o)
+	})
+	t.Run("dangling project settings install", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		dir, outside := setup(t, ".claude", "settings.json", "{}\n")
+		os.Remove(outside)
+		code, o := hs(dir, "hooks", "install", "claude-code", "--scope", "project")
+		if code != 1 || !strings.Contains(o, ".claude/settings.json links outside this repo") || fileExists(outside) {
+			t.Errorf("install through a dangling link: exit %d, outside file made %v; want 1 with HS020 and no file:\n%s", code, fileExists(outside), o)
+		}
 	})
 	t.Run("husky install and uninstall", func(t *testing.T) {
 		content := "npm test # " + secret + "\nhs check --staged\n"
@@ -2287,9 +2340,138 @@ func TestResolveLinkAsTheOSDoes(t *testing.T) {
 	if b, err := os.ReadFile(link); err != nil || string(b) != "x" {
 		t.Errorf("positive control: the OS reads %q, %v through the link", b, err)
 	}
+	// The path given, not only a link's target, goes up from where sub points.
+	up := filepath.Join(tmp, "in", "sub") + "/../x"
+	if got, err := resolveLink(up); err != nil || got != filepath.Join(tmp, "a", "x") {
+		t.Errorf("resolveLink(in/sub/../x) = %q, %v; want %q", got, err, filepath.Join(tmp, "a", "x"))
+	}
+	if err := os.WriteFile(up, []byte("y"), 0o644); err != nil || !fileExists(filepath.Join(tmp, "a", "x")) {
+		t.Errorf("positive control: the OS writes in/sub/../x to a/x: %v", err)
+	}
+	// insideRoot and repoFile judge a dangling link where it resolves, not where its text points.
+	os.Symlink("sub/../gone", filepath.Join(tmp, "in", "dangling"))
+	if real, ok := insideRoot(filepath.Join(tmp, "in"), filepath.Join(tmp, "in", "dangling")); ok || real != filepath.Join(tmp, "a", "gone") {
+		t.Errorf("insideRoot(dangling sub/../gone) = %q, %v; want %q outside", real, ok, filepath.Join(tmp, "a", "gone"))
+	}
+	if _, herr := repoFile(filepath.Join(tmp, "in"), filepath.Join(tmp, "in", "dangling"), "dangling"); herr == nil || !strings.Contains(herr.Message, "links outside this repo") {
+		t.Errorf("repoFile(dangling sub/../gone): %v, want HS020", herr)
+	}
 	os.Symlink("gone/../x", filepath.Join(tmp, "in", "up-a-missing-folder"))
 	if got, err := resolveLink(filepath.Join(tmp, "in", "up-a-missing-folder")); err == nil {
 		t.Errorf("resolveLink went up from a folder that does not exist: %q", got)
+	}
+}
+
+// A project settings file reached through a link that stays in the repo is written, and on
+// uninstall deleted, where the link resolves: a dangling .claude folder link gets its folder made
+// there, and a dangling settings.json link stays while the file install made goes.
+func TestSettingsLinkIsWrittenWhereItResolves(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("HOME", t.TempDir())
+	hs := func(dir string, args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input", "hooks"}, args...), &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+	os.Symlink("cfg/claude", filepath.Join(dir, ".claude"))
+	if code, o := hs(dir, "install", "claude-code", "--scope", "project"); code != 0 || !fileExists(filepath.Join(dir, "cfg", "claude", "settings.json")) {
+		t.Errorf("install through a dangling .claude link: exit %d, file made %v\n%s", code, fileExists(filepath.Join(dir, "cfg", "claude", "settings.json")), o)
+	}
+
+	dir = filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+	link, made := filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, "cfg", "settings.json")
+	os.MkdirAll(filepath.Dir(link), 0o755)
+	os.Symlink("../cfg/settings.json", link)
+	if code, o := hs(dir, "install", "claude-code", "--scope", "project"); code != 0 || !fileExists(made) {
+		t.Fatalf("install through a dangling settings.json link: exit %d, file made %v\n%s", code, fileExists(made), o)
+	}
+	code, o := hs(dir, "uninstall", "claude-code")
+	if fi, err := os.Lstat(link); code != 0 || fileExists(made) || err != nil || fi.Mode()&os.ModeSymlink == 0 || !strings.Contains(o, "deleted the file, which install had created") {
+		t.Errorf("uninstall: exit %d, the file install made still there %v, the link kept %v; want it deleted and the link kept\n%s", code, fileExists(made), err == nil, o)
+	}
+}
+
+// A link that stays in the work tree but resolves into the repo's git dir is refused: install
+// would make a git hook through .husky/pre-commit, compile would write into .git/config.
+func TestLinksIntoTheGitDirAreRefused(t *testing.T) {
+	f := newFixture(t)
+	hs := func(dir string, args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n[compile]\ntargets = [\"claude-code\"]\n"})
+	os.MkdirAll(filepath.Join(dir, ".husky"), 0o755)
+	os.Symlink("../.git/hooks/post-merge", filepath.Join(dir, ".husky", "pre-commit"))
+	hook := filepath.Join(dir, ".git", "hooks", "post-merge")
+	if code, o := hs(dir, "hooks", "install", "pre-commit"); code != 1 || !strings.Contains(o, ".husky/pre-commit links into the repo's git folder") || fileExists(hook) {
+		t.Errorf("husky install through a link into .git/hooks: exit %d, git hook made %v; want 1 with HS020 and no hook\n%s", code, fileExists(hook), o)
+	}
+	cfg := filepath.Join(dir, ".git", "config")
+	before, _ := os.ReadFile(cfg)
+	os.Symlink(".git/config", filepath.Join(dir, "CLAUDE.md"))
+	code, o := hs(dir, "compile")
+	if after, _ := os.ReadFile(cfg); code != 1 || !strings.Contains(o, "CLAUDE.md links into the repo's git folder") || string(after) != string(before) {
+		t.Errorf("compile through a link to .git/config: exit %d, config changed %v; want 1 with HS020\n%s", code, string(after) != string(before), o)
+	}
+}
+
+// The agent edit guard judges a path where the OS resolves it: lnk/../x goes up from where lnk
+// points, so a write that reaches .hindsight/state or a file a lesson forbids that way is blocked.
+func TestAgentEditThroughALinkIsJudgedWhereItResolves(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No lock file in a.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [a/x.lock]\n")
+	os.MkdirAll(filepath.Join(tr.root, ".hindsight", "state", "sessions"), 0o700)
+	os.Symlink(".hindsight/state/sessions", filepath.Join(tr.root, "lnk"))
+	os.MkdirAll(filepath.Join(tr.root, "a", "b"), 0o755)
+	os.Symlink("a/b", filepath.Join(tr.root, "deep"))
+	probe := filepath.Join(tr.root, "lnk") + "/../probe"
+	if err := os.WriteFile(probe, nil, 0o600); err != nil || !fileExists(filepath.Join(tr.root, ".hindsight", "state", "probe")) {
+		t.Fatalf("positive control: the OS writes lnk/../probe into .hindsight/state: %v", err)
+	}
+	os.Remove(filepath.Join(tr.root, ".hindsight", "state", "probe"))
+	write := func(p string) (int, string) {
+		in, _ := json.Marshal(map[string]string{"file_path": p, "content": "x"})
+		return preToolUse(tr, "Write", string(in))
+	}
+	for _, p := range []string{filepath.Join(tr.root, "lnk") + "/../allowances.jsonl", "lnk/../allowances.jsonl"} {
+		if code, se := write(p); code != 2 || !strings.Contains(se, ".hindsight/state") {
+			t.Errorf("a write to %s: exit %d, want 2 with the state message:\n%s", p, code, se)
+		}
+	}
+	if code, se := write("deep/../x.lock"); code != 2 || !strings.Contains(se, "L-001") {
+		t.Errorf("a write to deep/../x.lock (a/x.lock): exit %d, want 2 with L-001:\n%s", code, se)
+	}
+	// Outside the repo: the allow key, not made yet, reached from a folder next to it.
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	keyDir := filepath.Dir(allowKeyPath())
+	os.MkdirAll(filepath.Join(keyDir, "sub"), 0o700)
+	os.Symlink(filepath.Join(keyDir, "sub"), filepath.Join(tr.root, "k"))
+	if code, se := write(filepath.Join(tr.root, "k") + "/../allow.key"); code != 2 || !strings.Contains(se, ".hindsight/state") {
+		t.Errorf("a write to k/../allow.key: exit %d, want 2 with the state message:\n%s", code, se)
+	}
+}
+
+// A hooks folder refusal keeps the path raw until its line is printed, so status and install
+// show a repo folder name with a tab escaped once (\t, not \\t).
+func TestHooksStatusLinkNameEscapedOnce(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r\tx")
+	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+	os.Symlink("../../scripts/pre-commit", filepath.Join(dir, ".git", "hooks", "pre-commit"))
+	for _, args := range [][]string{{"status"}, {"install", "pre-commit"}} {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input", "hooks"}, args...), &out, &errb)
+		if s := out.String() + errb.String(); code != 0 || !strings.Contains(s, `r\tx/.git/hooks/pre-commit is a link`) || strings.Contains(s, `r\\tx`) {
+			t.Errorf("hs hooks %v: exit %d, want the link named with its tab escaped once:\n%s", args, code, s)
+		}
 	}
 }
 

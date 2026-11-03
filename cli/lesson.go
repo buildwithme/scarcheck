@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -156,10 +157,10 @@ func parseLesson(path string, data []byte) (*Lesson, error) {
 	dec := yaml.NewDecoder(strings.NewReader(fm))
 	dec.KnownFields(true)
 	if err := dec.Decode(&l); err != nil {
-		return nil, fmt.Errorf("%s: %v", path, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if !idRe.MatchString(l.ID) {
-		return nil, fmt.Errorf("%s: id %q is not like L-142", path, l.ID)
+		return nil, fmt.Errorf("%s: id \"%s\" is not like L-142", path, l.ID)
 	}
 	if strings.TrimSpace(l.Rule) == "" {
 		return nil, fmt.Errorf("%s: rule is empty", path)
@@ -167,7 +168,7 @@ func parseLesson(path string, data []byte) (*Lesson, error) {
 	switch l.Status {
 	case "verified", "draft", "archived":
 	default:
-		return nil, fmt.Errorf("%s: status %q must be verified, draft or archived", path, l.Status)
+		return nil, fmt.Errorf("%s: status \"%s\" must be verified, draft or archived", path, l.Status)
 	}
 	for i, c := range append(append([]Check{}, l.Checks...), l.ProposedChecks...) {
 		if err := c.validate(); err != nil {
@@ -196,7 +197,7 @@ func (c Check) validate() error {
 	for _, re := range []string{c.Grep, c.BlockCommand} {
 		if re != "" {
 			if _, err := regexp.Compile(re); err != nil {
-				return fmt.Errorf("bad regex %q: %v", re, err)
+				return fmt.Errorf("bad regex \"%s\": %v", re, err)
 			}
 		}
 	}
@@ -255,7 +256,17 @@ func relTo(root, p string) string {
 }
 
 func lessonErr(err error) *HSError {
-	return &HSError{Code: "HS030", Exit: 2, Message: "A lesson file does not parse", Why: visible(err.Error()),
+	why := visible(err.Error())
+	// A YAML type error lists one problem per line: each line is escaped on its own and keeps it.
+	var te *yaml.TypeError
+	if errors.As(err, &te) {
+		ls := make([]string, len(te.Errors))
+		for i, e := range te.Errors {
+			ls[i] = visible(e)
+		}
+		why = visible(strings.TrimSuffix(err.Error(), te.Error())) + "yaml: unmarshal errors:\n  " + strings.Join(ls, "\n  ")
+	}
+	return &HSError{Code: "HS030", Exit: 2, Message: "A lesson file does not parse", Why: why,
 		Fix: []string{"Fix the front matter in that file, then run this again"}}
 }
 
@@ -435,7 +446,7 @@ func findLesson(ls []*Lesson, id string, r *Repo) (*Lesson, *HSError) {
 			return l, nil
 		}
 	}
-	e := &HSError{Code: "HS013", Exit: 2, Message: "No lesson " + id + " in " + r.Cfg.Repo}
+	e := &HSError{Code: "HS013", Exit: 2, Message: "No lesson " + visible(id) + " in " + visible(r.Cfg.Repo)}
 	if len(ls) == 0 {
 		e.Why = "This repo has no lessons yet."
 		e.Fix = []string{"hs learn --from-commit <sha> records the first one"}

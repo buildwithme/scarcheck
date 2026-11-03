@@ -66,7 +66,7 @@ type foundRepo struct {
 }
 
 // refuseRepo is HS002 with a reason that names a file. The reason can hold names the repo chose,
-// so it is shown with visible escapes.
+// so it is escaped here (visible): callers pass it raw.
 func refuseRepo(reason string) *HSError {
 	return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not read this repo: " + visible(reason),
 		Why: "Hindsight checks a repo's .git before git runs there, so that git reads only that repo\nand writes nothing outside it.",
@@ -497,7 +497,7 @@ func submoduleWorktreeIsTop(r foundRepo) error {
 		wt = sub(r.gitDir, wt)
 	}
 	if !sameFile(wt, r.top) {
-		return refuseRepo(fmt.Sprintf("the core.worktree of %s is %q, which is not %s", tilde(r.gitDir), v, tilde(r.top)))
+		return refuseRepo(fmt.Sprintf("the core.worktree of %s is \"%s\", which is not %s", tilde(r.gitDir), v, tilde(r.top)))
 	}
 	return nil
 }
@@ -539,7 +539,7 @@ func readPathFile(p, rel, prefix string) (string, error) {
 	}
 	s, ok := strings.CutPrefix(string(b), prefix)
 	if !ok {
-		return "", fmt.Errorf("%s does not start with %q", tilde(p), prefix)
+		return "", fmt.Errorf("%s does not start with \"%s\"", tilde(p), prefix)
 	}
 	s = strings.TrimRight(s, "\r\n")
 	if s == "" || strings.ContainsRune(s, 0) {
@@ -550,7 +550,7 @@ func readPathFile(p, rel, prefix string) (string, error) {
 	}
 	real, err := filepath.EvalSymlinks(s)
 	if err != nil {
-		return "", fmt.Errorf("%s names %q, which cannot be found: %v", tilde(p), s, pathErr(err))
+		return "", fmt.Errorf("%s names \"%s\", which cannot be found: %v", tilde(p), s, pathErr(err))
 	}
 	return real, nil
 }

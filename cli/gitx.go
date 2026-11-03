@@ -50,15 +50,37 @@ var (
 var (
 	gitModeMu    sync.Mutex
 	hookDeadline time.Time // zero outside a hook run
+	hookPaused   bool      // git is being looked up: the hook's clock stands still
 )
 
 // setHookRun starts (or ends) a hook run: from now, all git calls together get hookGitBudget.
 func setHookRun(on bool) {
 	gitModeMu.Lock()
 	defer gitModeMu.Unlock()
-	hookDeadline = time.Time{}
+	hookDeadline, hookPaused = time.Time{}, false
 	if on {
 		hookDeadline = time.Now().Add(hookGitBudget)
+	}
+}
+
+// pauseHookClock stops a hook run's clock while git is looked up, so a slow lookup is not
+// taken for a slow repo; each version check gets its own hookGitBudget meanwhile. resume
+// restarts the clock with the time that was left.
+func pauseHookClock() (resume func()) {
+	gitModeMu.Lock()
+	defer gitModeMu.Unlock()
+	if hookDeadline.IsZero() || hookPaused {
+		return func() {}
+	}
+	left := time.Until(hookDeadline)
+	hookPaused = true
+	return func() {
+		gitModeMu.Lock()
+		defer gitModeMu.Unlock()
+		hookPaused = false
+		if !hookDeadline.IsZero() {
+			hookDeadline = time.Now().Add(left)
+		}
 	}
 }
 
@@ -66,9 +88,9 @@ func setHookRun(on bool) {
 // (repoCheckSlow), so a slow check is not taken for a git that does not answer.
 func hookTimeUp() bool {
 	gitModeMu.Lock()
-	hook := hookDeadline
+	hook, paused := hookDeadline, hookPaused
 	gitModeMu.Unlock()
-	return !hook.IsZero() && !time.Now().Before(hook)
+	return !hook.IsZero() && !paused && !time.Now().Before(hook)
 }
 
 // gitStopped is HS002 for a call the runner stopped at its deadline or its output cap: a fact
@@ -83,10 +105,12 @@ func gitStopped(name, cause string) *HSError {
 // its git calls together ran out, which says nothing about this one call.
 func gitTimeErr(name string, batch bool) *HSError {
 	gitModeMu.Lock()
-	hook := !hookDeadline.IsZero()
+	hook, paused := !hookDeadline.IsZero(), hookPaused
 	gitModeMu.Unlock()
 	d := gitCallTimeout
 	switch {
+	case paused:
+		d = hookGitBudget // the version check's own cap
 	case hook:
 		return gitStopped(name, fmt.Sprintf("the hook's %g s for git ran out", hookGitBudget.Seconds()))
 	case batch:
@@ -113,8 +137,11 @@ func sizeText(n int) string {
 // gitDeadline is when a call starting now must be done, and how long git gets after SIGTERM.
 func gitDeadline(batch bool) (time.Time, time.Duration, error) {
 	gitModeMu.Lock()
-	hook := hookDeadline
+	hook, paused := hookDeadline, hookPaused
 	gitModeMu.Unlock()
+	if paused {
+		return time.Now().Add(hookGitBudget), 500 * time.Millisecond, nil
+	}
 	if !hook.IsZero() {
 		if !time.Now().Before(hook) {
 			return hook, 0, fmt.Errorf("the hook's %s for git is used up", hookGitBudget)
@@ -137,12 +164,16 @@ var (
 	gitBinDone bool
 )
 
-// gitBinary is the git that every call runs, found once per process.
+// gitBinary is the git that every call runs, found once per process, when the first call needs
+// it: a hook outside a repo, or in a repo Go refuses, starts no git. A hook run's clock is paused
+// meanwhile.
 func gitBinary() (string, error) {
 	gitBinMu.Lock()
 	defer gitBinMu.Unlock()
 	if !gitBinDone {
+		resume := pauseHookClock()
 		gitBinPath, gitBinErr = findGit(gitCandidates())
+		resume()
 		gitBinDone = true
 	}
 	return gitBinPath, gitBinErr
@@ -181,7 +212,7 @@ func findGit(cands []string) (string, error) {
 		if why == "" {
 			return real, nil
 		}
-		tried = append(tried, p+": "+why)
+		tried = append(tried, visible(p+": "+why))
 	}
 	return "", &HSError{Code: "HS009", Exit: 3, Message: "No usable git found",
 		Why: "Hindsight runs git only from fixed places it trusts.\n" + strings.Join(tried, "\n"),
@@ -261,12 +292,12 @@ func gitVersionCheck(bin string) string {
 	num, _, _ := strings.Cut(strings.TrimPrefix(v, "git version "), " ")
 	nums := strings.SplitN(num, ".", 3)
 	if !strings.HasPrefix(v, "git version ") || len(nums) < 2 {
-		return fmt.Sprintf("cannot read the version from %q", v)
+		return fmt.Sprintf("cannot read the version from \"%s\"", v)
 	}
 	major, err1 := strconv.Atoi(nums[0])
 	minor, err2 := strconv.Atoi(nums[1])
 	if err1 != nil || err2 != nil {
-		return fmt.Sprintf("cannot read the version from %q", v)
+		return fmt.Sprintf("cannot read the version from \"%s\"", v)
 	}
 	if major < 2 || major == 2 && minor < 31 {
 		return fmt.Sprintf("version %d.%d is older than 2.31", major, minor)
@@ -404,7 +435,7 @@ func gitRepoOf(dir string) (gitRepo, error) {
 	}
 	got := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
 	if len(got) != 3 || slices.Contains(got, "") {
-		return gitRepo{}, fmt.Errorf("git rev-parse: unexpected answer %q", out)
+		return gitRepo{}, fmt.Errorf("git rev-parse: unexpected answer \"%s\"", out)
 	}
 	if !sameFile(got[0], r.top) || !sameFile(got[1], r.gitDir) {
 		return gitRepo{}, refuseRepo(fmt.Sprintf("git names the top level %s and the git dir %s, not the ones Hindsight checked", tilde(got[0]), tilde(got[1])))
@@ -502,7 +533,7 @@ func parseRepoConfig(out []byte) (repoConfig, error) {
 func configOutside(dir, origin, common string) string {
 	p, ok := strings.CutPrefix(origin, "file:")
 	if !ok {
-		return fmt.Sprintf("its git config has settings from %q, not from a file in its git dir", origin)
+		return fmt.Sprintf("its git config has settings from \"%s\", not from a file in its git dir", origin)
 	}
 	if !strings.HasPrefix(p, "/") {
 		p = sub(dir, p)
@@ -585,7 +616,7 @@ func stagedIndexErr(dir string) *HSError {
 		return nil // openRepo already answered for this folder
 	}
 	if ix := gitIndexOf(r); ix.err != nil {
-		return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight cannot read the index git is committing: " + ix.err.Error(),
+		return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight cannot read the index git is committing: " + visible(ix.err.Error()),
 			Why: "The pre-commit check reads the files git is about to commit.", Fix: []string{"Commit without a custom GIT_INDEX_FILE"}}
 	}
 	return nil
@@ -619,7 +650,7 @@ func gitAllowed(args []string) error {
 	sub := args[0]
 	opts, ok := gitOptions[sub]
 	if !ok {
-		return fmt.Errorf("git %q is not a call hs makes", sub)
+		return fmt.Errorf("git \"%s\" is not a call hs makes", sub)
 	}
 	var plain []string
 	modes, dashdash := 0, false
@@ -633,7 +664,7 @@ func gitAllowed(args []string) error {
 				p, wild := strings.CutSuffix(o, "*")
 				return a == o || wild && strings.HasPrefix(a, p)
 			}) {
-				return fmt.Errorf("git %s: option %q is not allowed", sub, a)
+				return fmt.Errorf("git %s: option \"%s\" is not allowed", sub, a)
 			}
 			if sub == "config" && slices.Contains(configModes, a) {
 				modes++
@@ -643,7 +674,7 @@ func gitAllowed(args []string) error {
 		// A .. segment (sub/../../x) reaches outside the repo; a range A..B is one segment and passes.
 		if strings.HasPrefix(a, "/") || strings.HasPrefix(a, ".") || slices.Contains(strings.Split(a, "/"), "..") ||
 			strings.ContainsFunc(a, func(r rune) bool { return r <= ' ' || r == 0x7f || r >= 0x80 && r < 0xa0 }) {
-			return fmt.Errorf("git %s: argument %q is not allowed", sub, a)
+			return fmt.Errorf("git %s: argument \"%s\" is not allowed", sub, a)
 		}
 		plain = append(plain, a)
 	}
@@ -955,10 +986,10 @@ func (c *capBuffer) overCap() bool {
 	return c.over
 }
 
-// cleanStderr puts git's message on one line and shows its control and hidden characters as
-// escapes (visible): it can quote names the repo chose.
+// cleanStderr puts git's message on one line. It stays raw in the error: it can quote names the
+// repo chose, so the message built from that error escapes it (visible).
 func cleanStderr(b []byte) string {
-	return visible(strings.TrimSpace(strings.NewReplacer("\n", " ", "\t", " ", "\r", " ").Replace(string(b))))
+	return strings.TrimSpace(strings.NewReplacer("\n", " ", "\t", " ", "\r", " ").Replace(string(b)))
 }
 
 // --- the batch reader's process ---
@@ -1033,14 +1064,14 @@ var errObjectTooBig = errors.New("too big to read")
 // passed, it returns that error.
 func (b *gitBatch) read(obj string) ([]byte, error) {
 	if !fullObjectID.MatchString(obj) {
-		return nil, fmt.Errorf("git cat-file --batch: %q is not a full object id", obj)
+		return nil, fmt.Errorf("git cat-file --batch: \"%s\" is not a full object id", obj)
 	}
 	if _, err := io.WriteString(b.in, obj+"\n"); err != nil {
 		return nil, b.fail(err)
 	}
 	header, err := b.out.ReadString('\n')
 	if err != nil {
-		return nil, b.fail(fmt.Errorf("git cat-file --batch: %v %s", err, cleanStderr(b.errb.bytes())))
+		return nil, b.fail(err)
 	}
 	f := strings.Fields(header)
 	if len(f) != 3 {
@@ -1064,7 +1095,8 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 }
 
 // fail ends a stream that is out of step, and returns the memory guard's error when it killed
-// git, the deadline's when it passed, or err.
+// git, the deadline's when it passed, or else HS002 with err: git stopped on its own halfway
+// through an answer (a broken object, a git killed from outside), a fact about this repo.
 func (b *gitBatch) fail(err error) error {
 	b.broken = true
 	if kerr := b.stop(); kerr != nil {
@@ -1073,7 +1105,9 @@ func (b *gitBatch) fail(err error) error {
 	if errors.Is(b.ctx.Err(), context.DeadlineExceeded) {
 		return gitTimeErr("git cat-file --batch", true)
 	}
-	return err
+	return &HSError{Code: "HS002", Exit: 3, Message: "git stopped halfway through a file in this repo",
+		Why: visible(strings.TrimSpace("git cat-file --batch: " + err.Error() + " " + cleanStderr(b.errb.bytes()))),
+		Fix: []string{"Look for a broken object with git fsck, or try again"}}
 }
 
 // stop ends git once (stdin closed, then Wait) and the memory watch with it. It returns the
@@ -1260,11 +1294,11 @@ func parseProcStatus(b []byte) (uint64, error) {
 			continue
 		}
 		if len(f) != 2 || f[1] != "kB" {
-			return 0, fmt.Errorf("/proc status: cannot read %q", ln)
+			return 0, fmt.Errorf("/proc status: cannot read \"%s\"", ln)
 		}
 		kb, err := strconv.ParseUint(f[0], 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("/proc status: cannot read %q", ln)
+			return 0, fmt.Errorf("/proc status: cannot read \"%s\"", ln)
 		}
 		v[key] = kb << 10
 	}

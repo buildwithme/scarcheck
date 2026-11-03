@@ -111,10 +111,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		}
 	}
 	hookCall = name == "hook"
-	if hookCall {
-		gitBinary() // found before the hook's clock starts, so a slow search is not taken for no git
-	}
-	setHookRun(hookCall)
+	setHookRun(hookCall) // git is looked up only when a hook needs it, with this clock paused (gitBinary)
 	defer setHookRun(false)
 	if name == "version" {
 		fmt.Fprintf(stdout, "hindsight %s\n", version)

@@ -72,7 +72,7 @@ func gitRoot(dir string) (string, error) {
 }
 
 func errNotGit(dir string) *HSError {
-	return &HSError{Code: "HS002", Exit: 3, Message: tilde(dir) + " is not inside a git repository",
+	return &HSError{Code: "HS002", Exit: 3, Message: visible(tilde(dir)) + " is not inside a git repository",
 		Why: "Hindsight keeps lessons next to your code and checks them against\ngit history, so it needs a repository.",
 		Fix: []string{"git init first, or run it inside a repo, or pass -C <dir>"}}
 }
@@ -117,7 +117,7 @@ func openRepo(dir string) (*Repo, *HSError) {
 		// Decoding the local file over the shared one overrides only the keys it sets.
 		if _, err := toml.DecodeFile(p, &r.Cfg); err != nil {
 			return nil, &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " does not parse",
-				Why: err.Error(), Fix: []string{"Fix that line, then run this again"}}
+				Why: visible(err.Error()), Fix: []string{"Fix that line, then run this again"}}
 		}
 	}
 	// agent_allow is a team decision: only the committed file, where a change shows in review, sets it.
@@ -251,13 +251,16 @@ func stateLink(path string) error {
 }
 
 // resolveLink returns the file p names, every link resolved as the OS resolves it: a ".." after a
-// link goes up from where the link points, not from the text before it. A part that does not
-// exist yet (a file about to be written, a dangling link's target) is joined back on its parent's
-// resolved path.
+// link goes up from where the link points, not from the text before it, in p as in a link's
+// target. A part that does not exist yet (a file about to be written, a dangling link's target)
+// is joined back on its parent's resolved path.
 func resolveLink(p string) (string, error) {
-	p, err := filepath.Abs(p)
-	if err != nil {
-		return "", err
+	if !strings.HasPrefix(p, "/") {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		p = wd + "/" + p // not filepath.Abs, which would apply ".." before the links
 	}
 	rest := ""
 	for hops := 0; ; {
@@ -423,7 +426,7 @@ func (o *objTree) Read(p string) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 	if !fullObjectID.MatchString(obj) {
-		return nil, fmt.Errorf("git cat-file --batch: %q is not a full object id", obj)
+		return nil, fmt.Errorf("git cat-file --batch: \"%s\" is not a full object id", obj)
 	}
 	if o.batch == nil {
 		b, err := startGitBatch(o.root)
@@ -524,7 +527,7 @@ func resolveCommit(root, ref string) (string, *HSError) {
 		if s, _ := git(root, "rev-parse", "--is-shallow-repository"); s == "true" {
 			why = "The checkout is shallow, so older commits are missing."
 		}
-		return "", &HSError{Code: "HS012", Exit: 2, Message: "Cannot find " + ref + " in this clone", Why: why,
+		return "", &HSError{Code: "HS012", Exit: 2, Message: "Cannot find " + visible(ref) + " in this clone", Why: why,
 			Fix: []string{"git fetch, or check the sha; in CI set fetch-depth: 0"}}
 	}
 	return sha, nil
@@ -566,15 +569,23 @@ func nextLessonNumber(r *Repo) int {
 }
 
 // insideRoot resolves p (resolveLink) and reports whether the file it names is root or below it,
-// judged by os.SameFile on each folder above it, not by text. Callers read and write the
-// returned path, never p.
+// judged by os.SameFile on each folder above it, not by text, and not in the repo's git dir.
+// Callers read and write the returned path, never p.
 func insideRoot(root, p string) (string, bool) {
 	real, err := resolveLink(p)
-	return real, err == nil && within(real, root)
+	return real, err == nil && within(real, root) && !inGitDir(root, real)
+}
+
+// inGitDir: real lies in the git dir or common dir of the repo at root, which git owns: a link
+// there would let hs write git's config or a hook git runs. The repo is the one the command
+// opened (gitRepoOf answers from its cache); outside a repo nothing is in a git dir.
+func inGitDir(root, real string) bool {
+	r, err := gitRepoOf(root)
+	return err == nil && (within(real, r.gitDir) || within(real, r.common))
 }
 
 // repoFile is insideRoot that refuses: a committed link must not let hs read or change a file
-// elsewhere on the machine. name is how the message shows p.
+// elsewhere on the machine, or in the repo's git dir. name is how the message shows p.
 func repoFile(root, p, name string) (string, *HSError) {
 	real, err := resolveLink(p)
 	if err != nil {
@@ -582,6 +593,10 @@ func repoFile(root, p, name string) (string, *HSError) {
 	}
 	if !within(real, root) {
 		return "", outsideRepoErr(name, real)
+	}
+	if inGitDir(root, real) {
+		return "", &HSError{Code: "HS020", Exit: 1, Message: visible(name) + " links into the repo's git folder, so it was not changed",
+			Why: "It points to " + visible(tilde(real)) + ".", Fix: []string{"Replace the link with a file, or point it at a file in the work tree"}}
 	}
 	return real, nil
 }

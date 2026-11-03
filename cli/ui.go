@@ -218,46 +218,28 @@ func (u *UI) Hint(format string, a ...any) {
 	u.Line("%s %s", u.sym("›"), fmt.Sprintf(format, a...))
 }
 
-// shown drops control and hidden characters (hiddenRune) but newline and tab, for the warnings
-// --json lists. The terminal gets visible instead.
-func shown(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r != '\n' && hiddenRune(r) {
-			return -1
-		}
-		return r
-	}, s)
-}
+// Text a repo chose is escaped once, where the message or line is built, with one of two
+// helpers; the printers (PrintError, Warn, --json) print what they get. An error value keeps
+// the raw text (git's stderr too) until a message is built from it.
 
-// visible shows text a repo chose (a path, a ref or file name, a commit subject, a config value,
-// git's stderr) with each control or hidden character written as an escape: \n, \r, \t, \x1b for
-// C0, DEL and C1, \u200b for format and other hidden or blank characters (hiddenRune,
-// blankRune), \xff for a byte that is not UTF-8, and \\ for a backslash, so a typed "\u200b" is
-// not taken for the character. So it cannot drive the terminal or start a line, and no character
-// goes missing. Apply it once: a second pass doubles each backslash.
+// visible shows a name or path a repo chose (a file, ref, folder or branch name, a link target,
+// a config value, git's stderr) with each control or hidden character written as an escape: \n,
+// \r, \t, \x1b for C0, DEL and C1, \u200b for format and other hidden or blank characters
+// (hiddenRune, blankRune), \xff for a byte that is not UTF-8, and \\ for a backslash, so a typed
+// "\u200b" is not taken for the character. So it cannot drive the terminal or start a line, and
+// no character goes missing. Apply it once: a second pass doubles each backslash.
 func visible(s string) string { return escapeHidden(s, false, true) }
 
-// visibleSource is visible for a source line, where a tab stays a tab and a backslash stays one.
+// visibleSource is visible for code-like text (a source line, a check pattern or command, a
+// guard's Instead, a rule or other lesson text): a tab stays a tab and a backslash stays one, so
+// a pattern or command shows as written.
 func visibleSource(s string) string { return escapeHidden(s, true, false) }
-
-// guarded is what PrintError and Warn apply to every line: text built without visible still
-// cannot drive the terminal, and text built with it shows unchanged (a backslash is left alone).
-func guarded(s string) string { return escapeHidden(s, false, false) }
 
 // blankRune: characters a terminal draws as nothing that hiddenRune, which the server shares,
 // lets through: Hangul fillers, the Braille blank, Mongolian variation selectors and the other
 // default-ignorable code points.
 func blankRune(r rune) bool {
 	return r == 0x2800 || r >= 0x180b && r <= 0x180f || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
-}
-
-// visibleLines is visible for each line of multi-line text, like an error's Why.
-func visibleLines(s string) string {
-	ls := strings.Split(s, "\n")
-	for i, l := range ls {
-		ls[i] = visible(l)
-	}
-	return strings.Join(ls, "\n")
 }
 
 func escapeHidden(s string, tabs, backslash bool) string {
@@ -292,18 +274,15 @@ func escapeHidden(s string, tabs, backslash bool) string {
 }
 
 // Warn prints a ! line on stderr; -q keeps it (only --json drops it, which lists warnings).
+// Repo text in headline and why is escaped where they are built.
 func (u *UI) Warn(headline, why string) {
-	u.warnings = append(u.warnings, shown(headline))
+	u.warnings = append(u.warnings, headline)
 	if u.json {
 		return
 	}
-	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+guarded(headline)))
+	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+headline))
 	if why != "" {
-		ls := strings.Split(why, "\n")
-		for i, l := range ls {
-			ls[i] = guarded(l)
-		}
-		fmt.Fprintln(u.err, u.text("  "+strings.Join(ls, "\n")))
+		fmt.Fprintln(u.err, u.text("  "+why))
 	}
 }
 
@@ -323,24 +302,24 @@ func (u *UI) PrintError(e *HSError) {
 	if u.json {
 		return
 	}
-	// Only Why may hold more than one line; a newline anywhere else is shown as \n. Repo text in a
-	// Why is escaped (visible) where the Why is built, so it cannot add a line.
+	// Only Why may hold more than one line. Repo text in any part is escaped where the error is
+	// built, so it cannot add a line.
 	w := u.err
-	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(guarded(e.Message))))
+	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(e.Message)))
 	for _, l := range strings.Split(e.Why, "\n") {
 		if l != "" {
-			fmt.Fprintln(w, u.text("  "+guarded(l)))
+			fmt.Fprintln(w, u.text("  "+l))
 		}
 	}
 	for _, f := range e.Fix {
-		fmt.Fprintln(w, u.text(u.sym("›")+" "+guarded(f)))
+		fmt.Fprintln(w, u.text(u.sym("›")+" "+f))
 	}
 	if e.Code == "" {
 		return
 	}
 	ref := fmt.Sprintf("%s · exit %d", e.Code, e.Exit)
 	if e.Note != "" {
-		ref = guarded(e.Note) + " · " + ref
+		ref = e.Note + " · " + ref
 	}
 	fmt.Fprintln(w, u.text("  "+u.dim(ref)))
 }

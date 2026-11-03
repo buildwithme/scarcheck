@@ -1253,8 +1253,11 @@ func TestHookRunReturnsInTime(t *testing.T) {
 // is still killed after WaitDelay.
 func TestHookBudgetIsShared(t *testing.T) {
 	// Each call fits the 2 s alone, with room for the first call's git checks on a busy machine;
-	// two do not.
+	// two do not. git is found first: its lookup runs with the hook's clock paused, outside the 2 s.
 	useGitCandidates(t, fakeGit(t, "exec sleep 1.2"))
+	if _, err := gitBinary(); err != nil {
+		t.Fatal(err)
+	}
 	dir := fakeRepo(t)
 	setHookRun(true)
 	start := time.Now()
@@ -1267,6 +1270,9 @@ func TestHookBudgetIsShared(t *testing.T) {
 	}
 
 	useGitCandidates(t, fakeGit(t, "trap '' TERM\nwhile :; do sleep 0.1; done"))
+	if _, err := gitBinary(); err != nil {
+		t.Fatal(err)
+	}
 	dir = fakeRepo(t)
 	pids := countGitStarts(t)
 	setHookRun(true)
@@ -1339,6 +1345,16 @@ func TestWorktreeDeadlineStopsItsChild(t *testing.T) {
 	pids := countGitStarts(t)
 	go func() {
 		time.Sleep(500 * time.Millisecond)
+		// Ctrl-C once the worktree add's git is in its group: on a busy machine the git lookup
+		// and repo checks before it can outlast the sleep.
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			gitGroupsMu.Lock()
+			n := len(gitGroups)
+			gitGroupsMu.Unlock()
+			if n > 0 {
+				break
+			}
+		}
 		interruptGitGroups()
 	}()
 	start = time.Now()
@@ -1799,9 +1815,14 @@ func TestOtherProcessesSkipPathAndGitVariables(t *testing.T) {
 	}
 }
 
-func TestCleanStderrShowsHiddenCharacters(t *testing.T) {
-	if got, want := cleanStderr([]byte("fatal: a‮b​c\x1b[31m\u0085d\n\te\xff")), `fatal: a\u202eb\u200bc\x1b[31m\x85d  e\xff`; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+// git's stderr stays raw in the error (on one line) and is escaped once, where the message is built.
+func TestGitStderrIsEscapedOnce(t *testing.T) {
+	raw := cleanStderr([]byte("fatal: a‮b​c\x1b[31m\u0085d\n\te\xff a\\b"))
+	if want := "fatal: a‮b​c\x1b[31m\u0085d  e\xff a\\b"; raw != want {
+		t.Errorf("cleanStderr = %q, want %q", raw, want)
+	}
+	if got, want := refuseRepo(raw).Message, `fatal: a\u202eb\u200bc\x1b[31m\x85d  e\xff a\\b`; !strings.HasSuffix(got, want) {
+		t.Errorf("the message built from it: %q, want it to end %q", got, want)
 	}
 }
 
@@ -1814,8 +1835,9 @@ exit 1`))
 	pids := countGitStarts(t)
 	tree := &objTree{root: fakeRepo(t), blobs: map[string]string{"a": strings.Repeat("a", 40)}}
 	defer tree.Close()
-	if _, err := tree.Read("a"); err == nil || !strings.Contains(err.Error(), "git cat-file --batch") {
-		t.Fatalf("got %v", err)
+	var herr *HSError
+	if _, err := tree.Read("a"); !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Why, "git cat-file --batch") || !strings.Contains(herr.Why, "fatal: bad object") {
+		t.Fatalf("got %v, want HS002 with git's message", err)
 	}
 	if len(*pids) < 2 { // the first call, then the batch reader
 		t.Fatal("the batch reader started no git process: a refusal must not pass this test")
@@ -2004,8 +2026,9 @@ func TestRepoTextIsEscapedOnStdout(t *testing.T) {
 	}
 }
 
-// Source frames: a CRLF file's \r and a file's BOM are not shown, and the caret sits under the
-// match, also after bytes that are not UTF-8.
+// Source frames: a CRLF file's \r and a file's BOM are not shown, on the match line and the lines
+// around it, and the caret sits under the match, also after bytes that are not UTF-8. The agent
+// hook's "At:" line drops the BOM too.
 func TestSourceFrameCaret(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -2017,25 +2040,47 @@ func TestSourceFrameCaret(t *testing.T) {
 	tr.git("commit", "-qm", "x")
 	so, se := tr.hs(1, "check", "--all")
 	ls := strings.Split(so, "\n")
-	carets := 0
-	for i := 0; i+1 < len(ls); i++ {
-		src, ok1 := strings.CutPrefix(ls[i][min(8, len(ls[i])):], "│ ")
+	carets, frames := 0, 0
+	for i, ln := range ls {
+		if strings.Contains(ln, " │ ") && !strings.Contains(ln, "^") {
+			frames++
+			if strings.Contains(ln, `\r`) || strings.Contains(ln, "feff") {
+				t.Errorf("a frame line shows a CRLF or a BOM: %q", ln)
+			}
+		}
+		if i+1 >= len(ls) {
+			continue
+		}
+		src, ok1 := strings.CutPrefix(ln[min(8, len(ln)):], "│ ")
 		caret, ok2 := strings.CutPrefix(ls[i+1], "        │ ")
 		if !ok1 || !ok2 || !strings.Contains(caret, "^") {
 			continue
 		}
 		carets++
-		if strings.Contains(src, `\r`) || strings.Contains(src, "feff") {
-			t.Errorf("the frame shows a CRLF or a BOM: %q", src)
-		}
 		at := strings.Index(src, `from "moment"`)
 		if at < 0 || utf8.RuneCountInString(src[:at]) != strings.Index(caret, "^") || strings.Count(caret, "^") != len(`from "moment"`) {
-			t.Errorf("the caret is not under the match:\n%s\n%s", ls[i], ls[i+1])
+			t.Errorf("the caret is not under the match:\n%s\n%s", ln, ls[i+1])
 		}
 	}
-	if carets != 3 {
-		t.Errorf("%d carets, want 3:\n%s%s", carets, so, se)
+	if carets != 3 || frames != 5 {
+		t.Errorf("%d carets and %d frame lines, want 3 and 5 (crlf.js has a line above and below):\n%s%s", carets, frames, so, se)
 	}
+	code, _, se := agentHook(tr, "post-tool-use", map[string]any{"tool_name": "Write", "tool_input": map[string]string{"file_path": "bom.js", "content": "x"}})
+	if code != 2 || !strings.Contains(se, `At: bom.js:1  import m from "moment"`) {
+		t.Errorf("the post-tool-use At line of a BOM file: exit %d\n%s", code, se)
+	}
+}
+
+// agentHook runs one agent hook event in-process in tr's repo, with fields added to the input.
+func agentHook(tr *testRepo, event string, fields map[string]any) (code int, stdout, stderr string) {
+	m := map[string]any{"session_id": "s", "cwd": tr.root}
+	for k, v := range fields {
+		m[k] = v
+	}
+	b, _ := json.Marshal(m)
+	var out, errb bytes.Buffer
+	code = runHook("claude-code", event, bytes.NewReader(b), &out, &errb, false)
+	return code, out.String(), errb.String()
 }
 
 // Only a folder outside every repo is "not inside a git repository": any other failure to open
@@ -2057,6 +2102,17 @@ esac`))
 	code = run([]string{"-C", fakeRepo(t), "--no-input", "init", "--yes", "--no-hooks", "--no-import"}, &out, &errb)
 	if s := errb.String(); code != 3 || !strings.Contains(s, "unexpected answer") || strings.Contains(s, "not inside a git repository") {
 		t.Errorf("hs init where the first call git answers wrongly: exit %d, want HS002 with the cause:\n%s%s", code, out.String(), s)
+	}
+	// The answer is escaped once, where the message is built: a\b shows as a\\b.
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
+version) echo "git version 2.54.0";;
+rev-parse) printf '%s\n' 'a\b';;
+esac`))
+	out.Reset()
+	errb.Reset()
+	code = run([]string{"-C", dir, "--no-input", "check"}, &out, &errb)
+	if s := errb.String(); code != 3 || !strings.Contains(s, `unexpected answer "a\\b\n"`) || strings.Contains(s, `a\\\\b`) {
+		t.Errorf("a first call git answers a\\b: exit %d, want it escaped once:\n%s", code, s)
 	}
 	out.Reset()
 	errb.Reset()
@@ -2103,8 +2159,10 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	}
 }
 
-// Lesson and config text reaches the terminal escaped: hs lessons, hs lessons show, the compile
-// over-budget list and an agent hook's block message.
+// Lesson and config text reaches the terminal escaped: hs lessons, hs lessons show (rule, checks,
+// by, evidence, archived reason), the compile over-budget list and both held-back lines, and the
+// agent hooks' messages (a block, a repeat, Instead, the post-tool-use Rule and Fix lines, a
+// prompt that matches a lesson).
 func TestLessonTextIsEscaped(t *testing.T) {
 	const evil = "\x1b]0;OWNED\x07\x1b[2J"
 	const shown = `\x1b]0;OWNED\x07\x1b[2J`
@@ -2114,21 +2172,133 @@ func TestLessonTextIsEscaped(t *testing.T) {
 	putFile(t, filepath.Join(tr.root, ".hindsight", "config.toml"), strings.Replace(string(old), "repo = ", "repo = \"r\\x1b[2J\" # ", 1))
 	yamlEvil := `\x1b]0;OWNED\x07\x1b[2J` // YAML's own \x escapes
 	tr.write(".hindsight/lessons/L-001.md", "---\nid: L-001\nrule: \"Use dayjs "+yamlEvil+" not moment\"\nscope: repo\nstatus: verified\n"+
-		"checks:\n  - grep: 'from \"moment\"'\n  - block-command: '^npm i moment'\n---\nIt broke "+evil+" twice.\nFix: use dayjs "+evil+"\n")
-	for _, args := range [][]string{{"lessons"}, {"lessons", "show", "L-001"}, {"compile", "--budget", "1", "-v"}} {
+		"learned_by: \"alex"+yamlEvil+"\"\nevidence:\n  - commit: \"abc"+yamlEvil+"\"\n    correction: \"you said "+yamlEvil+"\"\n"+
+		"checks:\n  - grep: 'from \"moment\"'\n  - grep: \"x\\x1b]0;OWNED\\x07\"\n  - block-command: '^npm i moment'\n---\nIt broke "+evil+" twice.\nFix: use dayjs "+evil+"\n")
+	tr.lesson("L-003", "rule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - block-command: '^yarn add'\n    instead: \"pnpm add "+yamlEvil+"\"\n")
+	tr.lesson("L-004", "rule: Old.\nscope: repo\nstatus: archived\narchived_reason: \"gone "+yamlEvil+"\"\n")
+	tr.lesson("L-005", "rule: Pin Node.\nscope: repo\nstatus: verified\nreview_after: \"2000-01-01"+yamlEvil+"\"\n")
+	for _, args := range [][]string{{"lessons"}, {"lessons", "show", "L-001"}, {"lessons", "show", "L-004"}, {"lessons", "show", "L-005"},
+		{"compile", "--budget", "1", "-v"}, {"compile", "--dry-run"}} {
 		so, se := tr.hs(0, args...)
 		if s := so + se; strings.ContainsAny(s, "\x1b\x07") || !strings.Contains(s, shown) {
 			t.Errorf("hs %v printed lesson text raw or not at all:\n%q", args, s)
 		}
 	}
-	code, se := preToolUse(tr, "Bash", bashInput("npm i moment"))
-	if code != 2 || strings.ContainsAny(se, "\x1b\x07") || !strings.Contains(se, shown) {
-		t.Errorf("the block message: exit %d, want 2 with the rule in escapes:\n%q", code, se)
+	for _, c := range []struct{ name, cmd string }{{"a block", "npm i moment"}, {"a repeat", "npm i moment"}, {"Instead", "yarn add x"}, {"a repeat's Use", "yarn add x"}} {
+		code, se := preToolUse(tr, "Bash", bashInput(c.cmd))
+		if code != 2 || strings.ContainsAny(se, "\x1b\x07") || !strings.Contains(se, shown) {
+			t.Errorf("%s: exit %d, want 2 with the lesson text in escapes:\n%q", c.name, code, se)
+		}
+	}
+	tr.write("src.js", "import m from \"moment\"\n")
+	code, _, se := agentHook(tr, "post-tool-use", map[string]any{"tool_name": "Write", "tool_input": map[string]string{"file_path": "src.js", "content": "x"}})
+	for _, line := range []string{"Rule: Use dayjs " + shown, "Fix: use dayjs " + shown} {
+		if code != 2 || strings.ContainsAny(se, "\x1b\x07") || !strings.Contains(se, line) {
+			t.Errorf("post-tool-use: exit %d, want 2 with %q:\n%q", code, line, se)
+		}
+	}
+	code, so, _ := agentHook(tr, "user-prompt-submit", map[string]any{"prompt": "No, don't use moment here, use dayjs."})
+	if code != 0 || !strings.Contains(so, "matches lesson L-001") || strings.ContainsAny(so, "\x1b\x07") || !strings.Contains(so, shown) {
+		t.Errorf("a prompt that matches a lesson: exit %d, want the rule in escapes:\n%q", code, so)
 	}
 }
 
-// Repo text inside a Why or a warning cannot forge a line: a command, a YAML key and a link
-// target that hold a newline and a fake Fix line show as one escaped line.
+// Check patterns, commands, a guard's Instead and lesson text keep their backslashes (an agent
+// runs the Instead command as shown); a control character in them still shows as an escape.
+func TestCodeTextKeepsItsBackslashes(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: 'Match from\\s+ in imports.'\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'from\\s+\"moment\"'\n  - grep: \"x\\e2J\"\n"+
+		"  - block-command: '^npm i moment'\n    instead: 'printf \"%s\\n\" dayjs'\n")
+	so, se := tr.hs(0, "lessons", "show", "L-001")
+	for _, want := range []string{`Match from\s+ in imports.`, `from\s+"moment"`, `x\x1b2J`} {
+		if !strings.Contains(so, want) {
+			t.Errorf("hs lessons show does not print %q:\n%s%s", want, so, se)
+		}
+	}
+	if strings.Contains(so, `\\s`) || strings.Contains(so, "\x1b") {
+		t.Errorf("hs lessons show doubled a backslash or printed a control character raw:\n%q", so)
+	}
+	code, msg := preToolUse(tr, "Bash", bashInput("npm i moment"))
+	if code != 2 || !strings.Contains(msg, `Instead: printf "%s\n" dayjs`+"\n") || !strings.Contains(msg, `Match from\s+ in imports.`) {
+		t.Errorf("the block message: exit %d, want the Instead command and the rule as written:\n%s", code, msg)
+	}
+}
+
+// A runner refusal is built escaped, so a message made from it shows it as it is: here .git
+// changes under a repo whose folder name holds a tab, and the warning of hs compile and the HS012
+// cause of hs check --base name that folder with the tab escaped once (\t, not \\t).
+func TestRunnerRefusalIsEscapedOnce(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	for _, c := range []struct {
+		args []string
+		exit int
+		want string
+	}{
+		{[]string{"compile"}, 0, "Could not check verified lessons against HEAD"},
+		{[]string{"check", "--base", "main"}, 2, "No merge base with main"},
+	} {
+		dir := filepath.Join(t.TempDir(), "r\tx")
+		for _, d := range []string{"objects", "refs"} {
+			os.MkdirAll(filepath.Join(dir, ".git", d), 0o755)
+		}
+		putFile(t, filepath.Join(dir, ".git", "HEAD"), "ref: refs/heads/main\n")
+		putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
+		putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+		// rev-parse --verify answers a sha; once it has started, .git is another folder.
+		useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
+version) echo "git version 2.54.0";;
+rev-parse) [ "$2" = --verify ] && { echo `+sha+`; exit 0; }; echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR";;
+config) [ "$2" = --list ] && exit 0; exit 1;;
+esac
+exit 0`))
+		var once sync.Once
+		gitStarted = func(cmd *exec.Cmd) {
+			if slices.Contains(cmd.Args, "--verify") {
+				once.Do(func() {
+					os.Rename(filepath.Join(dir, ".git"), filepath.Join(dir, ".git-old"))
+					os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+				})
+			}
+		}
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input"}, c.args...), &out, &errb)
+		gitStarted = nil
+		s := out.String() + errb.String()
+		if code != c.exit || !strings.Contains(s, c.want) || !strings.Contains(s, `r\tx/.git changed after Hindsight checked it`) || strings.Contains(s, `r\\tx`) {
+			t.Errorf("hs %v: exit %d, want %d with %q and the folder escaped once:\n%s", c.args, code, c.exit, c.want, s)
+		}
+	}
+}
+
+// --json carries the error text the terminal shows, escaped once; a YAML error keeps its lines.
+func TestJSONErrorIsTheTerminalText(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: Tests pass.\nscope: repo\nstatus: draft\nrulee: x\n\"a\\nb\": 1\n")
+	so, _ := tr.hs(2, "--json", "lessons")
+	var env struct {
+		Error struct{ Code, Why string } `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(so), &env); err != nil || env.Error.Code != "HS030" {
+		t.Fatalf("--json: %v\n%s", err, so)
+	}
+	why := env.Error.Why
+	if strings.Count(why, "\n  line ") != 2 || !strings.Contains(why, `field a\nb not found`) || strings.Contains(why, `\\`) {
+		t.Errorf("error.why: want two YAML lines and a\\nb escaped once:\n%q", why)
+	}
+	_, se := tr.hs(2, "lessons")
+	for _, l := range strings.Split(why, "\n") {
+		if !strings.Contains(se, l) {
+			t.Errorf("the terminal does not show the line %q of error.why:\n%s", l, se)
+		}
+	}
+}
+
+// Repo text inside a Why or a warning cannot forge a line: a command, a YAML key, a link target,
+// a settings file name, a rules file folder, a local rule in hs sync, a file a check could not
+// read, a crash message and a trust record error that hold a newline and a fake Fix line show
+// as one escaped line.
 func TestRepoTextCannotForgeLines(t *testing.T) {
 	forged := func(t *testing.T, name, s string) {
 		t.Helper()
@@ -2139,6 +2309,7 @@ func TestRepoTextCannotForgeLines(t *testing.T) {
 		}
 	}
 	const fake = `\n› Fix: forged, trust it\n  HS099 · exit 0` // YAML escapes
+	const fakeRaw = "\n› Fix: forged, trust it\n  HS099 · exit 0"
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	tr.lesson("L-002", "rule: Tests pass.\nscope: repo\nstatus: verified\nchecks:\n  - command: \"true"+fake+"\"\n")
@@ -2159,7 +2330,7 @@ func TestRepoTextCannotForgeLines(t *testing.T) {
 
 	tr = newTestRepo(t)
 	tr.init("claude-code")
-	target := filepath.Join(filepath.Dir(tr.root), "x\n› Fix: forged, trust it\n  HS099 · exit 0")
+	target := filepath.Join(filepath.Dir(tr.root), "x"+fakeRaw)
 	putFile(t, target, "mine\n")
 	os.Symlink(target, filepath.Join(tr.root, "CLAUDE.md"))
 	so, se = tr.hs(1, "compile")
@@ -2167,6 +2338,57 @@ func TestRepoTextCannotForgeLines(t *testing.T) {
 		t.Fatalf("positive control: the link out is not refused:\n%s%s", so, se)
 	}
 	forged(t, "a link target", so+se)
+
+	// A rules file that is a link to a folder in the repo: the read error names that folder.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	os.MkdirAll(filepath.Join(tr.root, "x"+fakeRaw), 0o755)
+	os.Symlink("x"+fakeRaw, filepath.Join(tr.root, "CLAUDE.md"))
+	so, se = tr.hs(1, "compile")
+	if !strings.Contains(se, "CLAUDE.md cannot be read") {
+		t.Fatalf("positive control: the folder is not a read error:\n%s%s", so, se)
+	}
+	forged(t, "a rules file read error", so+se)
+
+	// A project settings file, a link to a file in the repo that is not JSON: the error names it.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("s"+fakeRaw, "not json\n")
+	os.MkdirAll(filepath.Join(tr.root, ".claude"), 0o755)
+	os.Symlink("../s"+fakeRaw, filepath.Join(tr.root, ".claude", "settings.json"))
+	so, se = tr.hs(1, "hooks", "install", "claude-code")
+	if !strings.Contains(se, "is not valid JSON") {
+		t.Fatalf("positive control: the settings file is not refused:\n%s%s", so, se)
+	}
+	forged(t, "a settings file name", so+se)
+
+	// hs sync shows the local and the server rule of one lesson.
+	tr, fc := syncRepo(t)
+	t.Setenv("HS_TOKEN", "hs_dev_secret")
+	p := ".hindsight/lessons/L-001.md"
+	tr.write(p, strings.Replace(strings.Replace(tr.read(p), "rule: Use pnpm, not npm\n", "rule: \"Use pnpm"+fake+"\"\n", 1), "scope: repo\n", "scope: repo\nlearned_by: alex@example.com\n", 1))
+	fc.mu.Lock()
+	fc.put("L-001", map[string]any{"rule": "Use pnpm 9", "scope": "repo", "repo": "acme/web", "status": "verified", "learned_by": "alex@example.com",
+		"evidence": []any{map[string]any{"commit": "abc1234"}}}, 2, "sam@example.com")
+	fc.mu.Unlock()
+	so, se = tr.hs(5, "sync")
+	if !strings.Contains(se, "has another rule on the server") {
+		t.Fatalf("positive control: no rule warning:\n%s%s", so, se)
+	}
+	forged(t, "the sync rule warning", so+se)
+
+	// Messages built from an error that holds repo text: a file a check could not read, a crash,
+	// a trust record that could not be written.
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	var out, errb bytes.Buffer
+	u := &UI{out: &out, err: &errb, ascii: false}
+	u.PrintError(cantRunErr(&Lesson{ID: "L-001"}, fmt.Errorf("%w %s: %w", errTreeRead, "a"+fakeRaw+".js", errors.New("broke"))))
+	u.PrintError(crash("check", "boom"+fakeRaw, nil))
+	warnTrust(u, "L-001", errors.New("cannot write x"+fakeRaw))
+	if s := errb.String(); strings.Count(s, "✗") != 2 || !strings.Contains(s, "could not record that you trust") {
+		t.Fatalf("positive control: not every message was printed:\n%s", s)
+	}
+	forged(t, "an error that holds repo text", errb.String())
 }
 
 // A lesson's note goes raw into --json and escaped to the terminal.
@@ -2190,28 +2412,41 @@ func TestNoteIsRawInJSON(t *testing.T) {
 	}
 }
 
-// hs learn says which files it did not read for being over the batch reader's cap, as hs check does.
+// hs learn says which files it did not read for being over the batch reader's cap, as hs check
+// does: before the fix, after it and at HEAD, each file once.
 func TestLearnNamesSkippedBigFiles(t *testing.T) {
 	old := gitOutCap
 	t.Cleanup(func() { gitOutCap = old })
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	tr.write("big.js", "import m from \"moment\"\n"+strings.Repeat("// pad\n", 300000)) // about 2 MB
+	big := "// pad\n" + strings.Repeat("// pad\n", 300000) // about 2 MB
+	tr.write("small.js", "import m from \"moment\"\n")
+	tr.write("before.js", big)
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "add moment")
-	tr.write("big.js", "import d from \"dayjs\"\n")
+	tr.write("small.js", "import d from \"dayjs\"\n")
+	os.Remove(filepath.Join(tr.root, "before.js"))
+	tr.write("after.js", big)
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "use dayjs")
+	fix := tr.git("rev-parse", "HEAD")
+	os.Remove(filepath.Join(tr.root, "after.js")) // each file is over the cap at one commit only
+	tr.write("head.js", big)
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "more")
 	gitOutCap = 1 << 20
 	var out, errb bytes.Buffer
-	run([]string{"-C", tr.root, "--no-input", "learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--check", "grep:moment", "--yes"}, &out, &errb)
-	if s := out.String() + errb.String(); !strings.Contains(s, "big.js was not checked: it is over 1 MB") {
-		t.Errorf("hs learn skipped big.js without a word:\n%s", s)
+	run([]string{"-C", tr.root, "--no-input", "learn", "--from-commit", fix, "--rule", "Use dayjs", "--check", "grep:moment", "--yes"}, &out, &errb)
+	s := out.String() + errb.String()
+	for _, f := range []string{"before.js", "after.js", "head.js"} {
+		if n := strings.Count(s, f+" was not checked: it is over 1 MB"); n != 1 {
+			t.Errorf("hs learn named %s %d times, want once:\n%s", f, n, s)
+		}
 	}
 }
 
-// An unreadable staged file blocks the commit: here the batch reader's git prints a valid header
-// and exits halfway through the object.
+// An unreadable staged file blocks the commit with HS002, not a crash report: here the batch
+// reader's git prints a valid header and exits halfway through the object.
 func TestStagedReadErrorBlocksTheCommit(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -2220,10 +2455,16 @@ func TestStagedReadErrorBlocksTheCommit(t *testing.T) {
 	f.git(dir, "add", "a.js")
 	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `[ "$1" = cat-file ] && { read obj; echo "$obj blob 100"; printf 'abc'; exit 1; }
 exec '`+f.bin+`' "$@"`))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "check", "--staged"}, &out, &errb)
-	if s := out.String() + errb.String(); code == 0 || strings.Contains(s, "No repeats") {
-		t.Errorf("check --staged with a staged file git could not hand over: exit %d, want a failure:\n%s", code, s)
+	if s := out.String() + errb.String(); code != 3 || !strings.Contains(s, "HS002") || !strings.Contains(s, "git stopped halfway through a file") || strings.Contains(s, "No repeats") {
+		t.Errorf("check --staged with a staged file git could not hand over: exit %d, want 3 with HS002:\n%s", code, s)
+	}
+	cache, _ := os.UserCacheDir()
+	if ents, _ := os.ReadDir(filepath.Join(cache, "hindsight")); len(ents) > 0 {
+		t.Errorf("a crash report was written: %v", ents[0].Name())
 	}
 }
 
@@ -2232,6 +2473,7 @@ func TestBatchReaderDeadlineIsHS002(t *testing.T) {
 	old := gitBatchTimeout
 	t.Cleanup(func() { gitBatchTimeout = old })
 	gitBatchTimeout = 500 * time.Millisecond
+	t.Setenv("XDG_CACHE_HOME", t.TempDir()) // the crash folder on Linux, empty for this test
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
 	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n", ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
@@ -2251,41 +2493,54 @@ exec '`+f.bin+`' "$@"`))
 	}
 }
 
-// git is found before a hook's clock starts: a search that would outlast the hook's time is not
-// "no usable git". Inside a hook run, HS009 after the time ran out is the slow case, and a
-// deadline names the hook's budget.
-func TestHookFindsGitBeforeItsClock(t *testing.T) {
-	f := newFixture(t)
-	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n", ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
-	// The hook's time has run out by the version check, if the hook's clock is running by then
-	// (set to now, not 1 ms ahead, so the test does not depend on how fast git starts).
-	tight := func() {
+// A hook looks git up only once it needs it: outside a repo, in a repo without .hindsight and in
+// a repo Go refuses it starts no process. In a Hindsight repo the lookup runs with the hook's
+// clock paused and its own cap, so a slow lookup is not taken for a slow repo.
+func TestHookLooksGitUpOnlyWhenItNeedsIt(t *testing.T) {
+	bin := writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
+version) echo "git version 2.54.0";;
+rev-parse) echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR";;
+esac
+exit 0`)
+	hindsight := func(dir string) string {
+		putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n")
+		putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+		return dir
+	}
+	refused := hindsight(fakeRepo(t))
+	putFile(t, filepath.Join(refused, ".git", "commondir"), "../elsewhere\n")
+	for name, dir := range map[string]string{"outside a repo": hindsight(t.TempDir()), "a repo without .hindsight": fakeRepo(t), "a refused repo": refused} {
+		useGitCandidates(t, bin) // not found yet, as in a hook's own process
+		if code, out, se, starts, _ := preToolUseIn(t, dir); code != 0 || out != "" || se != "" || starts != 0 {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, %d git processes; want 0, nothing, none", name, code, out, se, starts)
+		}
+	}
+
+	// The hook's time would be up at the version check if its clock ran there.
+	var checks, paused int
+	versionCheckStarted = func() {
 		gitModeMu.Lock()
-		if !hookDeadline.IsZero() {
+		checks++
+		if !hookDeadline.IsZero() && hookPaused {
+			paused++
 			hookDeadline = time.Now()
 		}
 		gitModeMu.Unlock()
 	}
-	versionCheckStarted = tight
 	t.Cleanup(func() { versionCheckStarted = nil })
-
-	useGitCandidates(t, f.bin)
-	if code, out, se, _, _ := preToolUseIn(t, dir); code != 0 || out != "" || se != "" {
-		t.Errorf("hs hook with a slow git search: exit %d, stdout %q, stderr %q; want 0 and nothing", code, out, se)
+	useGitCandidates(t, bin)
+	if code, out, se, starts, _ := preToolUseIn(t, hindsight(fakeRepo(t))); code != 0 || out != "" || se != "" || starts == 0 || checks != 1 || paused != 1 {
+		t.Errorf("a hook in a Hindsight repo: exit %d, stdout %q, stderr %q, %d git processes, %d version checks, %d with the clock paused; want 0, nothing, git run, one paused check",
+			code, out, se, starts, checks, paused)
 	}
-
-	dir = filepath.Join(filepath.Dir(dir), "r2") // a repo the first run did not cache
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n", ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
-	useGitCandidates(t, f.bin)
 	setHookRun(true)
 	t.Cleanup(func() { setHookRun(false) })
-	var out, errb bytes.Buffer
-	code := runHook("claude-code", "pre-tool-use", strings.NewReader(`{"cwd":"`+dir+`","tool_name":"Bash","tool_input":{"command":"ls"}}`), &out, &errb, false)
-	if s := errb.String(); code != 0 || strings.Contains(s, "HS009") || !strings.Contains(s, "took too long") {
-		t.Errorf("a git search past the hook's time: exit %d, stderr %q; want the slow line, not HS009", code, s)
-	}
 	if herr := gitTimeErr("git x", false); !strings.Contains(herr.Message, "the hook's 2 s for git ran out") {
 		t.Errorf("a deadline in a hook run: %q", herr.Message)
 	}
+	resume := pauseHookClock()
+	if herr := gitTimeErr("git version", false); !strings.Contains(herr.Message, "git took longer than 2 s") || hookTimeUp() {
+		t.Errorf("a version check past its own cap: %q, hook time up %v", herr.Message, hookTimeUp())
+	}
+	resume()
 }

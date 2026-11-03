@@ -305,7 +305,11 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		if merr := memoryStopped(); merr != nil {
 			return internalErr(merr)
 		}
-		u.Warn("Could not check verified lessons against HEAD", visible(err.Error())+"\nNo lesson was held back as failing.")
+		why := visible(err.Error())
+		if herr := (*HSError)(nil); errors.As(err, &herr) {
+			why = herr.Message // the runner's own error (a refusal, a stop), built escaped
+		}
+		u.Warn("Could not check verified lessons against HEAD", why+"\nNo lesson was held back as failing.")
 	}
 	var in, held []*Lesson
 	for _, l := range lessons {
@@ -367,7 +371,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		oldB, err := os.ReadFile(key)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return &HSError{Code: "HS020", Exit: 1, Message: t.file + " cannot be read, so it was not changed",
-				Why: err.Error(), Fix: []string{"Fix its permissions, then hs compile"}}
+				Why: visible(err.Error()), Fix: []string{"Fix its permissions, then hs compile"}}
 		}
 		// CRLF files are spliced as LF and written back as CRLF, so the sha stays stable.
 		crlf := strings.Contains(string(oldB), "\r\n")
@@ -422,7 +426,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			if caught[l.ID] == 0 && !g.verbose {
 				continue
 			}
-			u.Line("  %s  %s  %d caught · %s", l.ID, visible(l.Rule), caught[l.ID], visible(l.Scope))
+			u.Line("  %s  %s  %d caught · %s", l.ID, visibleSource(l.Rule), caught[l.ID], visible(l.Scope))
 			shown++
 		}
 		if rest := len(dropped) - shown; rest > 0 {
@@ -533,7 +537,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 }
 
 func unknownTarget(n string) *HSError {
-	return &HSError{Code: "HS001", Exit: 2, Message: "Unknown target " + n,
+	return &HSError{Code: "HS001", Exit: 2, Message: "Unknown target " + visible(n),
 		Why: "Targets: " + strings.Join(targetNames, ", ") + ".", Fix: []string{closest(n, targetNames)}}
 }
 
