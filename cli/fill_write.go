@@ -7,32 +7,46 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"unicode/utf8"
 )
 
-// unreadTree is git's word for a folder's tree a partial clone does not hold (a --filter=tree:0 clone).
-var unreadTree = regexp.MustCompile(`error: Could not read ([0-9a-f]{40,64})`)
+var (
+	// unreadTree is git's word for a folder's tree a partial clone does not hold (a --filter=tree:0 clone).
+	unreadTree = regexp.MustCompile(`error: Could not read ([0-9a-f]{40,64})`)
+	// notTree is git's word for a tree entry that names an object of another type.
+	notTree = regexp.MustCompile(`error: Object [0-9a-f]{40,64} not a tree`)
+	// objectID finds the damaged object git names first.
+	objectID = regexp.MustCompile(`[0-9a-f]{40,64}`)
+	// badTree is git dying on the bytes of a tree the commit holds.
+	badTree = []string{"fatal: empty filename in tree entry", "fatal: too-short tree object", "fatal: malformed mode in tree entry"}
+)
 
 // listTree lists the commit's entries with one runner call: ls-tree -r -z -l --full-tree.
 func listTree(repo, rev string) ([]fillEntry, error) {
 	out, err := runGit(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", rev)
-	if err != nil {
-		switch m := unreadTree.FindStringSubmatch(err.Error()); {
-		case m != nil && exitCode(err) == 1:
-			return nil, fillMissing("the folder with git object " + m[1])
-		case exitCode(err) == 128 && strings.Contains(err.Error(), "fatal: not a tree object"):
-			return nil, fillMissing("the commit's top folder") // rev is a commit, so its own tree is what git cannot read
-		case exitCode(err) == 128:
-			// git dies on a tree it will not list (an empty name), which says the commit is bad, not this machine
-			_, msg, _ := strings.Cut(err.Error(), "exit status 128: ")
-			return nil, fillRefused("git cannot list its files: " + visible(msg))
-		}
-		return nil, err
+	if err == nil {
+		return parseTreeList(string(out))
 	}
-	return parseTreeList(string(out))
+	// git's stderr; empty for the runner's own refusals and limits, which go back unchanged
+	code := exitCode(err)
+	_, msg, _ := strings.Cut(err.Error(), "exit status "+strconv.Itoa(code)+": ")
+	has := func(s string) bool { return strings.Contains(msg, s) }
+	switch m := unreadTree.FindStringSubmatch(msg); {
+	case has(" is corrupt") || has("unable to unpack ") || has("error: inflate: "):
+		return nil, fillMissing(strings.TrimSpace("a damaged git object " + objectID.FindString(msg)))
+	case m != nil && code == 1:
+		return nil, fillMissing("the folder with git object " + m[1])
+	case code == 128 && has("fatal: not a tree object"):
+		// git says the same for a commit this clone lacks and for one whose own tree it lacks (a --filter=tree:0 clone)
+		return nil, fillMissing("the commit or its top folder")
+	case code == 1 && notTree.MatchString(msg), code == 128 && slices.ContainsFunc(badTree, has):
+		return nil, fillRefused("git cannot list its files: " + visible(msg))
+	}
+	return nil, err
 }
 
 // parseTreeList reads ls-tree -z output: each record ends with a NUL, so a last one without is cut short.
@@ -141,7 +155,7 @@ func foldName(part string) string {
 	return string(b)
 }
 
-// writeFill makes wt, opens the root on it, then writes folders, files and submodules (links come later).
+// writeFill makes wt, opens the root on it, then writes folders (links' folders too), files and submodules; the links come later.
 func writeFill(f *fill, entries []fillEntry) error {
 	if err := fillStep(f); err != nil {
 		return err
@@ -158,9 +172,6 @@ func writeFill(f *fill, entries []fillEntry) error {
 	}
 	f.wt = wt
 	for _, e := range entries {
-		if e.mode == "120000" {
-			continue
-		}
 		parts := strings.Split(e.path, "/")
 		for i := 1; i < len(parts); i++ {
 			if err := f.mkdir(strings.Join(parts[:i], "/")); err != nil {
@@ -168,12 +179,15 @@ func writeFill(f *fill, entries []fillEntry) error {
 			}
 		}
 		var err error
-		if e.mode == "160000" {
+		switch e.mode {
+		case "120000":
+			continue // the links step makes the link in the folders made here, and makes none itself
+		case "160000":
 			// a submodule's folder stays out of made, so a second entry by its name is refused and nothing lands in it
 			if err = fillStep(f); err == nil {
 				err = writeErr(f.wt.Mkdir(e.path, 0o755), e.path)
 			}
-		} else {
+		default:
 			err = f.writeFile(e)
 		}
 		if err != nil {
