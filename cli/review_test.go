@@ -32,6 +32,7 @@ func newTestRepo(t *testing.T) *testRepo {
 	os.MkdirAll(tr.root, 0o755)
 	os.MkdirAll(tr.home, 0o755)
 	t.Setenv("HOME", tr.home)
+	t.Setenv("HS_TEST_HOME", tr.home) // the home hs's git reads, in place of GIT_CONFIG_GLOBAL
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tr.home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tr.home, ".cache"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tr.home, ".gitconfig"))

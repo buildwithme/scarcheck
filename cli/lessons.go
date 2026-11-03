@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -336,6 +337,10 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	}
 	u := g.ui
 	root, err := gitRoot(g.dir)
+	var herr *HSError
+	if errors.As(err, &herr) {
+		return nil, herr // no usable git
+	}
 	if err != nil {
 		return nil, errNotGit(g.dir)
 	}
@@ -349,7 +354,10 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		u.Hint("Missing a hook? hs hooks status")
 		return map[string]any{"created": false}, nil
 	}
-	branch, _ := git(root, "branch", "--show-current")
+	branch := "" // a detached HEAD has none
+	if ref, err := git(root, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+		branch = strings.TrimPrefix(ref, "refs/heads/")
+	}
 	u.Out("%s %-12s %s · %s", u.sym("✓"), "Git repo", tilde(root), branch)
 
 	var targets, names []string
@@ -373,7 +381,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	u.Out("%s %-12s %s", u.sym("✓"), "Agents", strings.Join(names, ", "))
 
 	repoName := filepath.Base(root)
-	if url, err := git(root, "config", "--get", "remote.origin.url"); err == nil {
+	if url := originURL(root); url != "" {
 		if s := hostedSlug(url); s != "" { // the slug hs sync uses; a private host's name stays out of it
 			repoName = s
 		}

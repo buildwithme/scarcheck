@@ -2,13 +2,10 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -59,26 +56,19 @@ func (r *Repo) dir(parts ...string) string {
 	return filepath.Join(append([]string{r.Root, ".hindsight"}, parts...)...)
 }
 
-// gitEnv keeps a repo's own config from making git fetch. A promisor remote with an
-// ext:: URL in .git/config would otherwise run a command when git lazily fetches a
-// missing object, and the repo's protocol.ext.allow beats -c protocol.allow=never.
-func gitEnv(extra ...string) []string {
-	return append(append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none"), extra...)
-}
-
+// git runs one call through the runner (gitx.go) and trims the trailing newlines.
 func git(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = gitEnv()
-	var out, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	out, err := runGit(dir, args...)
+	if err != nil {
+		return "", err
 	}
-	return strings.TrimRight(out.String(), "\n"), nil
+	return strings.TrimRight(string(out), "\n"), nil
 }
 
-func gitRoot(dir string) (string, error) { return git(dir, "rev-parse", "--show-toplevel") }
+func gitRoot(dir string) (string, error) {
+	r, err := gitRepoOf(dir)
+	return r.top, err
+}
 
 func errNotGit(dir string) *HSError {
 	return &HSError{Code: "HS002", Exit: 3, Message: tilde(dir) + " is not inside a git repository",
@@ -89,6 +79,10 @@ func errNotGit(dir string) *HSError {
 // openRepo finds the git root and its .hindsight folder and loads config.
 func openRepo(dir string) (*Repo, *HSError) {
 	root, err := gitRoot(dir)
+	var herr *HSError
+	if errors.As(err, &herr) {
+		return nil, herr // no usable git
+	}
 	if err != nil {
 		return nil, errNotGit(dir)
 	}
@@ -335,9 +329,7 @@ type objTree struct {
 	root  string
 	files []string
 	blobs map[string]string // path -> object name
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	out   *bufio.Reader
+	batch *gitBatch
 }
 
 func (o *objTree) Files() ([]string, error) { return o.files, nil }
@@ -348,53 +340,27 @@ func (o *objTree) Read(p string) ([]byte, error) {
 	if !ok {
 		return nil, os.ErrNotExist
 	}
-	if o.cmd == nil {
-		o.cmd = exec.Command("git", "-C", o.root, "cat-file", "--batch")
-		o.cmd.Env = gitEnv()
-		var err error
-		if o.in, err = o.cmd.StdinPipe(); err != nil {
-			return nil, err
-		}
-		stdout, err := o.cmd.StdoutPipe()
+	if !fullObjectID.MatchString(obj) {
+		return nil, fmt.Errorf("git cat-file --batch: %q is not a full object id", obj)
+	}
+	if o.batch == nil {
+		b, err := startGitBatch(o.root)
 		if err != nil {
 			return nil, err
 		}
-		o.out = bufio.NewReader(stdout)
-		if err := o.cmd.Start(); err != nil {
-			o.cmd = nil
-			return nil, err
-		}
+		o.batch = b
 	}
-	if _, err := fmt.Fprintln(o.in, obj); err != nil {
-		o.Close()
-		return nil, err
-	}
-	header, err := o.out.ReadString('\n')
-	if err != nil {
-		o.Close()
-		return nil, err
-	}
-	f := strings.Fields(header)
-	if len(f) != 3 {
-		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
-	}
-	size, err := strconv.Atoi(f[2])
-	if err != nil {
-		return nil, err
-	}
-	buf := make([]byte, size+1) // content plus the trailing newline
-	if _, err := io.ReadFull(o.out, buf); err != nil {
+	data, err := o.batch.read(obj)
+	if o.batch.broken {
 		o.Close() // the stream is out of step now; the next Read starts a fresh one
-		return nil, err
 	}
-	return buf[:size], nil
+	return data, err
 }
 
 func (o *objTree) Close() {
-	if o.cmd != nil {
-		o.in.Close()
-		o.cmd.Wait()
-		o.cmd = nil
+	if o.batch != nil {
+		o.batch.close()
+		o.batch = nil
 	}
 }
 

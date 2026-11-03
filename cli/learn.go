@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -26,17 +25,13 @@ func worktree(root, rev string) (dir string, done func(), err error) {
 		return "", nil, err
 	}
 	dir = filepath.Join(tmp, "wt")
-	cmd := exec.Command("git", "worktree", "add", "--detach", "-q", dir, rev)
-	cmd.Dir = root
-	cmd.Env = gitEnv("GIT_LFS_SKIP_SMUDGE=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	// Filter drivers are off (gitx.go), so LFS files check out as their pointers.
+	if err := gitWorktree(root, "add", "--detach", "-q", dir, rev); err != nil {
 		os.RemoveAll(tmp)
-		return "", nil, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
+		return "", nil, err
 	}
 	done = func() {
-		rm := exec.Command("git", "-C", root, "worktree", "remove", "--force", dir)
-		rm.Env = gitEnv()
-		rm.Run()
+		gitWorktree(root, "remove", "--force", dir)
 		os.RemoveAll(tmp)
 	}
 	removeOnCancel(done)
@@ -175,7 +170,8 @@ func cantRunErr(l *Lesson, err error) *HSError {
 // draftFromCommit proposes checks from the fix diff: a deleted file becomes file-absent.
 // shortcut: removed calls are not turned into grep patterns yet; pass --check grep:<regex>.
 func draftFromCommit(r *Repo, sha string) []Check {
-	out, err := git(r.Root, "diff", "--name-only", "--diff-filter=D", "-z", sha+"^", sha)
+	// -M: a renamed file is not read as deleted.
+	out, err := git(r.Root, "diff", "-M", "--name-only", "--diff-filter=D", "-z", sha+"^", sha)
 	if err != nil {
 		return nil
 	}
@@ -557,7 +553,7 @@ func agentName(a string) string {
 }
 
 func gitUser(root string) string {
-	s, _ := git(root, "config", "user.email")
+	s, _ := git(root, "config", "--get", "user.email")
 	return s
 }
 

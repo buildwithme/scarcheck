@@ -79,7 +79,7 @@ hs sync
 The browser tests need Playwright's Chromium once: `(cd web && npx playwright install chromium)`.
 
 ```sh
-(cd cli && ! gofmt -l . | grep . && go vet ./... && go test ./...)   # a listed file needs gofmt -w
+(cd cli && ! gofmt -l . | grep . && go vet ./... && go vet -tags hstest ./... && go test -tags hstest ./...)   # a listed file needs gofmt -w
 (cd web && npm test && npm run build && npm run e2e)
 python3 design/tools/check.py && node design/tools/contrast.mjs
 ```

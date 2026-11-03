@@ -28,10 +28,11 @@ func TestEndToEnd(t *testing.T) {
 	if err := os.Symlink(filepath.Join(tmp, "real-repo"), repo); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "hs"), ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "hstest", "-o", filepath.Join(bin, "hs"), ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	t.Setenv("HOME", home) // never touch the real ~/.claude or ~/.codex
+	t.Setenv("HOME", home)         // never touch the real ~/.claude or ~/.codex
+	t.Setenv("HS_TEST_HOME", home) // the home hs's git reads, in place of GIT_CONFIG_GLOBAL
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")) // the allow key on Linux; on macOS HOME isolates it (~/Library/Application Support)
 	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "HINDSIGHT_API", "HS_TOKEN"} {

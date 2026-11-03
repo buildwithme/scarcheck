@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -109,6 +110,8 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		}
 	}
 	hookCall = name == "hook"
+	setHookRun(hookCall)
+	defer setHookRun(false)
 	if name == "version" {
 		fmt.Fprintf(stdout, "hindsight %s\n", version)
 		return 0
@@ -264,7 +267,13 @@ func notBuilt(what string) *HSError {
 		Fix: []string{"See what works: hs --help"}}
 }
 
-func internalErr(err error) *HSError { return crash("", err.Error(), debug.Stack()) }
+func internalErr(err error) *HSError {
+	var herr *HSError
+	if errors.As(err, &herr) && herr.Code != "" {
+		return herr // the git runner's own errors (no usable git, a repo it does not read) are not crashes
+	}
+	return crash("", err.Error(), debug.Stack())
+}
 
 // crash writes a local report and returns HS099. Nothing is sent.
 func crash(where, msg string, stack []byte) *HSError {

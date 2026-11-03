@@ -261,6 +261,11 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	if herr != nil {
 		return nil, herr
 	}
+	if f.has("staged") {
+		if herr := stagedIndexErr(r.Root); herr != nil {
+			return nil, herr
+		}
+	}
 	lessons, err := r.loadLessons()
 	if err != nil {
 		return nil, lessonErr(err)
