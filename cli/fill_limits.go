@@ -146,7 +146,7 @@ func checkTemp(f *fill, entries []fillEntry) error {
 			if d == filepath.Dir(d) { // every TMPDIR is under /, so no TMPDIR helps
 				return fillMachine("the root folder is a repository: "+visible(filepath.Join(d, mark)), "Replays cannot run on this machine until that entry is gone")
 			}
-			return fillMachine("the temp folder is inside a repository: "+visible(d), "Set TMPDIR to a folder outside any repository")
+			return fillMachine("the temp folder is inside a repository: "+visible(filepath.Join(d, mark)), "Set TMPDIR to a folder outside any repository")
 		}
 		if d == filepath.Dir(d) {
 			break

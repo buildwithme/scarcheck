@@ -410,16 +410,25 @@ func TestRunCommandOutputGroupAndSignals(t *testing.T) {
 		if ok || msg != "" || !errors.Is(err, errCantRun) || !strings.Contains(err.Error(), "command not found") {
 			t.Errorf("%s: a command not found: ok %v, msg %q, err %v; want an error, never a failing check", c.name, ok, msg, err)
 		}
-		for _, k := range []string{"KILL", "TERM"} { // from outside: an OOM kill, earlyoom
-			ok, msg, err = runCommand("kill -"+k+" $$", c.dir, time.Minute, c.f)
-			if ok || msg != "" || !errors.Is(err, errCantRun) || !strings.Contains(err.Error(), "was stopped by a signal") {
-				t.Errorf("%s: a command killed by SIG%s: ok %v, msg %q, err %v; want an error, never a failing check", c.name, k, ok, msg, err)
+		for _, k := range []struct {
+			name string
+			sig  syscall.Signal
+		}{{"KILL", syscall.SIGKILL}, {"TERM", syscall.SIGTERM}, {"HUP", syscall.SIGHUP}, {"INT", syscall.SIGINT}, {"QUIT", syscall.SIGQUIT},
+			{"PIPE", syscall.SIGPIPE}, {"USR1", syscall.SIGUSR1}} { // from outside: an OOM kill, earlyoom, a terminal, a kill
+			if signal.Ignored(k.sig) {
+				t.Logf("%s: SIG%s is ignored here, as under nohup, so sh cannot die of it: row skipped", c.name, k.name)
+				continue
+			}
+			ok, msg, err = runCommand("ulimit -c 0; kill -"+k.name+" $$", c.dir, time.Minute, c.f)
+			if ok || msg != "" || !errors.Is(err, errCantRun) || !strings.Contains(err.Error(), "was stopped by a signal ("+k.sig.String()+")") {
+				t.Errorf("%s: a command killed by SIG%s: ok %v, msg %q, err %v; want an error, never a failing check", c.name, k.name, ok, msg, err)
 			}
 		}
 		for _, k := range []struct {
 			name string
 			sig  syscall.Signal
-		}{{"SEGV", syscall.SIGSEGV}, {"BUS", syscall.SIGBUS}, {"ABRT", syscall.SIGABRT}} { // sh dies of what kills the command it execs last
+		}{{"SEGV", syscall.SIGSEGV}, {"BUS", syscall.SIGBUS}, {"ILL", syscall.SIGILL}, {"FPE", syscall.SIGFPE}, {"TRAP", syscall.SIGTRAP},
+			{"SYS", syscall.SIGSYS}, {"ABRT", syscall.SIGABRT}} { // sh dies of what kills the command it execs last
 			crash := "ulimit -c 0; kill -" + k.name + " $$"
 			ok, msg, err = runCommand(crash, c.dir, time.Minute, c.f)
 			if want := fmt.Sprintf("%s was killed by %s", crash, k.sig); ok || msg != want || err != nil {

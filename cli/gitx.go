@@ -1044,8 +1044,9 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 }
 
 // fail ends a stream that is out of step, and returns the memory guard's error when it killed
-// git, the deadline's when it passed, HS012 when git found obj damaged, or else HS002 with err:
-// git stopped on its own halfway through an answer (a git killed from outside), a fact about this repo.
+// git, the deadline's when it passed, HS015 "git failed" when git ran out of memory (this
+// machine's), HS012 when git found obj damaged, or else HS002 with err: git stopped on its own
+// halfway through an answer (a git killed from outside), a fact about this repo.
 func (b *gitBatch) fail(obj string, err error) error {
 	b.broken = true
 	if kerr := b.stop(); kerr != nil {
@@ -1063,8 +1064,13 @@ func (b *gitBatch) fail(obj string, err error) error {
 			return &gitSignalled{herr, ee}
 		}
 	}
-	// a bad checksum or a cut stream, in a loose object or a pack: git's own words for an object it cannot read back, not "inflate: out of memory", this machine's
-	if stderr := string(b.errb.bytes()); strings.Contains(stderr, "inflate: data stream error") || strings.Contains(stderr, "is corrupt") || strings.Contains(stderr, "unable to stream") {
+	stderr := string(b.errb.bytes())
+	// inflate's "out of memory" or malloc's "Out of memory" is this machine's, not the object's, whatever else git printed
+	if strings.Contains(strings.ToLower(stderr), "out of memory") {
+		return replayErr(errors.New(strings.TrimSpace("git cat-file --batch: " + err.Error() + " " + cleanStderr(b.errb.bytes()))))
+	}
+	// a bad checksum or a cut stream, in a loose object or a pack: git's own words for an object it cannot read back
+	if strings.Contains(stderr, "inflate: data stream error") || strings.Contains(stderr, "is corrupt") || strings.Contains(stderr, "unable to stream") {
 		return fillMissing("a damaged git object " + obj)
 	}
 	return herr

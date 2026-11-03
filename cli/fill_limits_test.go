@@ -857,10 +857,10 @@ func TestLimitRelativeTMPDIRWithoutAWorkingFolder(t *testing.T) {
 	}
 }
 
-// A blob git finds damaged (a bad checksum in its loose object, or in a pack) is HS012 naming the
-// object, through the fill and through a grep check's reader, never HS002 about the repo.
+// A blob git finds damaged (a bad checksum in its loose object or in a pack, or a loose object cut
+// short) is HS012 naming the object, through the fill and through a grep check's reader, never HS002 about the repo.
 func TestLimitDamagedObjectIsMissing(t *testing.T) {
-	for _, how := range []string{"loose", "packed"} {
+	for _, how := range []string{"loose", "packed", "cut"} {
 		t.Run(how, func(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			fx := newFixture(t)
@@ -892,10 +892,14 @@ func TestLimitDamagedObjectIsMissing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if at < 0 {
-				at = len(b) - 1
+			switch {
+			case how == "cut":
+				b = b[:20] // the header still reads, the content does not
+			case at < 0:
+				b[len(b)-1] ^= 0xff // the loose object's own zlib checksum
+			default:
+				b[at] ^= 0xff // the packed object's own zlib checksum
 			}
-			b[at] ^= 0xff // the object's own zlib checksum
 			if err := os.Chmod(file, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -904,6 +908,16 @@ func TestLimitDamagedObjectIsMissing(t *testing.T) {
 			}
 			if out, err := fx.cmd(dir, "cat-file", "blob", obj).CombinedOutput(); err == nil {
 				t.Fatalf("positive control: git reads the damaged blob:\n%s", out)
+			}
+			if how == "cut" {
+				batch := fx.cmd(dir, "cat-file", "--batch")
+				batch.Stdin = strings.NewReader(obj + "\n")
+				var stderr strings.Builder
+				batch.Stderr = &stderr
+				batch.Run()
+				if se := stderr.String(); !strings.Contains(se, "unable to stream") || strings.Contains(se, "inflate") || strings.Contains(se, "is corrupt") {
+					t.Fatalf("positive control: for the cut object git says %q, want only \"unable to stream\"", se)
+				}
 			}
 			msg := "A file of this commit is not in this clone: a damaged git object " + obj
 			_, err = fillTree(dir, rev)
@@ -922,13 +936,20 @@ func TestLimitDamagedObjectIsMissing(t *testing.T) {
 	}
 }
 
-// git's "inflate: out of memory" is about this machine, not a damaged object: the batch reader's
-// failure stays HS002, while "inflate: data stream error" from the same fake git is HS012.
-func TestLimitInflateOutOfMemoryIsNotDamage(t *testing.T) {
+// git out of memory (inflate's or malloc's) is about this machine, not a damaged object: the batch
+// reader's failure is HS015 "git failed", whatever else git printed. Each of git's words for a
+// damaged object alone is HS012, and a stop with none of them stays HS002.
+func TestLimitGitOutOfMemoryIsNotDamage(t *testing.T) {
 	obj := strings.Repeat("a", 40)
+	gitFailed := fillMachine("git failed: ", "").Message
 	for _, c := range []struct{ stderr, code string }{
-		{"error: inflate: out of memory (no message)", "HS002"},
+		{"fatal: inflate: out of memory", "HS015"},
+		{"fatal: Out of memory, malloc failed (tried to allocate 5 bytes)", "HS015"},
+		{"error: inflate: out of memory (no message)\nfatal: unable to stream " + obj + " to stdout", "HS015"},
 		{"error: inflate: data stream error (incorrect data check)", "HS012"},
+		{"fatal: loose object " + obj + " (stored in x) is corrupt", "HS012"},
+		{"fatal: unable to stream " + obj + " to stdout", "HS012"},
+		{"fatal: something else", "HS002"},
 	} {
 		useGitCandidates(t, fakeGit(t, "read obj; echo \"$obj blob 5\"; echo '"+c.stderr+"' >&2; exit 128\n"))
 		b, err := startGitBatchUntil(fakeRepo(t), time.Time{})
@@ -938,7 +959,8 @@ func TestLimitInflateOutOfMemoryIsNotDamage(t *testing.T) {
 		_, err = b.read(obj)
 		b.close()
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != c.code {
+		if !errors.As(err, &herr) || herr.Code != c.code || c.code == "HS015" && (!strings.HasPrefix(herr.Message, gitFailed) ||
+			!strings.Contains(strings.ToLower(herr.Message), "out of memory") || herr.Why != replayErr(errors.New("x")).Why) {
 			t.Errorf("git that printed %q: %#v, want %s", c.stderr, err, c.code)
 		}
 	}
@@ -997,9 +1019,9 @@ func TestLimitFillMarksItsWrites(t *testing.T) {
 	}
 }
 
-// A temp folder inside a repository is HS015 with its Fix, whatever marks the repo: a .git
-// folder or file, a .hg, a bare layout, in TMPDIR itself or above it, also through a link to
-// such a folder; the walk goes by the kernel's path. Without the mark, the same path passes.
+// A temp folder inside a repository is HS015 naming the entry that marks it, with its Fix, whatever
+// marks the repo: a .git folder or file, a .hg, a bare layout's HEAD, in TMPDIR itself or above it,
+// also through a link to such a folder; the walk goes by the kernel's path. Without the mark, the same path passes.
 func TestLimitTempOutsideAnyRepository(t *testing.T) {
 	for _, c := range []struct {
 		how     string
@@ -1059,7 +1081,8 @@ func TestLimitTempOutsideAnyRepository(t *testing.T) {
 			if rerr != nil {
 				t.Fatal(rerr)
 			}
-			herr := limitErr(t, c.how, err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(real))
+			entry := filepath.Join(real, strings.TrimSuffix(c.marks[0], "/"))
+			herr := limitErr(t, c.how, err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(entry))
 			if herr != nil && !slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder outside any repository"}) {
 				t.Errorf("%s: Fix %q", c.how, herr.Fix)
 			}
@@ -1113,7 +1136,7 @@ func TestLimitTempUnderARepositoryAtRoot(t *testing.T) {
 			})
 			err = checkTemp(f, nil)
 			if mark == "parent" {
-				limitErr(t, "a repository just above TMPDIR", err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(real))
+				limitErr(t, "a repository just above TMPDIR", err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(filepath.Join(real, ".git")))
 				return
 			}
 			herr := limitErr(t, "a repository at /", err, "HS015", "The replay could not fill its files: the root folder is a repository: /"+mark)
