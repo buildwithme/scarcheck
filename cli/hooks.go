@@ -1096,7 +1096,7 @@ func cmdHook(g *Global, args []string) (any, *HSError) {
 		return nil, nil
 	}
 	if _, ok := agentEvents[args[0]]; !ok {
-		fmt.Fprintf(g.ui.err, "hindsight: unknown agent %q in the hook command; allowing\n", args[0])
+		fmt.Fprintf(g.ui.err, "hindsight: unknown agent %s in the hook command; allowing\n", visible(args[0]))
 		return nil, nil
 	}
 	code := runHook(args[0], args[1], os.Stdin, g.ui.out, g.ui.err, true)

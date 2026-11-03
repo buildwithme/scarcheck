@@ -287,7 +287,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	case "sarif", "junit":
 		return nil, notBuilt("hs check --format " + format)
 	default:
-		return nil, usageErr("Unknown format "+format, "Formats: text, json, github")
+		return nil, usageErr("Unknown format "+visible(format), "Formats: text, json, github")
 	}
 	if format == "json" {
 		g.ui.json = true

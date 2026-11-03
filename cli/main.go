@@ -147,7 +147,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 			}
 		}
 		sort.Strings(names)
-		return finish(u, name, nil, usageErr("Unknown command "+visible(name), closest(name, names), "Every command: hs --help"))
+		return finish(u, visible(name), nil, usageErr("Unknown command "+visible(name), closest(name, names), "Every command: hs --help"))
 	}
 
 	defer func() {

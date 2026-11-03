@@ -291,10 +291,10 @@ func parseCheckFlag(s string) (Check, *HSError) {
 	case "ast-grep", "semgrep":
 		return c, notBuilt("--check " + kind)
 	default:
-		return c, usageErr("Unknown check kind "+kind, closest(kind, []string{"file-absent", "grep", "command"}))
+		return c, usageErr("Unknown check kind "+visible(kind), closest(kind, []string{"file-absent", "grep", "command"}))
 	}
 	if err := c.validate(); err != nil {
-		return c, usageErr("--check "+s+": "+err.Error(), "")
+		return c, usageErr("--check "+visibleSource(s+": "+err.Error()), "")
 	}
 	return c, nil
 }
@@ -331,7 +331,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	scope := f.str("scope", "repo")
 	if scope != "repo" && scope != "org" && scope != "personal" {
-		return nil, usageErr("Unknown scope "+scope, "Scopes: repo, org, personal")
+		return nil, usageErr("Unknown scope "+visible(scope), "Scopes: repo, org, personal")
 	}
 	days := 90
 	if v := f.str("review-after", ""); v != "" {
@@ -353,7 +353,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	for _, s := range f.list("guard") {
 		c := Check{BlockCommand: s, Instead: f.str("instead", "")}
 		if err := c.validate(); err != nil {
-			return nil, usageErr("--guard "+s+": "+err.Error(), "")
+			return nil, usageErr("--guard "+visibleSource(s+": "+err.Error()), "")
 		}
 		checks = append(checks, c)
 	}

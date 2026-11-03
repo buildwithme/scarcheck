@@ -410,9 +410,12 @@ func linkedWorktree(dotGit string, fi fs.FileInfo, wt string, w *repoWalk) (stri
 			return "", why
 		}
 	}
-	// The worktree's own refs (refs/bisect, refs/worktree, refs/rewritten), if it has any.
-	if why := walkNoLinks(sub(wt, "refs"), true, w); why != "" {
-		return "", why
+	// The worktree's own refs (refs/bisect, refs/worktree, refs/rewritten), if it has any: in
+	// refs, or in reftable in a reftable repo.
+	for _, n := range []string{"refs", "reftable"} {
+		if why := walkNoLinks(sub(wt, n), true, w); why != "" {
+			return "", why
+		}
 	}
 	return common, ""
 }

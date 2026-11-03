@@ -1257,6 +1257,49 @@ func TestOtherReposAreRefused(t *testing.T) {
 	}
 }
 
+// A linked worktree of a reftable repo keeps its own refs in its own reftable folder: links there
+// would make git read another repo's per-worktree refs.
+func TestLinkedWorktreeReftableIsWalked(t *testing.T) {
+	f := newFixture(t)
+	tmp := t.TempDir()
+	reftableRepo := func(name string) string {
+		d := filepath.Join(tmp, name)
+		os.MkdirAll(d, 0o755)
+		if out, err := f.cmd(d, "init", "-q", "--ref-format=reftable").CombinedOutput(); err != nil {
+			t.Skipf("this git cannot make a reftable repo (git 2.45 or later can): %v %s", err, out)
+		}
+		f.git(d, "commit", "--allow-empty", "-qm", name)
+		return d
+	}
+	other := reftableRepo("other")
+	f.git(other, "update-ref", "refs/bisect/bad", "HEAD")
+	otherHead := f.git(other, "rev-parse", "HEAD")
+	mine := reftableRepo("mine")
+	wt := filepath.Join(tmp, "mine-wt")
+	f.git(mine, "worktree", "add", "-q", wt)
+	if _, err := findRepo(wt); err != nil {
+		t.Fatalf("a reftable repo's linked worktree is refused: %v", err)
+	}
+	wtTables := filepath.Join(mine, ".git", "worktrees", "mine-wt", "reftable")
+	if fi, err := os.Lstat(wtTables); err != nil || !fi.IsDir() {
+		t.Fatalf("the worktree's git dir has no reftable folder: %v", err)
+	}
+	os.RemoveAll(wtTables)
+	os.MkdirAll(wtTables, 0o755)
+	tables, _ := os.ReadDir(filepath.Join(other, ".git", "reftable"))
+	for _, tb := range tables {
+		os.Symlink(filepath.Join(other, ".git", "reftable", tb.Name()), filepath.Join(wtTables, tb.Name()))
+	}
+	if s := plainOut(f, wt, "rev-parse", "refs/bisect/bad"); s != otherHead {
+		t.Fatalf("positive control: plain git's refs/bisect/bad in the worktree is %s, not %s", s, otherHead)
+	}
+	_, err := findRepo(wt)
+	var herr *HSError
+	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "mine-wt/reftable/") || !strings.Contains(herr.Message, "is a link") {
+		t.Errorf("links in a linked worktree's reftable: want HS002 naming the link, got %v", err)
+	}
+}
+
 // With git started: a repo's core.worktree and config.worktree cannot move the top level.
 func TestCoreWorktreeCannotMoveTheTop(t *testing.T) {
 	f := newFixture(t)
@@ -2741,11 +2784,12 @@ func TestOneCommandWalksOnce(t *testing.T) {
 	}
 }
 
-// A repo path is a path, not a pattern: under a folder named with * ? and [ the lessons load,
-// init counts them and hooks status finds the workflow that runs hs check.
+// A repo path is a path, not a pattern: under a folder named with * ? [ and \ the lessons load
+// (L-*.md only, in id order), init counts them and hooks status finds the workflow that runs hs
+// check (.yml or .yaml only).
 func TestRepoPathWithGlobCharacters(t *testing.T) {
 	tr := newTestRepo(t)
-	odd := filepath.Join(filepath.Dir(tr.root), "a[1]*?", "repo")
+	odd := filepath.Join(filepath.Dir(tr.root), `a[1]*?\b`, "repo")
 	if err := os.MkdirAll(filepath.Dir(odd), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2754,15 +2798,33 @@ func TestRepoPathWithGlobCharacters(t *testing.T) {
 	}
 	tr.root = odd
 	tr.init("claude-code")
+	tr.lesson("L-002", mistakeLesson)
 	tr.lesson("L-001", mistakeLesson)
-	tr.write(".github/workflows/ci.yaml", "jobs:\n  check:\n    steps:\n      - run: hs check\n")
-	if out, _ := tr.hs(0, "lessons", "ls"); !strings.Contains(out, "L-001") {
-		t.Errorf("hs lessons ls did not load the lesson:\n%s", out)
+	tr.write(".hindsight/lessons/L-003.md.orig", "---\nid: L-003\n"+mistakeLesson+"---\n")
+	tr.write(".hindsight/lessons/notes.md", "Notes, not a lesson.\n")
+	out, _ := tr.hs(0, "lessons", "ls")
+	var ids []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "L-") {
+			ids = append(ids, strings.Fields(l)[0])
+		}
 	}
-	if out, _ := tr.hs(0, "init"); !strings.Contains(out, "with 1 lesson") {
-		t.Errorf("hs init did not count the lesson:\n%s", out)
+	if !slices.Equal(ids, []string{"L-001", "L-002"}) {
+		t.Errorf("hs lessons ls listed %v, want L-001 then L-002:\n%s", ids, out)
 	}
-	if out, _ := tr.hs(0, "hooks", "status"); !strings.Contains(out, "a workflow runs hs check") {
-		t.Errorf("hs hooks status did not find the workflow:\n%s", out)
+	if out, _ := tr.hs(0, "init"); !strings.Contains(out, "with 2 lessons") {
+		t.Errorf("hs init did not count the lessons:\n%s", out)
+	}
+	wf := ".github/workflows/"
+	for _, c := range []struct {
+		name string
+		on   bool
+	}{{"ci.yml", true}, {"ci.yaml", true}, {"ci.yml.bak", false}} {
+		os.RemoveAll(filepath.Join(tr.root, wf))
+		tr.write(wf+c.name, "jobs:\n  check:\n    steps:\n      - run: hs check\n")
+		out, _ := tr.hs(0, "hooks", "status")
+		if on := strings.Contains(out, "on   a workflow runs hs check"); on != c.on || !on && !strings.Contains(out, "no workflow runs hs check") {
+			t.Errorf("hs hooks status with only %s: want ci on %v:\n%s", c.name, c.on, out)
+		}
 	}
 }

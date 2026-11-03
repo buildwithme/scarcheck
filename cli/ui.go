@@ -129,14 +129,24 @@ func asciiOnly() bool {
 	return false
 }
 
-func (u *UI) paint(r role, s string) string {
+// roles lists every role paint uses: the printers let exactly these color codes through.
+var roles = []role{roleOK, roleFail, roleWarn, roleHint, roleCode, roleDraft, roleConflict}
+
+func (u *UI) colorCode(r role) string {
 	switch u.level {
 	case colorTrue:
-		return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[0m", r.rgb[0], r.rgb[1], r.rgb[2], s)
+		return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", r.rgb[0], r.rgb[1], r.rgb[2])
 	case color256:
-		return fmt.Sprintf("\x1b[38;5;%dm%s\x1b[0m", r.c256, s)
+		return fmt.Sprintf("\x1b[38;5;%dm", r.c256)
 	case color16:
-		return fmt.Sprintf("\x1b[%dm%s\x1b[0m", r.c16, s)
+		return fmt.Sprintf("\x1b[%dm", r.c16)
+	}
+	return ""
+}
+
+func (u *UI) paint(r role, s string) string {
+	if c := u.colorCode(r); c != "" {
+		return c + s + "\x1b[0m"
 	}
 	return s
 }
@@ -190,7 +200,7 @@ func (u *UI) Out(format string, a ...any) {
 	if u.json || u.quiet {
 		return
 	}
-	fmt.Fprintln(u.out, u.text(fmt.Sprintf(format, a...)))
+	fmt.Fprintln(u.out, u.text(u.net(fmt.Sprintf(format, a...), true)))
 }
 
 // Result prints what the command was asked for (repeats found, a listing, a dry run); -q keeps it.
@@ -198,7 +208,7 @@ func (u *UI) Result(format string, a ...any) {
 	if u.json {
 		return
 	}
-	fmt.Fprintln(u.out, u.text(fmt.Sprintf(format, a...)))
+	fmt.Fprintln(u.out, u.text(u.net(fmt.Sprintf(format, a...), true)))
 }
 
 // Line prints a status line on stderr (suppressed under --json and -q).
@@ -206,7 +216,7 @@ func (u *UI) Line(format string, a ...any) {
 	if u.json || u.quiet {
 		return
 	}
-	fmt.Fprintln(u.err, u.text(fmt.Sprintf(format, a...)))
+	fmt.Fprintln(u.err, u.text(u.net(fmt.Sprintf(format, a...), true)))
 }
 
 // Hint prints a › line; at most two per output.
@@ -215,12 +225,59 @@ func (u *UI) Hint(format string, a ...any) {
 		return
 	}
 	u.hints++
-	u.Line("%s %s", u.sym("›"), fmt.Sprintf(format, a...))
+	u.Line("%s %s", u.sym("›"), u.net(fmt.Sprintf(format, a...), false))
 }
 
 // Text a repo chose is escaped once, where the message or line is built, with one of two
-// helpers; the printers (PrintError, Warn, --json) print what they get. An error value keeps
-// the raw text (git's stderr too) until a message is built from it.
+// helpers. An error value keeps the raw text (git's stderr too) until a message is built from it.
+// Under that, every printer (Out, Result, Line, Hint, Warn, PrintError and the --json messages)
+// runs net, which only catches what a builder missed.
+
+// net writes each control, hidden or blank character still raw in s as the escape visible uses.
+// It keeps a tab, the color codes paint and bold write, and with lines a newline (a block hs
+// writes on several lines). It never touches a backslash, so escaped text, which holds none of
+// these characters, prints unchanged and nothing is escaped twice.
+func (u *UI) net(s string, lines bool) string {
+	if lines {
+		ls := strings.Split(s, "\n")
+		for i, l := range ls {
+			ls[i] = u.net(l, false)
+		}
+		return strings.Join(ls, "\n")
+	}
+	var b strings.Builder
+	for {
+		i := strings.IndexByte(s, 0x1b)
+		if i < 0 {
+			b.WriteString(visibleSource(s))
+			return b.String()
+		}
+		b.WriteString(visibleSource(s[:i]))
+		if n := u.ownColor(s[i:]); n > 0 {
+			b.WriteString(s[i : i+n])
+			s = s[i+n:]
+		} else {
+			b.WriteString(`\x1b`)
+			s = s[i+1:]
+		}
+	}
+}
+
+// ownColor is the length of the color code paint or bold writes at the start of s, or 0.
+func (u *UI) ownColor(s string) int {
+	if u.level == colorNone {
+		return 0
+	}
+	if strings.HasPrefix(s, "\x1b[0m") || strings.HasPrefix(s, "\x1b[1m") {
+		return len("\x1b[0m")
+	}
+	for _, r := range roles {
+		if c := u.colorCode(r); strings.HasPrefix(s, c) {
+			return len(c)
+		}
+	}
+	return 0
+}
 
 // visible shows a name or path a repo chose (a file, ref, folder or branch name, a link target,
 // a config value, git's stderr) with each control or hidden character written as an escape: \n,
@@ -276,13 +333,14 @@ func escapeHidden(s string, tabs, backslash bool) string {
 // Warn prints a ! line on stderr; -q keeps it (only --json drops it, which lists warnings).
 // Repo text in headline and why is escaped where they are built.
 func (u *UI) Warn(headline, why string) {
+	headline = u.net(headline, false)
 	u.warnings = append(u.warnings, headline)
 	if u.json {
 		return
 	}
 	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+headline))
 	if why != "" {
-		fmt.Fprintln(u.err, u.text("  "+why))
+		fmt.Fprintln(u.err, u.text("  "+u.net(why, true)))
 	}
 }
 
@@ -305,21 +363,21 @@ func (u *UI) PrintError(e *HSError) {
 	// Only Why may hold more than one line. Repo text in any part is escaped where the error is
 	// built, so it cannot add a line.
 	w := u.err
-	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(e.Message)))
-	for _, l := range strings.Split(e.Why, "\n") {
+	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(u.net(e.Message, false))))
+	for _, l := range strings.Split(u.net(e.Why, true), "\n") {
 		if l != "" {
 			fmt.Fprintln(w, u.text("  "+l))
 		}
 	}
 	for _, f := range e.Fix {
-		fmt.Fprintln(w, u.text(u.sym("›")+" "+f))
+		fmt.Fprintln(w, u.text(u.sym("›")+" "+u.net(f, false)))
 	}
 	if e.Code == "" {
 		return
 	}
 	ref := fmt.Sprintf("%s · exit %d", e.Code, e.Exit)
 	if e.Note != "" {
-		ref = e.Note + " · " + ref
+		ref = u.net(e.Note, false) + " · " + ref
 	}
 	fmt.Fprintln(w, u.text("  "+u.dim(ref)))
 }
@@ -348,10 +406,11 @@ func (u *UI) PrintJSON(command string, exit int, data any, e *HSError) {
 		env.Warnings = []string{}
 	}
 	if e != nil {
-		env.Error = &jsonErr{Code: e.Code, Message: e.Message, Why: e.Why, Fix: e.Fix, Docs: "https://hindsight.dev/errors/" + e.Code}
-		if env.Error.Fix == nil {
-			env.Error.Fix = []string{}
+		fix := []string{}
+		for _, f := range e.Fix {
+			fix = append(fix, u.net(f, false))
 		}
+		env.Error = &jsonErr{Code: e.Code, Message: u.net(e.Message, false), Why: u.net(e.Why, true), Fix: fix, Docs: "https://hindsight.dev/errors/" + e.Code}
 	}
 	b, _ := json.MarshalIndent(env, "", "  ")
 	fmt.Fprintln(u.out, string(b))
