@@ -2740,3 +2740,29 @@ func TestOneCommandWalksOnce(t *testing.T) {
 		t.Errorf("hs check from a subfolder walked %d times (%v), want once", len(walks), walks)
 	}
 }
+
+// A repo path is a path, not a pattern: under a folder named with * ? and [ the lessons load,
+// init counts them and hooks status finds the workflow that runs hs check.
+func TestRepoPathWithGlobCharacters(t *testing.T) {
+	tr := newTestRepo(t)
+	odd := filepath.Join(filepath.Dir(tr.root), "a[1]*?", "repo")
+	if err := os.MkdirAll(filepath.Dir(odd), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tr.root, odd); err != nil {
+		t.Fatal(err)
+	}
+	tr.root = odd
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.write(".github/workflows/ci.yaml", "jobs:\n  check:\n    steps:\n      - run: hs check\n")
+	if out, _ := tr.hs(0, "lessons", "ls"); !strings.Contains(out, "L-001") {
+		t.Errorf("hs lessons ls did not load the lesson:\n%s", out)
+	}
+	if out, _ := tr.hs(0, "init"); !strings.Contains(out, "with 1 lesson") {
+		t.Errorf("hs init did not count the lesson:\n%s", out)
+	}
+	if out, _ := tr.hs(0, "hooks", "status"); !strings.Contains(out, "a workflow runs hs check") {
+		t.Errorf("hs hooks status did not find the workflow:\n%s", out)
+	}
+}

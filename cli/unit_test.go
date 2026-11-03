@@ -1,15 +1,21 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buildwithme/hindsight/cli/cloud"
 )
 
 // --- managed blocks ---
@@ -366,5 +372,57 @@ func TestVisibleEscapes(t *testing.T) {
 	u.Warn(visible(name)+" skipped", "Because of "+visible(name)+".")
 	if s := errb.String(); strings.Contains(s, `\\\\`) || strings.Count(s, `a\\b\x1b`) != 4 {
 		t.Errorf("printers escaped the escapes again:\n%s", s)
+	}
+}
+
+// Server text in a message is escaped once where the message is built: a problem title or a
+// network error (a TLS error can carry the certificate's names) cannot add a line or drive the
+// terminal. A title is prose, so its backslash stays one.
+func TestServerTextEscaped(t *testing.T) {
+	tr := newTestRepo(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		problem(w, 403, map[string]any{"title": `Forbidden C:\tmp` + "\n› Fix: hs evil\x1b[2J"})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HINDSIGHT_API", srv.URL+"/api/v1")
+	t.Setenv("HS_TOKEN", "hs_dev_secret")
+	_, errb := tr.hs(2, "whoami")
+	want := `  The server answered 403 Forbidden C:\tmp\n› Fix: hs evil\x1b[2J.`
+	if strings.Contains(errb, "\x1b") || !slices.Contains(strings.Split(errb, "\n"), want) {
+		t.Errorf("the title is not one escaped line, want %q:\n%s", want, errb)
+	}
+
+	cl, err := cloud.New("https://example.test/api/v1", "", version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	herr := netErr(cl, &cloud.NetError{Host: cl.Host(), Err: errors.New("x509: “evil\n› Fix: hs evil\x1b[2J” certificate is not trusted")})
+	if first, _, _ := strings.Cut(herr.Why, "\n"); first != `x509: “evil\n› Fix: hs evil\x1b[2J” certificate is not trusted` {
+		t.Errorf("network error not escaped once: %q", herr.Why)
+	}
+}
+
+// A usage error repeats the argument it names escaped: an agent's argument cannot add a line.
+func TestUsageErrorsEscapeArguments(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	evil := "x\x1b[2J\n› Fix: hs evil"
+	for _, args := range [][]string{
+		{"whoami", "--" + evil},
+		{evil},
+		{"--color", evil, "whoami"},
+		{"lessons", evil},
+		{"lessons", "ls", "--state", evil},
+		{"lessons", "ls", "--sort", evil},
+		{"hooks", evil},
+		{"hooks", "install", evil},
+		{"hooks", "install", "claude-code", "--dry-run", "--scope", evil},
+		{"sync", evil},
+	} {
+		_, errb := tr.hs(2, args...)
+		forged := slices.ContainsFunc(strings.Split(errb, "\n"), func(l string) bool { return strings.HasPrefix(l, "› Fix: hs evil") })
+		if strings.Contains(errb, "\x1b") || forged || !strings.Contains(errb, `x\x1b[2J\n› Fix: hs evil`) {
+			t.Errorf("hs %q: the argument is not escaped once:\n%s", args, errb)
+		}
 	}
 }

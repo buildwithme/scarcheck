@@ -95,7 +95,7 @@ func settingsPath(root, agent, scope string) (string, *HSError) {
 			return filepath.Join(root, ".codex", "hooks.json"), nil
 		}
 	}
-	return "", usageErr("Unknown scope "+scope+" for "+agent, "Scopes: claude-code project, user, local · codex user, project")
+	return "", usageErr("Unknown scope "+visible(scope)+" for "+agent, "Scopes: claude-code project, user, local · codex user, project")
 }
 
 // settingsFile is the file hs reads for settings path p. A repo settings file (project or local
@@ -569,7 +569,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 	case "test":
 		return nil, notBuilt("hs hooks test")
 	default:
-		return nil, usageErr("Unknown subcommand hooks "+sub, closest(sub, []string{"install", "status", "uninstall", "test"}))
+		return nil, usageErr("Unknown subcommand hooks "+visible(sub), closest(sub, []string{"install", "status", "uninstall", "test"}))
 	}
 	f, perr := parseFlags(rest, map[string]bool{"scope": true, "dry-run": false, "statusline": false, "absolute-path": false})
 	if perr != nil {
@@ -595,7 +595,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		case "ci":
 			return nil, notBuilt("hs hooks install ci")
 		default:
-			return nil, usageErr("Unknown hook target "+t, closest(t, []string{"claude-code", "codex", "pre-commit", "ci", "all"}))
+			return nil, usageErr("Unknown hook target "+visible(t), closest(t, []string{"claude-code", "codex", "pre-commit", "ci", "all"}))
 		}
 	}
 	bin := ""
@@ -919,10 +919,13 @@ func hooksStatus(g *Global) (any, *HSError) {
 	}
 	data["pre-commit"] = map[string]any{"on": pc != "", "file": pc}
 	ci := false
-	wf, _ := filepath.Glob(filepath.Join(r.Root, ".github", "workflows", "*.y*ml"))
+	wfDir := filepath.Join(r.Root, ".github", "workflows")
+	wf, _ := os.ReadDir(wfDir) // not filepath.Glob: it would read the repo path as a pattern
 	for _, w := range wf {
-		if b, _ := os.ReadFile(w); strings.Contains(string(b), "hs check") {
-			ci = true
+		if n := w.Name(); strings.HasSuffix(n, ".yml") || strings.HasSuffix(n, ".yaml") {
+			if b, _ := os.ReadFile(filepath.Join(wfDir, n)); strings.Contains(string(b), "hs check") {
+				ci = true
+			}
 		}
 	}
 	if ci {

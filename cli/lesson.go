@@ -229,9 +229,8 @@ func (r *Repo) saveLesson(l *Lesson) error {
 // loadLessons reads every lesson file and derives states. Unreadable files are errors:
 // a typo in one lesson must not silently switch off its checks.
 func (r *Repo) loadLessons() ([]*Lesson, error) {
-	paths, _ := filepath.Glob(r.dir("lessons", "L-*.md"))
 	var out []*Lesson
-	for _, p := range paths {
+	for _, p := range r.lessonFiles() {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return nil, err
@@ -246,6 +245,19 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].Num() < out[j].Num() })
 	deriveStates(out, time.Now())
 	return out, nil
+}
+
+// lessonFiles lists .hindsight/lessons/L-*.md, sorted by name. It matches the names itself:
+// filepath.Glob would read the repo path as a pattern, so a path with * ? [ or \ finds nothing.
+func (r *Repo) lessonFiles() []string {
+	ents, _ := os.ReadDir(r.dir("lessons"))
+	var paths []string
+	for _, e := range ents {
+		if n := e.Name(); strings.HasPrefix(n, "L-") && strings.HasSuffix(n, ".md") {
+			paths = append(paths, r.dir("lessons", n))
+		}
+	}
+	return paths
 }
 
 func relTo(root, p string) string {

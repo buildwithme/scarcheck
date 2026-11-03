@@ -22,7 +22,7 @@ func cmdLessons(g *Global, args []string) (any, *HSError) {
 	case "edit", "export", "import":
 		return nil, notBuilt("hs lessons " + sub)
 	default:
-		return nil, usageErr("Unknown subcommand lessons "+sub, closest(sub, []string{"ls", "show", "edit", "verify", "archive", "restore", "export", "import"}))
+		return nil, usageErr("Unknown subcommand lessons "+visible(sub), closest(sub, []string{"ls", "show", "edit", "verify", "archive", "restore", "export", "import"}))
 	}
 	r, herr := openRepo(g.dir)
 	if herr != nil {
@@ -55,7 +55,7 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	states := map[string]bool{}
 	for _, s := range f.list("state") {
 		if _, ok := stateSym[s]; !ok {
-			return nil, usageErr("Unknown state "+s, "States: verified, draft, stale, conflict, failing, archived")
+			return nil, usageErr("Unknown state "+visible(s), "States: verified, draft, stale, conflict, failing, archived")
 		}
 		states[s] = true
 	}
@@ -96,7 +96,7 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		sort.SliceStable(out, func(i, j int) bool { return out[i].Num() > out[j].Num() })
 	case "id":
 	default:
-		return nil, usageErr("Unknown sort key "+key, "Keys: caught, recent, id")
+		return nil, usageErr("Unknown sort key "+visible(key), "Keys: caught, recent, id")
 	}
 	u := g.ui
 	var rows []map[string]any
@@ -353,8 +353,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		if herr != nil {
 			return nil, herr
 		}
-		n, _ := filepath.Glob(r.dir("lessons", "L-*.md"))
-		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(n), "lesson", "lessons"))
+		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(r.lessonFiles()), "lesson", "lessons"))
 		u.Hint("Missing a hook? hs hooks status")
 		return map[string]any{"created": false}, nil
 	}

@@ -90,7 +90,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		}
 	}
 	if colorFlag != "auto" && colorFlag != "always" && colorFlag != "never" {
-		return finish(u, "", nil, usageErr("Unknown --color value "+colorFlag, "--color takes auto, always or never"))
+		return finish(u, "", nil, usageErr("Unknown --color value "+visible(colorFlag), "--color takes auto, always or never"))
 	}
 	u.level = detectColor(colorFlag, isTTY(os.Stdout) && stdout == io.Writer(os.Stdout))
 	g.verbose = u.verbose > 0
@@ -147,7 +147,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 			}
 		}
 		sort.Strings(names)
-		return finish(u, name, nil, usageErr("Unknown command "+name, closest(name, names), "Every command: hs --help"))
+		return finish(u, name, nil, usageErr("Unknown command "+visible(name), closest(name, names), "Every command: hs --help"))
 	}
 
 	defer func() {
@@ -241,7 +241,7 @@ func parseFlags(args []string, spec map[string]bool) (*flags, *HSError) {
 				names = append(names, "--"+n)
 			}
 			sort.Strings(names)
-			return nil, usageErr("Unknown flag --"+name, closest("--"+name, names))
+			return nil, usageErr("Unknown flag --"+visible(name), closest("--"+name, names))
 		}
 		switch {
 		case takes && !hasVal:
