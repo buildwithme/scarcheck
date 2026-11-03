@@ -3,34 +3,145 @@ package main
 // The fill's limits: counts, depth, sizes, free space, the temp path and the deadline.
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
+)
+
+// The fill's caps; the variables are test seams, so tests stay small.
+var (
+	fillMaxCount       = 200000   // files, links, submodules and distinct folders
+	fillMaxFile  int64 = 50 << 20 // a bigger file is skipped, never read
+	fillMaxBytes int64 = 1 << 30  // all files after skips, each entry counted
+	fillDeadline       = 60 * time.Second
+)
+
+const (
+	fillMaxDepth = 64        // parts of one path
+	fillMaxLink  = 1023      // bytes of a link blob; a bigger one is skipped, never read
+	fillMaxPath  = 1024      // bytes of <tmp>/wt/<path>: macOS PATH_MAX
+	fillBlock    = 4096      // what the smallest file takes on disk
+	fillSpare    = 512 << 20 // free space a fill leaves the disk
 )
 
 // fillStepSeam is a test seam: called first in every fillStep, to pause between disk calls.
 var fillStepSeam func(f *fill)
 
+// fillLookSeam is a test seam: called for each entry checkLimits looks at.
+var fillLookSeam func(e fillEntry)
+
+// fillSpace is a test seam over freeSpace.
+var fillSpace = freeSpace
+
 // checkLimits refuses a commit too big to fill before the temp folder exists, and skips big blobs.
 func checkLimits(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
-	return entries, nil
+	folders := map[string]bool{}
+	var count, files, links int
+	var total, blocks int64
+	var kept []fillEntry
+	for _, e := range entries {
+		if fillLookSeam != nil {
+			fillLookSeam(e)
+		}
+		if strings.Count(e.path, "/") >= fillMaxDepth {
+			return nil, fillRefused("a path in this commit is too deep: " + visible(e.path))
+		}
+		// deepest folder first: once one is known, so are all above it
+		for i := strings.LastIndexByte(e.path, '/'); i > 0 && !folders[e.path[:i]]; i = strings.LastIndexByte(e.path[:i], '/') {
+			folders[e.path[:i]] = true
+			count++
+		}
+		if e.mode != "160000" {
+			count++
+		} else if !folders[e.path] {
+			folders[e.path] = true
+			count++
+		}
+		if count > fillMaxCount {
+			return nil, fillRefused(fmt.Sprintf("more than %d files and folders", fillMaxCount))
+		}
+		switch {
+		case e.mode == "160000":
+		case e.mode == "120000" && e.size > fillMaxLink:
+			skips.links = append(skips.links, e.path)
+			continue
+		case e.mode == "120000":
+			links++
+		case e.size > fillMaxFile:
+			skips.big = append(skips.big, e.path)
+			continue
+		default:
+			files++
+			total += e.size
+			blocks += (e.size + fillBlock - 1) / fillBlock * fillBlock
+			if total > fillMaxBytes {
+				return nil, fillRefused("more than 1 GB of files")
+			}
+		}
+		kept = append(kept, e)
+	}
+	tmp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return nil, fillMachine("the temp folder cannot be found: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+	}
+	free, inodes, freeInodes, err := fillSpace(tmp)
+	if err != nil {
+		return nil, fillMachine("the free space of the temp folder's disk cannot be read: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+	}
+	need := uint64(blocks) + fillBlock*uint64(len(folders)+links) + fillSpare
+	if free < need {
+		return nil, fillMachine(fmt.Sprintf("not enough free disk space: %d MB needed, %d MB free", (need+1<<20-1)>>20, free>>20),
+			"Free disk space, or set TMPDIR to a folder on a disk with more room")
+	}
+	if inodes != 0 && freeInodes < uint64(files+len(folders)+links)+1000 {
+		return nil, fillMachine("not enough free inodes", "Remove files from that disk, or set TMPDIR to a folder on another disk")
+	}
+	return kept, nil
 }
 
 // checkTemp judges the temp folder by the kernel's real path, which git compares ceilings against.
 func checkTemp(f *fill, entries []fillEntry) error {
-	tmp, err := filepath.Abs(f.tmp)
+	d, err := os.OpenFile(f.tmp, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return err
+		return fillMachine("the temp folder cannot be opened: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 	}
-	f.tmp = tmp
-	f.dir = f.tmp + "/wt"
-	f.until = time.Now().Add(60 * time.Second)
+	tmp, err := kernelPath(d)
+	d.Close()
+	if err != nil || !filepath.IsAbs(tmp) {
+		return fillMachine("the temp folder's real path cannot be read: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+	}
+	// a ":" splits GIT_CEILING_DIRECTORIES, and the parent of tmp is part of tmp
+	if strings.Contains(tmp, ":") {
+		return fillMachine("the temp folder's path holds a \":\": "+visible(tmp), "Set TMPDIR to a folder whose path has no \":\"")
+	}
+	for _, e := range entries {
+		if len(tmp)+len("/wt/")+len(e.path) > fillMaxPath {
+			return fillRefused("a path in this commit is too long: " + visible(e.path))
+		}
+	}
+	f.tmp, f.dir = tmp, tmp+"/wt"
+	f.until = time.Now().Add(fillDeadline)
 	return nil
 }
 
-// fillStep runs before every disk call of the fill and the probe: the deadline and a cancel stop it there.
+// fillStep runs before every disk call of the fill and the probe: a cancel and the deadline stop it there.
 func fillStep(f *fill) error {
 	if fillStepSeam != nil {
 		fillStepSeam(f)
+	}
+	// the cancel before the deadline: after a cancel only the signal handler may end hs
+	if cancelled() {
+		writerStopped()
+		if f.done != nil {
+			f.done()
+		}
+		select {}
+	}
+	if !f.until.IsZero() && !time.Now().Before(f.until) {
+		return fillTimeErr()
 	}
 	return nil
 }
