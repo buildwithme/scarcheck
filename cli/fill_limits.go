@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"math/bits"
 	"os"
@@ -91,7 +92,7 @@ func checkLimits(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
 	}
 	tmp, err := filepath.Abs(os.TempDir())
 	if err != nil {
-		return nil, fillMachine("the temp folder cannot be found: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+		return nil, fillMachine("the temp folder cannot be found: "+errnoText(err), "Set TMPDIR to an absolute path") // only a relative one needs the working folder
 	}
 	free, inodes, freeInodes, err := fillSpace(tmp)
 	if err != nil {
@@ -136,6 +137,15 @@ func checkTemp(f *fill, entries []fillEntry) error {
 	if strings.Contains(tmp, ":") {
 		return fillMachine("the temp folder's path holds a \":\": "+visible(tmp), "Set TMPDIR to a folder whose path has no \":\"")
 	}
+	// go build's own VCS search walks up from the fill past any ceiling and runs the git or hg of the repo it finds
+	for d := filepath.Dir(tmp); ; d = filepath.Dir(d) {
+		if repoAt(d) {
+			return fillMachine("the temp folder is inside a repository: "+visible(d), "Set TMPDIR to a folder outside any repository")
+		}
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
 	for _, e := range entries {
 		if len(tmp)+len("/wt/")+len(e.path) > fillMaxPath {
 			return fillRefused("a path in this commit is too long: " + visible(e.path))
@@ -144,6 +154,15 @@ func checkTemp(f *fill, entries []fillEntry) error {
 	f.tmp, f.dir = tmp, tmp+"/wt"
 	f.until = time.Now().Add(fillDeadline)
 	return nil
+}
+
+// repoAt: dir holds a .git or .hg entry, or has a bare repo's HEAD, objects and refs; a lookup that fails for another reason than a missing name counts too.
+func repoAt(dir string) bool {
+	has := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(dir, name))
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return has(".git") || has(".hg") || has("HEAD") && has("objects") && has("refs")
 }
 
 // fillStep runs before every disk call of the fill and the probe: a cancel and the deadline stop it there.
@@ -170,8 +189,8 @@ func stopIfCancelled(f *fill) {
 	select {}
 }
 
-// cancelSignals are the signals that cancel hs and also reach git: a terminal sends its Ctrl-C and hangup to hs's whole process group.
-var cancelSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+// cancelSignals are the signals that cancel hs and also reach git: a terminal sends its Ctrl-C, Ctrl-\ and hangup to hs's whole process group.
+var cancelSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 
 // watchSignals relays the cancelSignals that come during a fill, but not one ignored at start, which main's handler leaves alone too.
 func watchSignals() chan os.Signal {

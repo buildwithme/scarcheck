@@ -360,13 +360,16 @@ func editDistance(a, b string) int {
 
 // --- Signals ---
 
-// handleInterrupt cancels on SIGINT, SIGTERM, SIGHUP and SIGPIPE: commands' groups killed, fills removed, exit 130.
+// pipeSink keeps SIGPIPE caught once a cancel began; never stopped and never read, since a caught SIGPIPE only needs a taker.
+var pipeSink = make(chan os.Signal, 1)
+
+// handleInterrupt cancels on SIGINT, SIGTERM, SIGHUP, SIGQUIT and SIGPIPE: commands' groups killed, fills removed, exit 130.
 func handleInterrupt(u *UI, hook bool) func() {
 	ch := make(chan os.Signal, 2)
 	// Twice: quit at once. Its own channel, since stopSig stops and closes ch once run returns; registered now, so no signal falls between the two.
 	again := make(chan os.Signal, 2)
 	var sigs, twice []os.Signal
-	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE} {
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE} {
 		if !signal.Ignored(s) { // under nohup SIGHUP stays ignored, which Notify would undo
 			sigs = append(sigs, s)
 			if s != syscall.SIGPIPE {
@@ -384,8 +387,9 @@ func handleInterrupt(u *UI, hook bool) func() {
 			return
 		}
 		// From here hs's own writes to a closed pipe, the cancel line too, return EPIPE even once stopSig has stopped ch.
-		// Ignore waits for the signal relay's pass, so again already holds its copy of the first signal: take it out.
-		signal.Ignore(syscall.SIGPIPE)
+		// Not Ignore, which drops the catch a moment before it ignores, so a write then dies of SIGPIPE.
+		// Notify waits for the signal relay's pass, so again already holds its copy of the first signal: take it out.
+		signal.Notify(pipeSink, syscall.SIGPIPE)
 		if first != syscall.SIGPIPE {
 			select {
 			case <-again:

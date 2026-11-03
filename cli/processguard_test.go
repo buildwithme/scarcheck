@@ -1028,7 +1028,7 @@ func checkDecl(d guardDecl, pkg *guardPkg) []string {
 }
 
 // handsToFill lists where code outside the fill hands it a value that reaches git: an argument
-// (or type argument) to a function, var, type or method of the fill files, onCancel's included;
+// (or type argument) to a function, var, type or method of the fill files;
 // a value stored in one of their vars, or in a field of their structs of a fill value; an element
 // of a literal of one of their types.
 func handsToFill(d guardDecl, pkg *guardPkg) []string {
@@ -1074,7 +1074,7 @@ func handsToFill(d guardDecl, pkg *guardPkg) []string {
 			}
 			switch f := ast.Unparen(fun).(type) {
 			case *ast.Ident:
-				if k := pkg.fill[f.Name]; pkgLevel(f) && (k != "" && k != "const" || f.Name == "onCancel") {
+				if k := pkg.fill[f.Name]; pkgLevel(f) && k != "" && k != "const" {
 					hand(f.Name, args)
 				}
 			case *ast.SelectorExpr:
@@ -1299,12 +1299,8 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		two("helper.go", "package main\nfunc caller() { h := runGit; plantedList(h) }\n", "+fill_write.go", lister, "helper.go:caller hands runGit to plantedList"),
 		two("helper.go", "package main\nfunc caller() { plantedList(func(string, ...string) ([]byte, error) { return git(\".\") }) }\n", "+fill_write.go", lister, "helper.go:caller hands git to plantedList"),
 		one("helper.go", "package main\nfunc caller() { r, _ := openRepo(\".\"); fillTree(r.Root, \"\") }\n"),
-		one("helper.go", "package main\nfunc caller() { onCancel(func() { runGit(\"x\") }) }\n", "helper.go:caller hands runGit to onCancel"),
-		{map[string]string{"cancel.go": "package main\n", "x.go": "package main\nfunc onCancel(f func()) {}\n", "helper.go": "package main\nfunc caller() { onCancel(func() { runGit(\"x\") }) }\n"},
-			"helper.go:caller hands runGit to onCancel"},
 		one("helper.go", hh+"func caller() { _ = (*fill)(unsafe.Pointer(&hh{})) }\n", "helper.go:caller hands hh to fill"),
 		one("helper.go", "package main\nfunc caller() { r, _ := openRepo(\".\"); r.use(runGit); fillTree(r.Root, \"\") }\n"),
-		one("helper.go", "package main\nfunc caller() { h := func() { runGit(\"x\") }; onCancel(h) }\n", "helper.go:caller hands runGit to onCancel"),
 		two("helper.go", hh+"func caller() { planted(hh{}) }\n", "+fill_write.go", "func planted(r interface{ run() }) { r.run() }\n", "helper.go:caller hands hh to planted"),
 		two("helper.go", hh+"func caller(r hh) { planted[hh](r) }\n", "+fill_write.go", "func planted[T interface{ run() }](r T) { r.run() }\n", "helper.go:caller hands hh to planted"),
 		two("helper.go", hh+"func caller(f *fill) { x := &hh{}; f.plantedRun(x) }\n", "+fill_write.go", "func (f *fill) plantedRun(r interface{ run() }) { r.run() }\n", "helper.go:caller hands hh to .plantedRun"),

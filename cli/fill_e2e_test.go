@@ -488,19 +488,14 @@ func TestFillEndToEndSignals(t *testing.T) {
 	})
 }
 
-// --- 4: the ceiling holds with TMPDIR typed in another letter case ---
+// --- 4: a repo around TMPDIR is found with TMPDIR typed in another letter case ---
 
-// Check 4: TMPDIR typed in another letter case still gets a ceiling git honors, since the fill's path is the kernel's.
+// TMPDIR typed in another letter case than on disk, inside a repo: the walk goes by the kernel's path, so the repo is found and the replay refused before any command runs.
 func TestFillEndToEndCeilingInAnotherCase(t *testing.T) {
 	r := newE2ERepo(t, 3000, nil)
 	outer := filepath.Join(t.TempDir(), "outer")
 	if err := os.MkdirAll(filepath.Join(outer, "tmp"), 0o755); err != nil {
 		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"init", "-q"}, {"config", "x.y", "outer"}} {
-		if out, err := exec.Command("git", append([]string{"-C", outer}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
 	}
 	typed := filepath.Join(filepath.Dir(outer), "OUTER", "TMP")
 	a, err1 := os.Stat(filepath.Join(outer, "tmp"))
@@ -510,32 +505,25 @@ func TestFillEndToEndCeilingInAnotherCase(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", typed)
 	r.fills = typed
-	o := func(name string) string { return "'" + r.out + "/" + name + "'" }
-	command := "pwd -P >> " + o("pwd") +
-		"; git config --get x.y > " + o("plain") +
-		"; (cd .. && git config --get x.y > " + o("up") + ")" +
-		"; env -u GIT_CEILING_DIRECTORIES git config --get x.y > " + o("control") +
-		"; GIT_CEILING_DIRECTORIES=\"" + typed + "/$(basename \"$(dirname \"$(pwd -P)\")\"):" + typed + "\" git config --get x.y > " + o("typed") +
-		"; exit 1"
+	command := "pwd -P >> '" + r.out + "/pwd'; exit 1"
 	_, se := r.hs(1, r.learn(command)...)
-	if !strings.Contains(se, "HS011") {
-		t.Fatalf("the command did not run before and after the fix:\n%s", se)
+	if ran := lines(readOut(t, r.out+"/pwd")); !strings.Contains(se, "HS011") || len(ran) != 2 {
+		t.Fatalf("positive control: before outer is a repo, the command did not run before and after the fix (%q):\n%s", ran, se)
 	}
-	if got := readOut(t, r.out+"/control"); got != "outer" {
-		t.Fatalf("positive control: without a ceiling, git in the fill reads %q, want outer", got)
+	if out, err := exec.Command("git", "-C", outer, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
 	}
-	if got := readOut(t, r.out+"/typed"); got != "outer" {
-		t.Fatalf("positive control: with the ceiling in TMPDIR's typed case, git in the fill reads %q, want outer", got)
+	real, err := filepath.EvalSymlinks(outer)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, p := range lines(readOut(t, r.out+"/pwd")) {
-		if !strings.Contains(p, "/outer/tmp/hs-verify-") {
-			t.Errorf("the command ran in %q, not in the disk's own case", p)
-		}
+	_, se = r.hs(1, r.learn(command)...)
+	if !strings.Contains(se, "HS015") || !strings.Contains(se, "the temp folder is inside a repository: "+visible(real)) ||
+		!strings.Contains(se, "Set TMPDIR to a folder outside any repository") {
+		t.Errorf("TMPDIR %s inside the repo %s: want HS015 naming the repo as on disk:\n%s", typed, real, se)
 	}
-	for _, name := range []string{"plain", "up"} {
-		if got := readOut(t, r.out+"/"+name); got != "" {
-			t.Errorf("%s: the command's git read %q from the repo around TMPDIR", name, got)
-		}
+	if ran := lines(readOut(t, r.out+"/pwd")); len(ran) != 2 {
+		t.Errorf("the command ran in %q, want only the 2 replays before outer was a repo", ran)
 	}
 	if left := fillsIn(t, filepath.Join(outer, "tmp")); len(left) > 0 {
 		t.Errorf("the replay left %v", left)

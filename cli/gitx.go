@@ -1005,11 +1005,11 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 		return nil, fmt.Errorf("git cat-file --batch: \"%s\" is not a full object id", obj)
 	}
 	if _, err := io.WriteString(b.in, obj+"\n"); err != nil {
-		return nil, b.fail(err)
+		return nil, b.fail(obj, err)
 	}
 	header, err := b.out.ReadString('\n')
 	if err != nil {
-		return nil, b.fail(err)
+		return nil, b.fail(obj, err)
 	}
 	f := strings.Fields(header)
 	if len(f) == 2 && f[1] == "missing" {
@@ -1038,15 +1038,15 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 	}
 	buf := make([]byte, size+1) // content plus the trailing newline
 	if _, err := io.ReadFull(b.out, buf); err != nil {
-		return nil, b.fail(err)
+		return nil, b.fail(obj, err)
 	}
 	return buf[:size], nil
 }
 
 // fail ends a stream that is out of step, and returns the memory guard's error when it killed
-// git, the deadline's when it passed, or else HS002 with err: git stopped on its own halfway
-// through an answer (a broken object, a git killed from outside), a fact about this repo.
-func (b *gitBatch) fail(err error) error {
+// git, the deadline's when it passed, HS012 when git found obj damaged, or else HS002 with err:
+// git stopped on its own halfway through an answer (a git killed from outside), a fact about this repo.
+func (b *gitBatch) fail(obj string, err error) error {
 	b.broken = true
 	if kerr := b.stop(); kerr != nil {
 		return kerr
@@ -1062,6 +1062,10 @@ func (b *gitBatch) fail(err error) error {
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 			return &gitSignalled{herr, ee}
 		}
+	}
+	// a bad checksum or a cut stream, in a loose object or a pack: git's own words for an object it cannot read back
+	if stderr := string(b.errb.bytes()); strings.Contains(stderr, "inflate") || strings.Contains(stderr, "is corrupt") || strings.Contains(stderr, "unable to stream") {
+		return fillMissing("a damaged git object " + obj)
 	}
 	return herr
 }

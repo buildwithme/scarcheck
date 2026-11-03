@@ -825,3 +825,196 @@ func TestLimitCancelStopsTheFill(t *testing.T) {
 		})
 	}
 }
+
+// --- from the final reviews ---
+
+// checkLimits needs the working folder only for a relative TMPDIR, so when that folder cannot be
+// found the Fix asks for an absolute TMPDIR, as makeTemp's does.
+func TestLimitRelativeTMPDIRWithoutAWorkingFolder(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a folder of mode 0000, so the working folder is always found")
+	}
+	wd := filepath.Join(t.TempDir(), "wd")
+	if err := os.Mkdir(wd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(wd)
+	// a working folder that cannot be looked up: Getwd fails as for a removed one, which macOS still names
+	if err := os.Chmod(wd, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(wd, 0o755) })
+	if _, err := os.Getwd(); err == nil {
+		t.Fatal("positive control: the working folder is found")
+	}
+	t.Setenv("TMPDIR", "rel")
+	limitRoomyDisk(t)
+	_, err := checkLimits(limitFiles(1, 1), &fillSkips{})
+	var herr *HSError
+	if !errors.As(err, &herr) || herr.Code != "HS015" || !strings.HasPrefix(herr.Message, "The replay could not fill its files: the temp folder cannot be found: ") ||
+		!slices.Equal(herr.Fix, []string{"Set TMPDIR to an absolute path"}) {
+		t.Errorf("a relative TMPDIR with the working folder gone: %#v, want HS015 asking for an absolute TMPDIR", err)
+	}
+}
+
+// A blob git finds damaged (a bad checksum in its loose object) is HS012 naming the object,
+// through the fill and through a grep check's reader, never HS002 about the repo.
+func TestLimitDamagedObjectIsMissing(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	fx := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	fx.repo(dir, map[string]string{"a.txt": strings.Repeat("a line of the blob git will find damaged\n", 50)})
+	rev := fx.git(dir, "rev-parse", "HEAD")
+	obj := fx.git(dir, "rev-parse", "HEAD:a.txt")
+	loose := filepath.Join(dir, ".git", "objects", obj[:2], obj[2:])
+	b, err := os.ReadFile(loose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)-1] ^= 0xff // the stream's own checksum
+	if err := os.Chmod(loose, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(loose, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := fx.cmd(dir, "cat-file", "blob", obj).CombinedOutput(); err == nil || !strings.Contains(string(out), "inflate") {
+		t.Fatalf("positive control: git reads the damaged blob (%v):\n%s", err, out)
+	}
+	msg := "A file of this commit is not in this clone: a damaged git object " + obj
+	_, err = fillTree(dir, rev)
+	limitErr(t, "the fill", err, "HS012", msg)
+	if left, err := os.ReadDir(os.TempDir()); err != nil || len(left) > 0 {
+		t.Errorf("the fill left %v (%v)", left, err)
+	}
+	tree, err := commitTree(dir, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tree.Close()
+	_, err = tree.Read("a.txt")
+	limitErr(t, "a grep check's read", err, "HS012", msg)
+}
+
+// Every fill sweeps first: an old fill nothing holds is gone once fillTree ran.
+func TestLimitFillSweepsFirst(t *testing.T) {
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+	limitSeam(t, &fillAge, 0)
+	old := filepath.Join(tmpdir, "hs-verify-x")
+	putFile(t, filepath.Join(old, "wt", "f"), "f\n")
+	fx := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	fx.repo(dir, map[string]string{"a": "a\n"})
+	f, err := fillTree(dir, fx.git(dir, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.done()
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the fill did not sweep the old unlocked fill: %v", err)
+	}
+}
+
+// The writer is marked writing at every step of the writes, the links and the probe, so a
+// cancel waits for it, and the mark is gone once fillTree returns.
+func TestLimitFillMarksItsWrites(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	fx := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	rev := fx.commitOf(dir, tfile{"a.txt", "100644", "a\n"}, tfile{"d/b.txt", "100644", "b\n"}, tfile{"l", "120000", "a.txt"})
+	steps, unmarked := 0, 0
+	limitSeam(t, &fillStepSeam, func(*fill) {
+		cancelReg.Lock()
+		writing := cancelReg.writing
+		cancelReg.Unlock()
+		steps++
+		if !writing {
+			unmarked++
+		}
+	})
+	f, err := fillTree(dir, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.done()
+	if steps < 5 || unmarked > 0 {
+		t.Errorf("%d of %d steps ran with the writer unmarked; want every one of at least 5 marked", unmarked, steps)
+	}
+	cancelReg.Lock()
+	writing := cancelReg.writing
+	cancelReg.Unlock()
+	if writing {
+		t.Error("the writer is still marked once fillTree returned")
+	}
+}
+
+// A temp folder inside a repository is HS015 with its Fix, whatever marks the repo: a .git
+// folder or file, a .hg, a bare layout, in TMPDIR itself or above it, also through a link to
+// such a folder; the walk goes by the kernel's path. Without the mark, the same path passes.
+func TestLimitTempOutsideAnyRepository(t *testing.T) {
+	for _, c := range []struct {
+		how     string
+		marks   []string // a trailing / is a folder
+		up      int      // how far above TMPDIR the marks are
+		link    bool     // TMPDIR is a link to the folder
+		refused bool
+	}{
+		{".git folder", []string{".git/"}, 2, false, true},
+		{".git file", []string{".git"}, 0, false, true},
+		{".hg folder", []string{".hg/"}, 1, false, true},
+		{"bare layout", []string{"HEAD", "objects/", "refs/"}, 2, false, true},
+		{"through a link", []string{".git/"}, 1, true, true},
+		{"HEAD and objects only", []string{"HEAD", "objects/"}, 0, false, false},
+		{"no mark", nil, 0, false, false},
+	} {
+		t.Run(c.how, func(t *testing.T) {
+			base := t.TempDir()
+			tmpdir := filepath.Join(base, "r", "a", "tmp")
+			if err := os.MkdirAll(tmpdir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			at := tmpdir
+			for range c.up {
+				at = filepath.Dir(at)
+			}
+			for _, m := range c.marks {
+				if strings.HasSuffix(m, "/") {
+					if err := os.Mkdir(filepath.Join(at, m), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					putFile(t, filepath.Join(at, m), "gitdir: x\n")
+				}
+			}
+			t.Setenv("TMPDIR", tmpdir)
+			if c.link {
+				link := filepath.Join(t.TempDir(), "tmp")
+				if err := os.Symlink(tmpdir, link); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("TMPDIR", link)
+			}
+			f := &fill{made: map[string]bool{}}
+			if err := makeTemp(f); err != nil {
+				t.Fatal(err)
+			}
+			defer f.done()
+			err := checkTemp(f, nil)
+			if !c.refused {
+				if err != nil {
+					t.Errorf("TMPDIR outside any repository: %v", err)
+				}
+				return
+			}
+			real, rerr := filepath.EvalSymlinks(at)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			herr := limitErr(t, c.how, err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(real))
+			if herr != nil && !slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder outside any repository"}) {
+				t.Errorf("%s: Fix %q", c.how, herr.Fix)
+			}
+		})
+	}
+}

@@ -84,6 +84,15 @@ func waitFile(t *testing.T, p string) int {
 
 func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) != syscall.ESRCH }
 
+// killGroupAtEnd kills pgid's group once the test ends, however it ends: these commands loop for ever, and on macOS outlive a killed hs.
+func killGroupAtEnd(t *testing.T, pgid int) {
+	t.Cleanup(func() {
+		if groupAlive(pgid) {
+			syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	})
+}
+
 // addDone registers fn for the signal handler as makeTemp registers a fill's done.
 func addDone(fn func()) {
 	cancelReg.Lock()
@@ -120,16 +129,36 @@ func TestCommandEnvironment(t *testing.T) {
 	if got = commandEnv([]string{"KEEP=1"}, f); !slices.Contains(got, "PATH=/usr/bin:/bin") {
 		t.Errorf("no PATH at all: %q, want PATH=/usr/bin:/bin", got)
 	}
+	// Any variable: a value or ":" entry that starts at the current folder or home is the commit's, a flag that names one is not a path.
+	environ = []string{"PATH=/bin", "CURL_HOME=.", "PYTHONHOME=../x", "KUBECONFIG=~/k", "SSL_CERT_DIR=/c:certs", "LUA_PATH=lua/?.lua",
+		"NODE_OPTIONS=--require ./x", "ANY_HOME=..", "ANY_DIRS=/a:./b:../c:~/d:e", "ANY_RC=./rc", "ANY_TILDE=~", "DOTS=..x", "EMPTY="}
+	want = []string{"PATH=/bin", "SSL_CERT_DIR=/c", "NODE_OPTIONS=--require ./x", "ANY_DIRS=/a:e", "DOTS=..x", "EMPTY=",
+		"GIT_CEILING_DIRECTORIES=/t/hs-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
+	if got = commandEnv(environ, f); !slices.Equal(got, want) {
+		t.Errorf("relative values in a fill:\n%q\nwant\n%q", got, want)
+	}
+	if got = commandEnv(environ, nil); !slices.Equal(got, environ) {
+		t.Errorf("relative values outside a fill: %q, want them all", got)
+	}
+	// Each listed name is judged by its list, also for a relative value that starts at no "." or "~".
+	for _, k := range []string{"CURL_HOME", "PHPRC", "AWS_CONFIG_FILE", "PIP_CONFIG_FILE", "SSL_CERT_FILE", "TERMINFO", "MAKEFILES", "JAVA_HOME", "CARGO_HOME", "LUA_PATH", "LUA_CPATH"} {
+		if got = commandEnv([]string{"PATH=/bin", k + "=rel"}, f); slices.ContainsFunc(got, func(kv string) bool { return strings.HasPrefix(kv, k+"=") }) {
+			t.Errorf("%s=rel reached the command: %q", k, got)
+		}
+	}
+	for _, k := range []string{"PYTHONHOME", "KUBECONFIG", "SSL_CERT_DIR", "TERMINFO_DIRS", "LOCPATH", "NLSPATH"} {
+		if got = commandEnv([]string{"PATH=/bin", k + "=/a:rel"}, f); !slices.Contains(got, k+"=/a") || slices.Contains(got, k+"=/a:rel") {
+			t.Errorf("%s=/a:rel: %q, want %s=/a", k, got, k)
+		}
+	}
 }
 
 func TestCommandInAFillFindsNoRepo(t *testing.T) {
 	fx := newFixture(t)
 	scratch := t.TempDir()
 	outer := filepath.Join(scratch, "outer")
-	fx.repo(outer, map[string]string{"a": "a\n"})
-	fx.git(outer, "config", "x.y", "outer")
-	tmpdir := filepath.Join(outer, "tmp") // TMPDIR inside a repo
-	if err := os.Mkdir(tmpdir, 0o755); err != nil {
+	tmpdir := filepath.Join(outer, "tmp") // outer becomes a repo only once a fill passed checkTemp, which refuses one around TMPDIR
+	if err := os.MkdirAll(tmpdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", tmpdir)
@@ -151,6 +180,9 @@ func TestCommandInAFillFindsNoRepo(t *testing.T) {
 
 	t.Run("ceiling", func(t *testing.T) {
 		f := newTestFill(t)
+		fx.git(outer, "init", "-q")
+		defer os.RemoveAll(filepath.Join(outer, ".git"))
+		fx.git(outer, "config", "x.y", "outer")
 		if got := plain(f.dir); got != "outer" {
 			t.Fatalf("positive control: plain git in the fill reads %q, want outer", got)
 		}
@@ -333,7 +365,17 @@ func TestRunCommandOutputGroupAndSignals(t *testing.T) {
 		}
 		ok, msg, err = runCommand("kill -9 $$", c.dir, time.Minute, c.f)
 		if ok || msg != "" || !errors.Is(err, errCantRun) {
-			t.Errorf("%s: a command killed by a signal: ok %v, msg %q, err %v; want an error, never a failing check", c.name, ok, msg, err)
+			t.Errorf("%s: a command killed by SIGKILL: ok %v, msg %q, err %v; want an error, never a failing check", c.name, ok, msg, err)
+		}
+		for _, k := range []struct {
+			name string
+			sig  syscall.Signal
+		}{{"SEGV", syscall.SIGSEGV}, {"ABRT", syscall.SIGABRT}} { // sh dies of what kills the command it execs last
+			crash := "ulimit -c 0; kill -" + k.name + " $$"
+			ok, msg, err = runCommand(crash, c.dir, time.Minute, c.f)
+			if want := fmt.Sprintf("%s was killed by %s", crash, k.sig); ok || msg != want || err != nil {
+				t.Errorf("%s: a command that crashed: ok %v, msg %q, err %v; want the failing check %q", c.name, ok, msg, err, want)
+			}
 		}
 		pidFile = filepath.Join(scratch, c.name+".timeout")
 		ok, _, err = runCommand("echo $$ > '"+pidFile+"'; sleep 300", c.dir, 2*time.Second, c.f)
@@ -802,7 +844,7 @@ func fillChild(t *testing.T, mode string) {
 
 // childGitDied: git dies of a cancelling signal before the handler sets the flag, and fillTree
 // waits for the cancel instead of returning, without run's own wait. gitkilled: the terminal's
-// SIGINT reaches ls-tree a moment before hs; batchkilled: the same for the batch reader.
+// SIGINT (SIGQUIT with HS_FILL_SIG=QUIT) reaches ls-tree a moment before hs; batchkilled: the same for the batch reader.
 // gitpending: hs has the SIGINT, its handler is held up, and the batch reader dies under the
 // fill. treekilled, readkilled and runpending: the same outside a fill, where run waits for the
 // handler: the replay's ls-tree, a grep check's batch reader, and a command that fails while the
@@ -814,14 +856,18 @@ func childGitDied(t *testing.T, mode string) {
 	fx.repo(dir, map[string]string{"a": "a\n", "b": "b\n"})
 	rev := fx.git(dir, "rev-parse", "HEAD")
 	var batch *exec.Cmd
+	sig := syscall.SIGINT
+	if os.Getenv("HS_FILL_SIG") == "QUIT" { // the terminal's Ctrl-\ instead
+		sig = syscall.SIGQUIT
+	}
 	gitStarted = func(c *exec.Cmd) {
 		tree, read := slices.Contains(c.Args, "ls-tree"), slices.Contains(c.Args, "cat-file")
 		switch {
 		case tree && (mode == "gitkilled" || mode == "treekilled"), read && (mode == "batchkilled" || mode == "readkilled"):
-			c.Process.Signal(syscall.SIGINT)
+			c.Process.Signal(sig)
 			go func() {
 				time.Sleep(300 * time.Millisecond)
-				syscall.Kill(os.Getpid(), syscall.SIGINT)
+				syscall.Kill(os.Getpid(), sig)
 			}()
 		case read:
 			batch = c
@@ -983,6 +1029,7 @@ func sigpipeRun(t *testing.T, which string) {
 		t.Fatalf("the child printed %q (%v)", line, err)
 	}
 	pgid := waitFile(t, out+"/pgid")
+	killGroupAtEnd(t, pgid)
 	pipe.Close()
 	if code := childExit(t, cmd); code != 130 {
 		t.Errorf("a write to a closed %s: exit %d, want 130:\n%s", which, code, other.String())
@@ -1021,6 +1068,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 			t.Fatal(err)
 		}
 		pgid := waitFile(t, out+"/pgid")
+		killGroupAtEnd(t, pgid)
 		if nohup {
 			cmd.Process.Signal(syscall.SIGHUP)
 			time.Sleep(time.Second)
@@ -1042,7 +1090,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		}
 		return output.String(), code
 	}
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
 		t.Run(sig.String(), func(t *testing.T) {
 			if out, _ := cancelledRun(t, sig, false, false); out != "Cancelled. Nothing was written.\n" {
 				t.Errorf("the cancel printed %q", out)
@@ -1069,6 +1117,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 			t.Fatal(err)
 		}
 		pgid := waitFile(t, out+"/pgid")
+		killGroupAtEnd(t, pgid)
 		cmd.Process.Signal(syscall.SIGPIPE)
 		time.Sleep(time.Second)
 		if syscall.Kill(cmd.Process.Pid, 0) != nil || !groupAlive(pgid) || len(fillsIn(t, tmpdir)) != 1 {
@@ -1116,6 +1165,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 			t.Fatal(err)
 		}
 		pgid := waitFile(t, out+"/pgid")
+		killGroupAtEnd(t, pgid)
 		cmd.Process.Signal(syscall.SIGINT)
 		for end := time.Now().Add(time.Minute); groupAlive(pgid) && time.Now().Before(end); {
 			time.Sleep(20 * time.Millisecond)
@@ -1135,6 +1185,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 				t.Fatal(err)
 			}
 			pgid := waitFile(t, out+"/pgid")
+			killGroupAtEnd(t, pgid)
 			start := time.Now()
 			cmd.Process.Signal(syscall.SIGINT)
 			cmd.Process.Signal(syscall.SIGTERM)
@@ -1294,16 +1345,18 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		}
 	})
 
-	for _, c := range []struct{ how, mode string }{
-		{"git killed by the terminal's SIGINT before hs", "gitkilled"},
-		{"the batch reader killed by the terminal's SIGINT before hs", "batchkilled"},
-		{"the batch reader dead while the handler is held up", "gitpending"},
-		{"outside a fill, ls-tree killed by the terminal's SIGINT before hs", "treekilled"},
-		{"outside a fill, the batch reader killed by the terminal's SIGINT before hs", "readkilled"},
-		{"outside a fill, a command failed while the handler is held up", "runpending"},
+	for _, c := range []struct{ how, mode, sig string }{
+		{"git killed by the terminal's SIGINT before hs", "gitkilled", ""},
+		{"git killed by the terminal's SIGQUIT before hs", "gitkilled", "QUIT"},
+		{"the batch reader killed by the terminal's SIGINT before hs", "batchkilled", ""},
+		{"the batch reader dead while the handler is held up", "gitpending", ""},
+		{"outside a fill, ls-tree killed by the terminal's SIGINT before hs", "treekilled", ""},
+		{"outside a fill, ls-tree killed by the terminal's SIGQUIT before hs", "treekilled", "QUIT"},
+		{"outside a fill, the batch reader killed by the terminal's SIGINT before hs", "readkilled", ""},
+		{"outside a fill, a command failed while the handler is held up", "runpending", ""},
 	} {
 		t.Run(c.how, func(t *testing.T) {
-			cmd, tmpdir, _ := startChild(t, c.mode)
+			cmd, tmpdir, _ := startChild(t, c.mode, "HS_FILL_SIG="+c.sig)
 			var output strings.Builder
 			cmd.Stdout, cmd.Stderr = &output, &output
 			if err := cmd.Start(); err != nil {
@@ -1874,5 +1927,61 @@ func TestDoneNeverChangesTMPDIR(t *testing.T) {
 	}
 	if fi.Mode().Perm() != 0o555 {
 		t.Errorf("done changed TMPDIR itself to %v", fi.Mode().Perm())
+	}
+}
+
+// --- from the final reviews ---
+
+// A closed output pipe cancels every time, never killing hs by SIGPIPE while its handler starts: hs lessons verify | head -1,
+// 20 times, each exits 130 with the command's group and the fill gone and nothing saved.
+func TestSIGPIPEFromHeadAlwaysCancels(t *testing.T) {
+	r := newE2ERepo(t, 1000, nil)
+	loop := "echo $$ > '" + r.out + "/pgid'; while :; do echo x >> f; done"
+	r.hs(0, r.learn("if [ -e '"+r.out+"/loop' ]; then "+loop+"; fi; test \"$(cat a.txt)\" = good")...)
+	putFile(t, r.out+"/loop", "")
+	before := r.state(t)
+	for i := range 20 {
+		os.Remove(r.out + "/pgid")
+		cmd := r.child(t, "", "lessons", "verify", "L-001")
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := exec.Command("head", "-1")
+		var first strings.Builder
+		head.Stdin, head.Stdout = pr, &first
+		if err := head.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdout, cmd.Stderr = pw, pw
+		ended := e2eStart(t, cmd)
+		pr.Close()
+		pw.Close()
+		code := e2eExit(t, cmd, ended)
+		head.Wait()
+		pgid := 0
+		if got := readOut(t, r.out+"/pgid"); got != "" { // head can leave before the command starts
+			pgid, _ = strconv.Atoi(got)
+			killGroupAtEnd(t, pgid)
+		}
+		r.cancelledRun(t, code, "", before, pgid)
+		if t.Failed() {
+			t.Fatalf("run %d of 20, head -1 printed %q", i+1, first.String())
+		}
+	}
+}
+
+// A command that crashes is a failing check, not one that could not run: the lesson whose check
+// crashes on the bad commit is verified, and hs check finds the repeat with the signal named.
+func TestCrashingCommandFailsItsCheck(t *testing.T) {
+	r := newE2ERepo(t, 3000, nil)
+	_, se := r.hs(0, r.learn(`ulimit -c 0; test "$(cat a.txt)" = good || kill -SEGV $$`)...)
+	if strings.Contains(se, "HS015") || strings.Contains(se, "draft") {
+		t.Errorf("hs learn read the crash as a command that could not run:\n%s", se)
+	}
+	r.write("a.txt", "bad\n")
+	out, se := r.hs(1, "check", "--all")
+	if all := out + se; !strings.Contains(all, "was killed by "+syscall.SIGSEGV.String()) || strings.Contains(all, "No repeats") {
+		t.Errorf("hs check of the bad a.txt did not report the crash as a finding:\n%s", all)
 	}
 }

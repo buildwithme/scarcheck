@@ -276,9 +276,12 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
-		// Only sh's own death shows here: a child killed by a signal (an OOM kill) makes sh exit 128+n, read as a failing check.
+		// A crash fails the check (sh can exec its last command, so a crashing test is sh's own death); SIGKILL comes from outside, as an OOM kill.
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			return false, "", fmt.Errorf("%w: \"%s\" was stopped by a signal (%s)", errCantRun, command, ws.Signal())
+			if ws.Signal() == syscall.SIGKILL {
+				return false, "", fmt.Errorf("%w: \"%s\" was stopped by a signal (%s)", errCantRun, command, ws.Signal())
+			}
+			return false, fmt.Sprintf("%s was killed by %s", command, ws.Signal()), nil
 		}
 		if ee.ExitCode() == 127 {
 			return false, "", fmt.Errorf("%w: \"%s\": command not found", errCantRun, command)
@@ -293,11 +296,19 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 
 // searchPaths name folders a program loads code from; a relative or empty entry would load the commit's.
 var searchPaths = map[string]bool{"PATH": true, "PYTHONPATH": true, "NODE_PATH": true, "PERL5LIB": true, "PERLLIB": true,
-	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true, "XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true, "GEM_PATH": true}
+	"RUBYLIB": true, "CLASSPATH": true, "GCONV_PATH": true, "XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true, "GEM_PATH": true,
+	"PYTHONHOME": true, "KUBECONFIG": true, "SSL_CERT_DIR": true, "TERMINFO_DIRS": true, "LOCPATH": true, "NLSPATH": true}
 
 // absPaths name one file or folder a program reads config or code from; a relative one would be the commit's.
 var absPaths = map[string]bool{"HOME": true, "BASH_ENV": true, "ENV": true, "ZDOTDIR": true, "PYTHONUSERBASE": true,
-	"PYTHONSTARTUP": true, "TMPDIR": true, "GEM_HOME": true, "BUNDLE_GEMFILE": true}
+	"PYTHONSTARTUP": true, "TMPDIR": true, "GEM_HOME": true, "BUNDLE_GEMFILE": true, "CURL_HOME": true, "PHPRC": true,
+	"AWS_CONFIG_FILE": true, "PIP_CONFIG_FILE": true, "SSL_CERT_FILE": true, "TERMINFO": true, "MAKEFILES": true,
+	"JAVA_HOME": true, "CARGO_HOME": true, "LUA_PATH": true, "LUA_CPATH": true}
+
+// relativeEntry is a value, or one ":" entry of it, that names a path from the current folder or home: in a fill, the commit's.
+func relativeEntry(e string) bool {
+	return e == "." || e == ".." || strings.HasPrefix(e, "./") || strings.HasPrefix(e, "../") || strings.HasPrefix(e, "~")
+}
 
 // commandEnv is hs's environment without GIT_* (the commit in progress); in a fill, git stops at the fill and refuses bare repos, and no loader path points into it.
 func commandEnv(environ []string, f *fill) []string {
@@ -326,6 +337,15 @@ func commandEnv(environ []string, f *fill) []string {
 		case absPaths[k] || strings.HasPrefix(k, "XDG_"):
 			if !strings.HasPrefix(v, "/") {
 				continue
+			}
+		default: // any other variable may name a path a tool reads, as CURL_HOME=. made curl read the commit's .curlrc
+			all := strings.Split(v, ":")
+			keep := slices.DeleteFunc(slices.Clone(all), relativeEntry)
+			if len(keep) == 0 {
+				continue
+			}
+			if len(keep) < len(all) {
+				kv = k + "=" + strings.Join(keep, ":")
 			}
 		}
 		env = append(env, kv)
