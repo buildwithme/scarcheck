@@ -12,10 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 type Finding struct {
@@ -63,6 +65,7 @@ type checkRun struct {
 	cantRun    []Skipped // a check that could not run (missing tool, timeout)
 	untrusted  []Skipped // command checks not yet trusted on this machine; Reason is the command
 	readErr    error     // the first file that could not be read (errTreeRead): the run fails
+	tooBig     []string  // staged or committed files over the batch reader's cap, skipped, once each
 	lessonsOK  int
 }
 
@@ -109,8 +112,9 @@ func (cr *checkRun) run(l *Lesson) {
 	}
 }
 
-// errTreeRead marks a file the run could not read (an object over the cap, a batch reader past
-// its deadline, a broken stream). Skipping it would let a commit with that file pass.
+// errTreeRead marks a file the run could not read (a batch reader past its deadline, a broken
+// stream). Skipping it would let a commit with that file pass. An object over the batch reader's
+// cap is skipped instead, as a binary file is, and reported.
 var errTreeRead = errors.New("cannot read")
 
 func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
@@ -142,6 +146,13 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 			data, err := cr.tree.Read(f)
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
 				continue // deleted, or a folder (a submodule, a nested repo)
+			}
+			if errors.Is(err, errObjectTooBig) {
+				cr.skipped = append(cr.skipped, Skipped{l.ID, c.Kind(), f + " is over " + sizeText(gitOutCap) + ", so it was not read"})
+				if !slices.Contains(cr.tooBig, f) {
+					cr.tooBig = append(cr.tooBig, f)
+				}
+				continue
 			}
 			if err != nil {
 				return nil, fmt.Errorf("%w %s: %w", errTreeRead, f, err)
@@ -433,6 +444,9 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	if cr.readErr != nil {
 		return nil, internalErr(cr.readErr)
 	}
+	for _, f := range cr.tooBig {
+		g.ui.Warn(f+" was not checked: it is over "+sizeText(gitOutCap), "Hindsight reads files up to "+sizeText(gitOutCap)+"; a bigger one is skipped, like a binary file.")
+	}
 	elapsed := time.Since(start)
 	if cr.staged {
 		for _, fd := range cr.findings {
@@ -519,10 +533,11 @@ func stats0(cr *checkRun, files []string, scopeWord string, start time.Time) str
 	return fmt.Sprintf("%s · %s · %s", plural(cr.lessonsOK, "lesson", "lessons"), plural(len(files), strings.TrimSuffix(scopeWord, "s"), scopeWord), ms(time.Since(start)))
 }
 
-// writeStepSummary appends a table to $GITHUB_STEP_SUMMARY when GitHub Actions provides one.
+// writeStepSummary appends a table to $GITHUB_STEP_SUMMARY when GitHub Actions provides one,
+// unless a memory stop came first.
 func writeStepSummary(fs []Finding, stats string) {
 	p := os.Getenv("GITHUB_STEP_SUMMARY")
-	if p == "" {
+	if p == "" || memoryStopped() != nil {
 		return
 	}
 	var b strings.Builder
@@ -702,32 +717,39 @@ func printFindings(u *UI, fs []Finding) {
 		}
 		by[f.Lesson] = append(by[f.Lesson], f)
 	}
+	// File names, source lines and lesson text come from the repo: shown with visible escapes.
 	for _, id := range order {
 		group := by[id]
-		u.Result("%s %s  %s", u.sym("✗"), u.bold(id), group[0].Rule)
+		u.Result("%s %s  %s", u.sym("✗"), u.bold(visible(id)), visible(group[0].Rule))
 		for _, f := range group {
 			if f.Line > 0 {
-				loc := fmt.Sprintf("%s:%d", f.File, f.Line)
+				loc := fmt.Sprintf("%s:%d", visible(f.File), f.Line)
 				if f.Column > 0 {
 					loc += fmt.Sprintf(":%d", f.Column)
 				}
 				u.Result("  %s", loc)
 			}
 			if f.Message != "" {
-				u.Result("  %s", f.Message)
+				u.Result("  %s", visible(f.Message))
 			}
 			for k, src := range f.frame {
 				if src == "\x00" {
 					continue
 				}
-				u.Result("  %5d │ %s", f.Line-1+k, src)
+				u.Result("  %5d │ %s", f.Line-1+k, visibleSource(src))
 				if k == 1 {
-					u.Result("        │ %s%s", strings.Repeat(" ", f.Column-1), u.paint(roleFail, strings.Repeat("^", max(1, f.EndColumn-f.Column))))
+					// The caret sits under the match as shown, escapes included.
+					rs := []rune(src)
+					from := min(f.Column-1, len(rs))
+					to := min(max(f.EndColumn-1, from), len(rs))
+					pad := utf8.RuneCountInString(visibleSource(string(rs[:from])))
+					width := utf8.RuneCountInString(visibleSource(string(rs[from:to])))
+					u.Result("        │ %s%s", strings.Repeat(" ", pad), u.paint(roleFail, strings.Repeat("^", max(1, width))))
 				}
 			}
 		}
 		if group[0].Fix != "" {
-			u.Result("  %s   %s", u.dim("fix"), u.code(group[0].Fix))
+			u.Result("  %s   %s", u.dim("fix"), u.code(visible(group[0].Fix)))
 		}
 		u.Result("")
 	}

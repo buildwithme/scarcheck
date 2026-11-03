@@ -31,6 +31,8 @@ var hsBuildDir string
 // TestMain refuses a run without the hstest tag, so nobody gets a green run that skipped the
 // HS_TEST_HOME seam (check 11). Started as `<test binary> hs-print-env`, it prints its
 // environment: check 4's helper, which (unlike the SIP-protected /usr/bin/env) keeps DYLD_*.
+// Every test runs with HOME, HS_TEST_HOME and XDG_CONFIG_HOME in one temp folder, so no test,
+// hs run or crash report writes into the real home.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "hs-print-env" {
 		for _, kv := range os.Environ() {
@@ -42,11 +44,63 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "run tests with -tags hstest")
 		os.Exit(2)
 	}
+	home, err := useTestHome()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "test home:", err)
+		os.Exit(2)
+	}
 	code := m.Run()
 	if hsBuildDir != "" {
 		os.RemoveAll(hsBuildDir)
 	}
+	os.RemoveAll(home)
 	os.Exit(code)
+}
+
+// useTestHome points HOME, HS_TEST_HOME and XDG_CONFIG_HOME at a new temp folder. Go's own
+// folders (and its env file, which lives under HOME on macOS) are pinned first, so hsBinary keeps
+// the warm build cache.
+func useTestHome() (string, error) {
+	names := []string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"}
+	out, err := exec.Command("go", append([]string{"env"}, names...)...).Output()
+	if err != nil {
+		return "", fmt.Errorf("go env: %v", err)
+	}
+	vals := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(vals) != len(names) {
+		return "", fmt.Errorf("go env printed %q", out)
+	}
+	for i, n := range names {
+		os.Setenv(n, vals[i])
+	}
+	home, err := os.MkdirTemp("", "hs-home-")
+	if err != nil {
+		return "", err
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("HS_TEST_HOME", home)
+	os.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	return home, nil
+}
+
+// No test writes into the real home: HOME (where crash reports and agent settings go), the home
+// the runner's git reads, and the config folder all lie in the test process's temp folder.
+func TestTestsUseATempHome(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, _ := os.UserCacheDir()
+	tmp := filepath.Clean(os.TempDir()) + "/"
+	for name, p := range map[string]string{"HOME": os.Getenv("HOME"), "HS_TEST_HOME": homeDir(),
+		"XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME"), "the cache folder": cache} {
+		if !strings.HasPrefix(p, tmp) || p == u.HomeDir || strings.HasPrefix(p, u.HomeDir+"/") {
+			t.Errorf("%s is %q, not a folder in %s", name, p, tmp)
+		}
+	}
+	if os.Getenv("GOCACHE") == "" {
+		t.Error("GOCACHE is not pinned, so builds start cold in the temp home")
+	}
 }
 
 var (
@@ -55,8 +109,7 @@ var (
 )
 
 // hsBinary builds hs once per test process, with or without the hstest tag, into a folder
-// named for the build so it can go first on PATH as "hs". Call it before t.Setenv("HOME"):
-// go keeps its build cache under HOME.
+// named for the build so it can go first on PATH as "hs".
 func hsBinary(t *testing.T, hstest bool) string {
 	t.Helper()
 	hsBuildMu.Lock()
@@ -207,30 +260,20 @@ func processGone(pid int) bool {
 }
 
 // trustedDir is a fresh folder whose whole path passes the runner's ownership walk, for fake
-// git binaries: a TMPDIR under the world-writable /private/tmp fails it. It tries the package
-// folder, then the user record's home.
+// git binaries: a TMPDIR under the world-writable /private/tmp fails it. It tries the test home,
+// macOS's per-user temp folder, then the package folder; never the real home.
 func trustedDir(t *testing.T) string {
 	t.Helper()
-	var bases []string
+	bases := []string{os.Getenv("HOME")}
+	if out, err := exec.Command("getconf", "DARWIN_USER_TEMP_DIR").Output(); err == nil {
+		bases = append(bases, strings.TrimSpace(string(out)))
+	}
 	if wd, err := os.Getwd(); err == nil {
 		bases = append(bases, wd)
 	}
-	if u, err := user.Current(); err == nil {
-		bases = append(bases, u.HomeDir)
-	}
 	for _, base := range bases {
 		base, err := filepath.EvalSymlinks(base)
-		if err != nil {
-			continue
-		}
-		ok := true
-		for d := base; ok; d = filepath.Dir(d) {
-			ok = ownerCheck(d) == ""
-			if filepath.Dir(d) == d {
-				break
-			}
-		}
-		if !ok {
+		if err != nil || !ownedPath(base) {
 			continue
 		}
 		dir, err := os.MkdirTemp(base, ".hs-test-")
@@ -244,6 +287,46 @@ func trustedDir(t *testing.T) string {
 	return ""
 }
 
+// ownedPath: p and every folder above it pass the runner's ownership check.
+func ownedPath(p string) bool {
+	for d := p; ; d = filepath.Dir(d) {
+		if ownerCheck(d) != "" {
+			return false
+		}
+		if filepath.Dir(d) == d {
+			return true
+		}
+	}
+}
+
+// Fake git binaries stay out of the real home even when neither the test home nor the package
+// folder passes the ownership walk, as in a copy of the repo under /private/tmp.
+func TestFakeGitsStayOutOfTheRealHome(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS has a per-user temp folder that always passes the walk")
+	}
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := filepath.EvalSymlinks(u.HomeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir("/tmp"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(wd) })
+	t.Setenv("HOME", "/tmp")
+	if dir := trustedDir(t); strings.HasPrefix(dir, home+"/") {
+		t.Errorf("trustedDir made %s, inside the real home", dir)
+	}
+}
+
 // fakeGit is a git in a trusted folder that answers version, the first call (from the pinned
 // repo) and the repo config read like git, then runs body for every other subcommand.
 func fakeGit(t *testing.T, body string) string {
@@ -251,7 +334,7 @@ func fakeGit(t *testing.T, body string) string {
 	return writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
 version) echo "git version 2.54.0"; exit 0;;
 rev-parse) echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR"; exit 0;;
-config) exit 1;;
+config) [ "$2" = --list ] && exit 0; exit 1;;
 esac
 `+body)
 }
@@ -370,8 +453,10 @@ func TestRepoConfigRunsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Config hooks ignore core.hooksPath: one in repo config, one in the included file, one in
-	// the global config of the test home (the runner's HOME), each on post-index-change.
-	zconf := filepath.Join(tmp, "z.gitconfig")
+	// the global config of the test home (the runner's HOME), each on post-index-change. The
+	// included file is in the git dir (hs refuses an include from outside it), named relative
+	// to the config, so each copy below reads its own.
+	zconf := filepath.Join(repo, ".git", "z.gitconfig")
 	putFile(t, zconf, "[filter \"z\"]\n\tclean = "+script("z", "cat")+"\n[hook \"inc\"]\n\tevent = post-index-change\n\tcommand = "+script("cfghook-include", "")+"\n")
 	global, _ := os.ReadFile(filepath.Join(f.home, ".gitconfig"))
 	putFile(t, filepath.Join(f.home, ".gitconfig"), string(global)+"[hook \"glob\"]\n\tevent = post-index-change\n\tcommand = "+script("cfghook-global", "")+"\n")
@@ -381,7 +466,7 @@ func TestRepoConfigRunsNothing(t *testing.T) {
 		{"filter.y.process", script("y", processFilter)}, {"filter.a.b.clean", script("ab", "cat")},
 		{"filter.Up.clean", script("up", "cat")}, {"filter.w.clean", script("w", "cat")},
 		{"filter.clean", script("nameless", "cat")}, // a [filter] section with no name
-		{"include.path", zconf},
+		{"include.path", "z.gitconfig"},
 		{"core.fsmonitor", script("fsmonitor", "exit 1")}, {"diff.external", script("ext", "exit 0")},
 		{"diff.t.textconv", script("textconv", `cat "$1"`)}, {"diff.c.command", script("diffcmd", "exit 0")},
 		{"diff.orderFile", fifo}, {"log.showSignature", "true"}, {"gpg.program", script("gpg", "exit 1")},
@@ -533,11 +618,16 @@ func TestTooManyFilterDrivers(t *testing.T) {
 }
 
 func TestParseRepoConfig(t *testing.T) {
-	c, err := parseRepoConfig([]byte("global\x00hook.glob.command\ny\x00global\x00includeif.gitdir:/nowhere/.path\n/x\x00" +
-		"local\x00filter.a.b.clean\ncat\x00local\x00filter.clean\ncat\x00local\x00filter.Up.smudge\x00" +
-		"local\x00hook.h.event\npost-index-change\x00local\x00hook.h.command\nx\x00local\x00hook.solo\nx\x00system\x00includeif.onbranch:x.path\n/x\x00"))
+	const g, l, x = "global\x00file:/h/.gitconfig\x00", "local\x00file:/r/.git/config\x00", "local\x00file:/r/.git/../x.cfg\x00"
+	c, err := parseRepoConfig([]byte(g + "hook.glob.command\ny\x00" + g + "includeif.gitdir:/nowhere/.path\n/x\x00" +
+		l + "filter.a.b.clean\ncat\x00" + l + "filter.clean\ncat\x00" + x + "filter.Up.smudge\x00" +
+		l + "hook.h.event\npost-index-change\x00" + l + "hook.h.command\nx\x00" + l + "hook.solo\nx\x00" +
+		"system\x00file:/etc/gitconfig\x00includeif.onbranch:x.path\n/x\x00command\x00command line:\x00core.pager\ncat\x00"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := []string{"file:/r/.git/config", "file:/r/.git/../x.cfg"}; !slices.Equal(c.origins, want) {
+		t.Errorf("the repo's own config comes from %q, want %q", c.origins, want)
 	}
 	want := [][2]string{
 		{"hook.glob.enabled", "false"}, {"hook.glob.event", ""}, {"hook.glob.command", ""},
@@ -552,7 +642,7 @@ func TestParseRepoConfig(t *testing.T) {
 		t.Error("a global or system includeIf counted as the repo's own")
 	}
 	for _, scope := range []string{"local", "worktree"} {
-		if c, _ := parseRepoConfig([]byte(scope + "\x00includeif.gitdir:**/worktrees/**.path\n/x\x00")); !c.includeIf {
+		if c, _ := parseRepoConfig([]byte(scope + "\x00file:/r/.git/config\x00includeif.gitdir:**/worktrees/**.path\n/x\x00")); !c.includeIf {
 			t.Errorf("an includeIf in %s config was missed", scope)
 		}
 	}
@@ -560,7 +650,7 @@ func TestParseRepoConfig(t *testing.T) {
 	// The cap stops the read at the 257th name: 100,000 names once took seconds.
 	var b strings.Builder
 	for i := 0; i < 100000; i++ {
-		fmt.Fprintf(&b, "local\x00filter.f%d.clean\ncat\x00", i)
+		fmt.Fprintf(&b, "local\x00file:/r/.git/config\x00filter.f%d.clean\ncat\x00", i)
 	}
 	big := []byte(b.String())
 	start := time.Now()
@@ -1036,10 +1126,15 @@ func TestGitDeadline(t *testing.T) {
 	plain.Process.Kill()
 	<-done
 
+	// The deadline is HS002 naming the time git got, not a crash.
+	stopped := func(err error, secs string) bool {
+		var herr *HSError
+		return errors.As(err, &herr) && herr.Code == "HS002" && strings.Contains(herr.Message, "git took longer than "+secs)
+	}
 	pids := countGitStarts(t)
 	start := time.Now()
-	if _, err := runGit(dir, "ls-files", "-z", "--others", "--exclude-standard"); err == nil {
-		t.Fatal("typed mode: the call returned no error")
+	if _, err := runGit(dir, "ls-files", "-z", "--others", "--exclude-standard"); !stopped(err, "10 s") {
+		t.Fatalf("typed mode: %v, want HS002 git took longer than 10 s", err)
 	}
 	if d := time.Since(start); d > 11500*time.Millisecond {
 		t.Fatalf("typed mode took %s", d)
@@ -1048,8 +1143,8 @@ func TestGitDeadline(t *testing.T) {
 	start = time.Now()
 	_, err := runGit(dir, "ls-files", "-z", "--others", "--exclude-standard")
 	setHookRun(false)
-	if err == nil {
-		t.Fatal("hook mode: the call returned no error")
+	if !stopped(err, "2 s") {
+		t.Fatalf("hook mode: %v, want HS002 git took longer than 2 s", err)
 	}
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("hook mode took %s", d)
@@ -1251,10 +1346,14 @@ func TestGitOutputCap(t *testing.T) {
 	gitOutCap = 1024
 	defer func() { gitOutCap = old }()
 	pids := countGitStarts(t)
+	// A call over the cap is HS002 naming the cap; the batch reader skips an object over it.
 	within := func(what string, fn func() error) {
 		t.Helper()
 		start := time.Now()
-		if err := fn(); err == nil || !strings.Contains(err.Error(), "output too large") {
+		err := fn()
+		var herr *HSError
+		if what == "batch reader" && !errors.Is(err, errObjectTooBig) ||
+			what != "batch reader" && (!errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "git output passed 1 KB")) {
 			t.Errorf("%s over the cap: %v", what, err)
 		}
 		if d := time.Since(start); d > 2*time.Second {
@@ -1283,11 +1382,11 @@ func TestSmallOutputCap(t *testing.T) {
 	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
 version) echo "git version 2.54.0"; exit 0;;
 rev-parse) [ "$2" = --show-toplevel ] && { echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR"; exit 0; };;
-config) [ "$2" = --get ] || exit 1;;
+config) [ "$2" = --list ] && exit 0; [ "$2" = --get ] || exit 1;;
 esac
 /usr/bin/yes a | /usr/bin/head -c 100000`))
 	dir := fakeRepo(t)
-	want := fmt.Sprintf("output too large (over %d bytes)", 64<<10)
+	want := "git output passed 64 KB"
 	for _, args := range [][]string{{"rev-parse", "--verify", "-q", "HEAD"}, {"config", "--get", "user.email"}} {
 		if _, err := runGit(dir, args...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("git %v printing 100 KB: %v, want %q", args, err, want)
@@ -1539,7 +1638,7 @@ func TestReplayRefusesConditionalInclude(t *testing.T) {
 	}
 	direct := repo("direct", func(dir string) { f.git(dir, "config", "includeIf."+cond+".path", wtOnly) })
 	viaInclude := repo("via-include", func(dir string) {
-		inc := filepath.Join(tmp, "inc.gitconfig")
+		inc := filepath.Join(dir, ".git", "inc.gitconfig") // in the git dir: an include from outside it is refused first
 		putFile(t, inc, "[includeIf \""+cond+"\"]\n\tpath = "+wtOnly+"\n")
 		f.git(dir, "config", "include.path", inc)
 	})
@@ -1669,8 +1768,8 @@ func TestOtherProcessesSkipPathAndGitVariables(t *testing.T) {
 	}
 }
 
-func TestCleanStderrDropsHiddenCharacters(t *testing.T) {
-	if got, want := cleanStderr([]byte("fatal: a‮b​c\x1b[31m\u0085d\n\te")), "fatal: abc[31md  e"; got != want {
+func TestCleanStderrShowsHiddenCharacters(t *testing.T) {
+	if got, want := cleanStderr([]byte("fatal: a‮b​c\x1b[31m\u0085d\n\te\xff")), `fatal: a\u202eb\u200bc\x1b[31m\x85d  e\xff`; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -1707,8 +1806,8 @@ printf '%s\n' "$c"`))
 	}
 }
 
-// A file the run cannot read fails it: skipping the file would let that commit pass. Deleted
-// files, folders (a nested repo, a submodule) and binary files are still skipped.
+// A git list over the cap fails the run with HS002. Deleted files, folders (a nested repo, a
+// submodule), binary files and objects over the cap are skipped; a skipped object is reported.
 func TestCheckFailsOnUnreadableFile(t *testing.T) {
 	old := gitOutCap
 	defer func() { gitOutCap = old }()
@@ -1731,7 +1830,8 @@ func TestCheckFailsOnUnreadableFile(t *testing.T) {
 	tr := initRepo()
 	tr.write("src/big.js", "import m from \"moment\"\n"+strings.Repeat("// pad\n", 300000)) // about 2 MB
 	tr.git("add", "src/big.js")
-	if code, out := check(tr, 1<<20, "check", "--staged"); code == 0 || !strings.Contains(out, "output too large") {
+	// A staged object over the cap is skipped and reported, as a binary file is skipped.
+	if code, out := check(tr, 1<<20, "check", "--staged"); code != 0 || !strings.Contains(out, "src/big.js was not checked: it is over 1 MB") {
 		t.Errorf("check --staged with an object over the cap: exit %d\n%s", code, out)
 	}
 
@@ -1739,7 +1839,7 @@ func TestCheckFailsOnUnreadableFile(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		tr.write(fmt.Sprintf("untracked/a-rather-long-file-name-%03d.txt", i), "x\n")
 	}
-	if code, out := check(tr, 2048, "check"); code == 0 || !strings.Contains(out, "output too large") {
+	if code, out := check(tr, 2048, "check"); code != 3 || !strings.Contains(out, "git output passed 2 KB") || !strings.Contains(out, "HS002") {
 		t.Errorf("check with an untracked list over the cap: exit %d\n%s", code, out)
 	}
 
@@ -1768,6 +1868,123 @@ func TestCheckFailsOnUnreadableFile(t *testing.T) {
 	defer tree.Close()
 	if _, err := tree.Read("sub"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("reading a staged submodule: %v, want it skipped as not a file", err)
+	}
+}
+
+// The runner's deadline and output cap are HS002 naming the cause, never a crash report.
+func TestRunnerLimitsAreNotCrashes(t *testing.T) {
+	for _, c := range []struct{ name, body, cause string }{
+		{"output past the cap", "exec /usr/bin/yes", "git output passed 64 MB"},
+		{"past the deadline", "exec /bin/sleep 30", "git took longer than 10 s"},
+	} {
+		useGitCandidates(t, fakeGit(t, c.body))
+		dir := fakeRepo(t)
+		putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n")
+		putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+		t.Setenv("HOME", t.TempDir())
+		var out, errb bytes.Buffer
+		code := run([]string{"-C", dir, "--no-input", "check"}, &out, &errb)
+		if code != 3 || !strings.Contains(errb.String(), "HS002") || !strings.Contains(errb.String(), c.cause) {
+			t.Errorf("%s: exit %d, want 3 with HS002 naming %q:\n%s%s", c.name, code, c.cause, out.String(), errb.String())
+		}
+		cache, _ := os.UserCacheDir()
+		if ents, _ := os.ReadDir(filepath.Join(cache, "hindsight")); len(ents) > 0 {
+			t.Errorf("%s: a crash report was written: %v", c.name, ents[0].Name())
+		}
+	}
+}
+
+// hs compile goes on when git cannot list HEAD (here ls-tree prints 80 MB): the rules files are
+// written, with a warning that no lesson was checked against HEAD.
+func TestCompileGoesOnWhenHeadIsTooBig(t *testing.T) {
+	useGitCandidates(t, fakeGit(t, `[ "$1" = ls-tree ] && exec /usr/bin/head -c 83886080 /dev/zero
+exit 0`))
+	dir := fakeRepo(t)
+	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
+	putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+	t.Setenv("HOME", t.TempDir())
+	var out, errb bytes.Buffer
+	code := run([]string{"-C", dir, "--no-input", "compile"}, &out, &errb)
+	if code != 0 || !strings.Contains(errb.String(), "Could not check verified lessons against HEAD") || !strings.Contains(errb.String(), "git output passed 64 MB") {
+		t.Errorf("hs compile with an 80 MB ls-tree: exit %d, want 0 with the warning:\n%s%s", code, out.String(), errb.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md")); err != nil || !strings.Contains(string(b), "dayjs") {
+		t.Errorf("CLAUDE.md: %v %q", err, b)
+	}
+}
+
+// A staged file over the batch reader's 64 MB cap does not block the commit: a grep lesson with
+// no path filter skips it, as a binary file, and the run says so.
+func TestBigStagedFileIsSkipped(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "hs init")
+	tr.write("big.txt", strings.Repeat("import m from \"moment\"\n", 65<<20/23+1))
+	tr.git("add", "big.txt")
+	var out, errb bytes.Buffer
+	code := run([]string{"-C", tr.root, "--no-input", "check", "--staged"}, &out, &errb)
+	if code != 0 || !strings.Contains(errb.String(), "big.txt was not checked: it is over 64 MB") {
+		t.Errorf("check --staged with a 65 MB staged file: exit %d, want 0 with it skipped:\n%s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	run([]string{"-C", tr.root, "--no-input", "check", "--staged", "--format", "json"}, &out, &errb)
+	if !strings.Contains(out.String(), `"reason": "big.txt is over 64 MB, so it was not read"`) {
+		t.Errorf("--format json does not list the skipped file:\n%s", out.String())
+	}
+}
+
+// File names, source lines and commit subjects a repo chose reach the terminal with visible
+// escapes: a name that sets the title and clears the screen does neither.
+func TestRepoTextIsEscapedOnStdout(t *testing.T) {
+	const evil = "\x1b]0;OWNED\x07\x1b[2J"
+	const shown = `\x1b]0;OWNED\x07\x1b[2J`
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.write("x"+evil+"y.js", "import m from \"moment\" // "+evil+"\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "hs init")
+	var out, errb bytes.Buffer
+	code := run([]string{"-C", tr.root, "--no-input", "check", "--all"}, &out, &errb)
+	if s := out.String() + errb.String(); code != 1 || strings.ContainsAny(s, "\x1b\x07") || !strings.Contains(s, "x"+shown+"y.js") || !strings.Contains(s, "// "+shown) {
+		t.Errorf("hs check --all: exit %d, want 1 with the name and line in escapes:\n%q", code, s)
+	}
+
+	tr.write("a.txt", "a\n")
+	tr.git("add", "a.txt")
+	tr.git("commit", "-qm", "fix "+evil+" for good")
+	if subject := tr.git("log", "-1", "--format=%s"); !strings.Contains(subject, evil) {
+		t.Fatalf("positive control: git dropped the escape bytes from the subject: %q", subject)
+	}
+	out.Reset()
+	errb.Reset()
+	run([]string{"-C", tr.root, "--no-input", "learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--check", "grep:moment", "--yes"}, &out, &errb)
+	if s := out.String() + errb.String(); strings.ContainsAny(s, "\x1b\x07") || !strings.Contains(s, "fix "+shown+" for good") {
+		t.Errorf("hs learn --from-commit HEAD printed the subject raw:\n%q", s)
+	}
+}
+
+// Only a folder outside every repo is "not inside a git repository": any other failure to open
+// the repo is HS002 with its cause.
+func TestOpenRepoNamesTheCause(t *testing.T) {
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
+version) echo "git version 2.54.0";;
+rev-parse) echo "$GIT_WORK_TREE";;
+esac`))
+	dir := fakeRepo(t)
+	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n")
+	var out, errb bytes.Buffer
+	code := run([]string{"-C", dir, "--no-input", "check"}, &out, &errb)
+	if s := errb.String(); code != 3 || !strings.Contains(s, "HS002") || !strings.Contains(s, "unexpected answer") || strings.Contains(s, "not inside a git repository") {
+		t.Errorf("a first call git answers wrongly: exit %d, want HS002 with the cause:\n%s%s", code, out.String(), s)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"-C", t.TempDir(), "--no-input", "check"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "not inside a git repository") {
+		t.Errorf("a folder outside any repo: exit %d\n%s", code, errb.String())
 	}
 }
 
@@ -1801,7 +2018,8 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 		t.Errorf("HS009 fix in cli.md %q, in gitx.go %q", fix, hs009Fix)
 	}
 	for _, msg := range []string{"too many filter drivers and hooks", "cannot read the index git is committing", "does not replay commits in this repo",
-		strings.TrimSuffix(refuseRepo("").Message, " "), memoryErr().Message} {
+		strings.TrimSuffix(refuseRepo("").Message, " "), memoryErr().Message, strings.TrimSuffix(gitStopped("", "").Message, ": "),
+		"git took longer than", "git output passed", repoCheckSlow, "pack-refs --all", "git gc", "25000 refs and object folders in all"} {
 		if !strings.Contains(rows["HS002"], msg) {
 			t.Errorf("the HS002 row in cli.md does not name %q", msg)
 		}

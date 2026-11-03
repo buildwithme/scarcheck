@@ -121,7 +121,7 @@ func readSettings(path string) (*node, []byte, *HSError) {
 	}
 	if perr != nil {
 		return nil, data, &HSError{Code: "HS041", Exit: 1, Message: tilde(path) + " is not valid JSON, so it was not changed",
-			Why: perr.Error() + ".", Fix: []string{"Fix the file and run this again, or paste the block by hand:\n  hs hooks install --dry-run"}}
+			Why: perr.Error() + ".", Fix: []string{"Fix the file and run this again, or paste the block by hand: hs hooks install --dry-run"}}
 	}
 	return n, data, nil
 }
@@ -218,7 +218,7 @@ type hooksRefused struct{ line string }
 func (e *hooksRefused) Error() string { return e.line }
 
 func linkRefused(p string) *hooksRefused {
-	return &hooksRefused{tilde(p) + " is a link; add `hs check --staged` to that hook yourself"}
+	return &hooksRefused{visible(tilde(p)) + " is a link; add `hs check --staged` to that hook yourself"}
 }
 
 // gitHooksDir is the folder git runs hooks from, links resolved. Without core.hooksPath it is
@@ -260,7 +260,7 @@ func gitHooksDir(root string) (string, error) {
 				if fi.Mode()&os.ModeSymlink != 0 {
 					return "", linkRefused(head)
 				}
-				return "", &hooksRefused{tilde(head) + " is not a folder; add `hs check --staged` to that hook yourself"}
+				return "", &hooksRefused{visible(tilde(head)) + " is not a folder; add `hs check --staged` to that hook yourself"}
 			}
 			continue
 		}
@@ -269,7 +269,7 @@ func gitHooksDir(root string) (string, error) {
 		if (scope == "global" || scope == "system") && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/")) {
 			return dir, nil // the person's own choice
 		}
-		if slices.Contains(rest, "..") || real != r.top && !strings.HasPrefix(real, r.top+"/") {
+		if slices.Contains(rest, "..") || !within(real, r.top) {
 			return "", &hooksRefused{hooksPathOutside}
 		}
 		return dir, nil
@@ -287,9 +287,29 @@ func hookLinks(dir string) error {
 	return nil
 }
 
+// maxHookFile: a hook file over 1 MB is not one hs wrote, and hs does not read it.
+const maxHookFile = 1 << 20
+
+var errHookTooBig = errors.New("is over 1 MB")
+
 // readHook reads a hook file without following a link at it or waiting on a FIFO.
 func readHook(p string) ([]byte, error) {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	return readRegular(p, syscall.O_NOFOLLOW)
+}
+
+// readInRepo reads a file that may be a link inside the repo (.husky/pre-commit, a pre-commit
+// linked to a script in the repo), as readHook does, and only when it resolves inside root.
+func readInRepo(root, p string) ([]byte, error) {
+	if !insideRoot(root, followLink(p)) {
+		return nil, errors.New(p + " leads outside the repo")
+	}
+	return readRegular(p, 0)
+}
+
+// readRegular reads a regular file of at most maxHookFile, opened with flags and without waiting
+// on a FIFO.
+func readRegular(p string, flags int) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|flags, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +317,11 @@ func readHook(p string) ([]byte, error) {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return nil, errors.New(p + " is not a regular file")
 	}
-	return io.ReadAll(f)
+	b, err := io.ReadAll(io.LimitReader(f, maxHookFile+1))
+	if err == nil && len(b) > maxHookFile {
+		return nil, fmt.Errorf("%s %w", p, errHookTooBig)
+	}
+	return b, err
 }
 
 func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
@@ -307,9 +331,9 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		if !insideRoot(r.Root, followLink(p)) {
 			return outsideRepoErr(".husky/pre-commit", followLink(p))
 		}
-		old, err := os.ReadFile(p)
+		old, err := readRegular(p, 0)
 		if err != nil && !os.IsNotExist(err) {
-			return &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: err.Error()}
+			return &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: visible(err.Error())}
 		}
 		if hasHuskyLine(string(old)) {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
@@ -355,13 +379,14 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		return internalErr(err)
 	}
 	p := filepath.Join(dir, "pre-commit")
-	rel := relTo(r.Root, p)
+	rel := visible(relTo(r.Root, p))
 	if dry {
 		u.Result("%s", preCommitScript)
 		return nil
 	}
 	note := ""
-	if old, err := readHook(p); err == nil && !strings.Contains(string(old), preCommitMark) {
+	// A hook over 1 MB is not ours either: it is kept, never written over.
+	if old, err := readHook(p); err == nil && !strings.Contains(string(old), preCommitMark) || errors.Is(err, errHookTooBig) {
 		if strings.Contains(string(old), "hs check --staged") {
 			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
 			return nil
@@ -404,9 +429,9 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 		if !insideRoot(r.Root, followLink(p)) {
 			return false, outsideRepoErr(".husky/pre-commit", followLink(p))
 		}
-		old, err := os.ReadFile(p)
+		old, err := readRegular(p, 0)
 		if err != nil {
-			return false, &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: err.Error()}
+			return false, &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: visible(err.Error())}
 		}
 		var kept []string
 		for _, ln := range strings.SplitAfter(string(old), "\n") {
@@ -452,7 +477,7 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 		}
 		msg = " · restored your hook"
 	}
-	g.ui.Out("%s Removed %s%s", g.ui.sym("✓"), relTo(r.Root, p), msg)
+	g.ui.Out("%s Removed %s%s", g.ui.sym("✓"), visible(relTo(r.Root, p)), msg)
 	return true, nil
 }
 
@@ -643,7 +668,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		}
 		root, orig, herr := readSettings(p)
 		if herr != nil {
-			herr.Fix = []string{"Fix the file and run this again, or paste the block by hand:\n  hs hooks install " + t + " --dry-run"}
+			herr.Fix = []string{"Fix the file and run this again, or paste the block by hand: hs hooks install " + t + " --dry-run"}
 			return nil, herr
 		}
 		before := root.marshal()
@@ -812,31 +837,48 @@ func hooksStatus(g *Global) (any, *HSError) {
 		if t, ok := last[agent]; ok {
 			ran = " · last ran " + ago(t)
 		}
-		u.Result("%-12s %s on   %s · %s%s", agent, u.sym("✓"), where, plural(n, "hook", "hooks"), ran)
+		u.Result("%-12s %s on   %s · %s%s", agent, u.sym("✓"), visible(where), plural(n, "hook", "hooks"), ran)
 		data[agent] = map[string]any{"on": true, "file": where, "hooks": n}
 	}
-	pc, refusedLine := "", ""
+	pc, via, note, refusedLine := "", "", "", ""
 	var refused *hooksRefused
-	if b, err := os.ReadFile(filepath.Join(r.Root, ".husky", "pre-commit")); err == nil && hasHuskyLine(string(b)) {
+	if b, err := readInRepo(r.Root, filepath.Join(r.Root, ".husky", "pre-commit")); err == nil && hasHuskyLine(string(b)) {
 		pc = ".husky/pre-commit"
 	} else if d, err := gitHooksDir(r.Root); err == nil {
-		err = hookLinks(d)
-		if err == nil {
-			// As install reads it: never through a link, never waiting on a FIFO.
-			if b, err := readHook(filepath.Join(d, "pre-commit")); err == nil && strings.Contains(string(b), "hs check --staged") {
-				pc = relTo(r.Root, filepath.Join(d, "pre-commit"))
+		// Only a link at pre-commit decides the state. Status follows one that stays inside the
+		// repo (a pre-commit linked to a script there); install never writes through a link.
+		p := filepath.Join(d, "pre-commit")
+		var b []byte
+		var rerr error
+		switch {
+		case !isLink(p):
+			b, rerr = readHook(p)
+		case insideRoot(r.Root, followLink(p)):
+			b, rerr = readInRepo(r.Root, p)
+			via = relTo(r.Root, realPath(p))
+		default:
+			refusedLine = linkRefused(p).line
+		}
+		if rerr == nil && strings.Contains(string(b), "hs check --staged") {
+			pc = relTo(r.Root, p)
+		}
+		if lp := p + ".local"; isLink(lp) {
+			if pc != "" {
+				note = " · " + visible(relTo(r.Root, lp)) + " is a link"
+			} else if refusedLine == "" {
+				refusedLine = linkRefused(lp).line
 			}
-		} else if errors.As(err, &refused) {
-			refusedLine = refused.line
 		}
 	} else if errors.As(err, &refused) {
 		refusedLine = refused.line
 	}
 	switch {
+	case pc != "" && via != "":
+		u.Result("%-12s %s on   %s (through a link to %s)%s", "pre-commit", u.sym("✓"), visible(pc), visible(via), note)
 	case pc != "":
-		u.Result("%-12s %s on   %s", "pre-commit", u.sym("✓"), pc)
+		u.Result("%-12s %s on   %s%s", "pre-commit", u.sym("✓"), visible(pc), note)
 	case refusedLine != "":
-		u.Result("%-12s %s off  %s", "pre-commit", u.sym("!"), shown(refusedLine))
+		u.Result("%-12s %s off  %s", "pre-commit", u.sym("!"), visible(refusedLine))
 	default:
 		u.Result("%-12s %s off  not installed · hs hooks install pre-commit", "pre-commit", u.sym("!"))
 	}
@@ -1079,8 +1121,12 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 	}
 	repo, herr := openRepo(root)
 	if herr != nil {
-		if herr.Code == "HS009" { // fails open like every hook error, but not silently
+		// Fails open like every hook error, but not silently when git or the check itself is the cause.
+		switch {
+		case herr.Code == "HS009":
 			fmt.Fprintln(stderr, "Hindsight: no usable git found (HS009), so this hook checked nothing. Run hs check to see why.")
+		case herr.Message == refuseRepo(repoCheckSlow).Message:
+			fmt.Fprintln(stderr, "Hindsight: the repo check took too long, so this hook checked nothing.")
 		}
 		return 0
 	}

@@ -76,19 +76,22 @@ func errNotGit(dir string) *HSError {
 		Fix: []string{"git init first, or run it inside a repo, or pass -C <dir>"}}
 }
 
-// openRepo finds the git root and its .hindsight folder and loads config.
+// openRepo finds the git root and its .hindsight folder and loads config. Only a folder outside
+// any repo is "not inside a git repository"; any other failure names its cause.
 func openRepo(dir string) (*Repo, *HSError) {
 	root, err := gitRoot(dir)
 	var herr *HSError
-	if errors.As(err, &herr) {
-		return nil, herr // no usable git
-	}
-	if err != nil {
+	switch {
+	case errors.As(err, &herr):
+		return nil, herr // no usable git, a repo hs does not read, a git it stopped
+	case errors.Is(err, errOutsideRepo):
 		return nil, errNotGit(dir)
+	case err != nil:
+		return nil, refuseRepo(err.Error())
 	}
 	if _, err := os.Stat(filepath.Join(root, ".hindsight", "config.toml")); err != nil {
 		return nil, &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
-			Why: "There is no .hindsight/ in " + tilde(root) + ".",
+			Why: "There is no .hindsight/ in " + visible(tilde(root)) + ".",
 			Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
 	}
 	r := &Repo{Root: root, Cfg: defaultConfig()}
@@ -206,6 +209,14 @@ func writeTemp(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+// removeFile deletes a file hs wrote, unless a memory stop came first.
+func removeFile(path string) error {
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
 // errStateLink: a link committed at .hindsight/state, a subfolder or a file in it.
 var errStateLink = errors.New("is a link; .hindsight/state holds only local files")
 
@@ -261,7 +272,11 @@ func (r *Repo) logEvent(e Event) {
 
 // appendJSONL appends one record. State files hold prompt text and commands, so they are
 // private (0600) and the state folder ignores itself even if .hindsight/.gitignore is gone.
+// After a memory stop it writes nothing.
 func appendJSONL(path string, v any) error {
+	if err := memoryStopped(); err != nil {
+		return err
+	}
 	if err := stateLink(path); err != nil {
 		return err
 	}
@@ -280,7 +295,11 @@ func appendJSONL(path string, v any) error {
 }
 
 // ensureDir creates dir; under .hindsight/state it also drops a "*" .gitignore at the state root.
+// After a memory stop it writes nothing.
 func ensureDir(dir string) error {
+	if err := memoryStopped(); err != nil {
+		return err
+	}
 	if err := stateLink(filepath.Join(dir, "x")); err != nil { // before MkdirAll, which follows links
 		return err
 	}

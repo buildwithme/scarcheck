@@ -221,7 +221,8 @@ type compileOpts struct {
 }
 
 // markFailing holds back verified lessons whose code checks flag HEAD. It returns the error that
-// stopped it from reading HEAD; compile stops on it, the listings show what they have.
+// stopped it from reading HEAD; compile warns (or stops, on a memory stop), the listings show
+// what they have.
 func markFailing(r *Repo, ls []*Lesson) error {
 	if !hasHead(r.Root) {
 		return nil
@@ -255,15 +256,17 @@ func markFailing(r *Repo, ls []*Lesson) error {
 	return nil
 }
 
+// firstPlace names the first finding for the terminal; the file name is the repo's, so it is
+// shown with visible escapes.
 func firstPlace(fs []Finding) string {
 	f := fs[0]
 	if f.Line > 0 {
-		return fmt.Sprintf("%s:%d", f.File, f.Line)
+		return fmt.Sprintf("%s:%d", visible(f.File), f.Line)
 	}
 	if f.File != "" {
-		return f.File + " exists"
+		return visible(f.File) + " exists"
 	}
-	return f.Message
+	return visible(f.Message)
 }
 
 // rank orders lessons for the budget: repeats caught in 90 days, then scope, then age.
@@ -296,8 +299,13 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	if err != nil {
 		return lessonErr(err)
 	}
+	// Only a memory stop ends the compile; a HEAD git cannot list (too big, too slow, a partial
+	// clone) leaves the lessons as they are, with a warning.
 	if err := markFailing(r, lessons); err != nil {
-		return internalErr(err)
+		if merr := memoryStopped(); merr != nil {
+			return internalErr(merr)
+		}
+		u.Warn("Could not check verified lessons against HEAD", visible(err.Error())+"\nNo lesson was held back as failing.")
 	}
 	var in, held []*Lesson
 	for _, l := range lessons {

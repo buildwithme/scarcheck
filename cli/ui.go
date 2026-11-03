@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Output grammar from design/cli/cli.md section 3: results on stdout, everything else on stderr.
@@ -216,8 +217,8 @@ func (u *UI) Hint(format string, a ...any) {
 	u.Line("%s %s", u.sym("›"), fmt.Sprintf(format, a...))
 }
 
-// shown drops control and hidden characters (hiddenRune) but newline and tab from text that can
-// carry a name a repo chose, like a refusal's path, so it cannot drive the terminal.
+// shown drops control and hidden characters (hiddenRune) but newline and tab, for the warnings
+// --json lists. The terminal gets visible instead.
 func shown(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r != '\n' && hiddenRune(r) {
@@ -227,16 +228,62 @@ func shown(s string) string {
 	}, s)
 }
 
+// visible shows text a repo chose (a path, a ref or file name, a commit subject, a config value,
+// git's stderr) with each control or hidden character written as an escape: \n, \r, \t, \x1b for
+// C0, DEL and C1, ​ for format and other hidden characters (hiddenRune), \xff for a byte that
+// is not UTF-8. So it cannot drive the terminal or start a line, and no character goes missing.
+func visible(s string) string { return escapeHidden(s, false) }
+
+// visibleSource is visible for a source line, where a tab stays a tab.
+func visibleSource(s string) string { return escapeHidden(s, true) }
+
+// visibleLines is visible for each line of multi-line text, like an error's Why.
+func visibleLines(s string) string {
+	ls := strings.Split(s, "\n")
+	for i, l := range ls {
+		ls[i] = visible(l)
+	}
+	return strings.Join(ls, "\n")
+}
+
+func escapeHidden(s string, tabs bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && n == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case r == '\t' && tabs:
+			b.WriteByte('\t')
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r >= 0x7f && r < 0xa0:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case hiddenRune(r) && r > 0xffff:
+			fmt.Fprintf(&b, `\U%08x`, r)
+		case hiddenRune(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteString(s[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
+}
+
 // Warn prints a ! line on stderr; -q keeps it (only --json drops it, which lists warnings).
 func (u *UI) Warn(headline, why string) {
-	headline, why = shown(headline), shown(why)
-	u.warnings = append(u.warnings, headline)
+	u.warnings = append(u.warnings, shown(headline))
 	if u.json {
 		return
 	}
-	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+headline))
+	fmt.Fprintln(u.err, u.text(u.sym("!")+" "+visible(headline)))
 	if why != "" {
-		fmt.Fprintln(u.err, u.text("  "+why))
+		fmt.Fprintln(u.err, u.text("  "+visibleLines(why)))
 	}
 }
 
@@ -256,22 +303,23 @@ func (u *UI) PrintError(e *HSError) {
 	if u.json {
 		return
 	}
+	// Only Why may hold more than one line; a newline anywhere else is shown as \n.
 	w := u.err
-	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(shown(e.Message))))
-	for _, l := range strings.Split(shown(e.Why), "\n") {
+	fmt.Fprintln(w, u.text(u.sym("✗")+" "+u.bold(visible(e.Message))))
+	for _, l := range strings.Split(e.Why, "\n") {
 		if l != "" {
-			fmt.Fprintln(w, u.text("  "+l))
+			fmt.Fprintln(w, u.text("  "+visible(l)))
 		}
 	}
 	for _, f := range e.Fix {
-		fmt.Fprintln(w, u.text(u.sym("›")+" "+shown(f)))
+		fmt.Fprintln(w, u.text(u.sym("›")+" "+visible(f)))
 	}
 	if e.Code == "" {
 		return
 	}
 	ref := fmt.Sprintf("%s · exit %d", e.Code, e.Exit)
 	if e.Note != "" {
-		ref = shown(e.Note) + " · " + ref
+		ref = visible(e.Note) + " · " + ref
 	}
 	fmt.Fprintln(w, u.text("  "+u.dim(ref)))
 }

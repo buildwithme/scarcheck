@@ -414,7 +414,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	subject, _ := git(r.Root, "log", "-1", "--format=%s", rp.after)
 	subject = strings.TrimSpace(subject) // git keeps trailing Unicode spaces; wireBody trims before it redacts
-	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), subject)
+	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), visible(subject))
 	l.Evidence[0].Commit += " " + subject
 	if rule == "" {
 		rule = tidyRule(redact(stripRuleLabels(subject)))
@@ -444,16 +444,16 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if at := hiddenAt(wireBody(l), true, true); at != "" {
 		return nil, usageErr("The fix text has a hidden character, "+at, "Retype it, or paste it as plain text")
 	}
-	u.Line("%s Rule        %s", u.sym("✓"), l.Rule)
-	u.Line("%s Fix text    %s", u.sym("✓"), fix)
+	u.Line("%s Rule        %s", u.sym("✓"), visible(l.Rule))
+	u.Line("%s Fix text    %s", u.sym("✓"), visible(fix)) // the commit subject, which the hidden-character check skips
 	for _, c := range checks {
 		label := "Check"
 		if c.Kind() == "block-command" {
 			label = "Guard"
 		}
-		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), c.Arg())
+		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), visible(c.Arg()))
 		if c.Instead != "" {
-			u.Line("  %-11s %s", "Instead", c.Instead)
+			u.Line("  %-11s %s", "Instead", visible(c.Instead))
 		}
 	}
 	n := nextLessonNumber(r) // before the prompt: no point approving a lesson that cannot be saved
@@ -644,13 +644,13 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	}
 	subject, _ := git(r.Root, "log", "-1", "--format=%s", full)
 	u := g.ui
-	u.Line("%s Fix         %s %s", u.sym("●"), short(full), subject)
+	u.Line("%s Fix         %s %s", u.sym("●"), short(full), visible(subject))
 	for _, c := range checks {
 		label := "Check"
 		if c.Kind() == "block-command" {
 			label = "Guard"
 		}
-		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), c.Arg())
+		u.Line("%s %-11s %s %s", u.sym("✓"), label, c.Kind(), visible(c.Arg()))
 	}
 	rp := replay{before: full + "^", after: full, label: short(full) + "^"}
 	// Guards replay against the session commands that drafted them, when there was a session.
