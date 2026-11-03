@@ -238,9 +238,9 @@ func dfRow(t *testing.T, dir, key string, args ...string) map[string]uint64 {
 	return nums
 }
 
-// freeSpace reads the disk df reads: the bytes left to users (not the root's reserve), and the
-// inodes where df shows any; it fails on a missing folder. df runs before and after each read,
-// and up to 5 times, as other test runs write meanwhile.
+// freeSpace reads the disk df reads: the bytes df shows as available (on Linux that leaves out
+// the root's reserve; APFS keeps none), and the inodes where df shows any; it fails on a missing
+// folder. df runs before and after each read, and up to 5 times, as other test runs write meanwhile.
 func TestLimitFreeSpaceMatchesDf(t *testing.T) {
 	dir := t.TempDir()
 	inodeArgs := []string{"-Pi"}
@@ -370,16 +370,12 @@ func TestLimitTempOpenRules(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// macOS judges O_DIRECTORY on the link itself, before O_NOFOLLOW's ELOOP
-	loop := []string{syscall.ENOTDIR.Error()}
-	if runtime.GOOS != "darwin" {
-		loop = append(loop, syscall.ELOOP.Error())
-	}
 	for _, c := range []struct {
 		how, tmp string
 		want     []string
 	}{
-		{"a link to a folder", link, loop},
+		// macOS and Linux judge O_DIRECTORY on the link itself, before O_NOFOLLOW's ELOOP
+		{"a link to a folder", link, []string{syscall.ENOTDIR.Error()}},
 		{"a regular file", file, []string{syscall.ENOTDIR.Error()}},
 		{"a missing x\\ny", filepath.Join(base, "x\ny"), []string{syscall.ENOENT.Error()}},
 	} {
@@ -611,7 +607,7 @@ func limitChild(t *testing.T, mode string) {
 		f.until = time.Now().Add(-time.Second)
 		go func() { returned <- fmt.Sprint(fillStep(f)) }()
 		limitChildStops(f, returned)
-	case "blob": // the cancel lands during a blob read, which then fails
+	case "blob": // the cancel lands during a blob read, which then fails past the deadline: the cancel wins
 		fx := newFixture(t)
 		dir := filepath.Join(t.TempDir(), "r")
 		fx.repo(dir, map[string]string{"a": "a\n", "b": "b\n"})
@@ -629,6 +625,7 @@ func limitChild(t *testing.T, mode string) {
 		setWriting(true)
 		fillBlobSeam = func(string) {
 			cancelAll()
+			f.until = time.Now().Add(-time.Second)
 			f.tree.batch.cmd.Process.Kill()
 		}
 		go func() {
@@ -666,13 +663,37 @@ func limitChild(t *testing.T, mode string) {
 		if ents, _ := filepath.Glob(filepath.Join(os.TempDir(), "hs-verify-*")); len(ents) > 0 {
 			fmt.Println("a fill was made after the cancel:", ents)
 		}
+	case "temp": // a step of fillTree fails after the temp folder exists, the cancel in first
+		fx := newFixture(t)
+		dir := filepath.Join(t.TempDir(), "r")
+		fx.repo(dir, map[string]string{"a": "a\n"})
+		rev := fx.git(dir, "rev-parse", "HEAD")
+		made := make(chan string, 1)
+		fillKernelPath = func(d *os.File) (string, error) {
+			cancelAll()
+			made <- d.Name()
+			return "", syscall.EIO
+		}
+		go func() {
+			_, err := fillTree(dir, rev)
+			returned <- fmt.Sprint(err)
+		}()
+		select {
+		case tmp := <-made:
+			limitChildStops(&fill{tmp: tmp}, returned)
+		case r := <-returned:
+			fmt.Println("returned before its failing step:", r)
+		case <-time.After(time.Minute):
+			fmt.Println("the failing step never ran")
+		}
 	}
 	fmt.Println("done")
 	os.Exit(0)
 }
 
 // After a cancel no step of the fill returns, so main never prints an error or exits before the
-// signal handler's 130: fillStep (also past the deadline), a blob read that fails, and fillTree.
+// signal handler's 130: fillStep (also past the deadline), a blob read that fails (also past the
+// deadline), and fillTree before and after the temp folder exists, which is then gone.
 func TestLimitCancelStopsTheFill(t *testing.T) {
 	if mode := os.Getenv("HS_LIMIT_CHILD"); mode != "" {
 		limitChild(t, mode)
@@ -682,7 +703,7 @@ func TestLimitCancelStopsTheFill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"late", "blob", "tree"} {
+	for _, mode := range []string{"late", "blob", "tree", "temp"} {
 		t.Run(mode, func(t *testing.T) {
 			cmd := exec.Command(exe, "-test.run=^TestLimitCancelStopsTheFill$")
 			cmd.Env = append(os.Environ(), "HS_LIMIT_CHILD="+mode, "TMPDIR="+t.TempDir())

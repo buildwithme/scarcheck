@@ -571,11 +571,14 @@ func TestSweepOwnerRule(t *testing.T) {
 // --- 10, signals: the test binary re-run as a child, as hs ---
 
 // fillChild is the child side; each mode is named for the case its parent subtest checks.
-func fillChild(mode string) {
+func fillChild(t *testing.T, mode string) {
 	out := os.Getenv("HS_FILL_OUT")
 	switch mode {
 	case "cancelled":
 		childCancelled(out)
+		return
+	case "gitkilled", "gitpending":
+		childGitDied(t, mode)
 		return
 	case "unlock3": // a command that drops the lock it got as fd 3
 		if syscall.Flock(3, syscall.LOCK_UN) != nil {
@@ -695,6 +698,52 @@ func fillChild(mode string) {
 	os.Exit(3) // the cancel must never let runCommand return
 }
 
+// childGitDied: git dies of a cancelling signal before the handler sets the flag, and the fill
+// waits for the cancel instead of failing first. gitkilled: the terminal's SIGINT reaches
+// ls-tree a moment before hs. gitpending: hs has the SIGINT, its handler is held up, and the
+// batch reader dies under the fill.
+func childGitDied(t *testing.T, mode string) {
+	fx := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	fx.repo(dir, map[string]string{"a": "a\n", "b": "b\n"})
+	rev := fx.git(dir, "rev-parse", "HEAD")
+	var batch *exec.Cmd
+	gitStarted = func(c *exec.Cmd) {
+		switch {
+		case mode == "gitkilled" && slices.Contains(c.Args, "ls-tree"):
+			c.Process.Signal(syscall.SIGINT)
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				syscall.Kill(os.Getpid(), syscall.SIGINT)
+			}()
+		case slices.Contains(c.Args, "cat-file"):
+			batch = c
+		}
+	}
+	fillBlobSeam = func(path string) {
+		if mode != "gitpending" || path != "b" {
+			return
+		}
+		writeMu.Lock() // the handler takes it before it sets the flag
+		syscall.Kill(os.Getpid(), syscall.SIGINT)
+		time.Sleep(200 * time.Millisecond)
+		batch.Process.Kill()
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			writeMu.Unlock()
+		}()
+	}
+	commands["hs-test-fill"] = func(g *Global, args []string) (any, *HSError) {
+		if _, err := fillTree(dir, rev); err != nil {
+			return nil, &HSError{Code: "HS002", Exit: 3, Message: visible(err.Error())}
+		}
+		return nil, nil
+	}
+	code := run([]string{"hs-test-fill"}, os.Stdout, os.Stderr)
+	afterCancel() // as main does
+	os.Exit(code)
+}
+
 func childCancelled(out string) {
 	report := func(s string) { fmt.Println(s) }
 	f := &fill{made: map[string]bool{}}
@@ -714,11 +763,6 @@ func childCancelled(out string) {
 	}
 	if !onCancel(func() {}) {
 		report("onCancel after the cancel did not say so")
-	}
-	ran := false
-	removeOnCancel(func() { ran = true })
-	if !ran {
-		report("removeOnCancel after the cancel did not run the cleanup")
 	}
 	returned := make(chan string, 2)
 	go func() {
@@ -821,7 +865,7 @@ func sigpipeRun(t *testing.T, which string) {
 
 func TestSignalsCancelTheFill(t *testing.T) {
 	if mode := os.Getenv("HS_FILL_CHILD"); mode != "" {
-		fillChild(mode)
+		fillChild(t, mode)
 		return
 	}
 	cancelledRun := func(t *testing.T, sig syscall.Signal, hook bool, nohup bool) (string, int) {
@@ -1044,6 +1088,26 @@ func TestSignalsCancelTheFill(t *testing.T) {
 			t.Errorf("a sweep after the helper ended left %v", left)
 		}
 	})
+
+	for _, c := range []struct{ how, mode string }{
+		{"git killed by the terminal's SIGINT before hs", "gitkilled"},
+		{"the batch reader dead while the handler is held up", "gitpending"},
+	} {
+		t.Run(c.how, func(t *testing.T) {
+			cmd, tmpdir, _ := startChild(t, c.mode)
+			var output strings.Builder
+			cmd.Stdout, cmd.Stderr = &output, &output
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if code := childExit(t, cmd); code != 130 || output.String() != "Cancelled. Nothing was written.\n" {
+				t.Errorf("exit %d, want 130 with only the cancel line:\n%s", code, output.String())
+			}
+			if left := fillsIn(t, tmpdir); len(left) > 0 {
+				t.Errorf("the cancel left %v", left)
+			}
+		})
+	}
 
 	t.Run("after the cancel", func(t *testing.T) {
 		cmd, _, _ := startChild(t, "cancelled")

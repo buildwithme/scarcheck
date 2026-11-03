@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,8 +20,10 @@ var (
 	unreadTree = regexp.MustCompile(`error: Could not read ([0-9a-f]{40,64})`)
 	// notTree is git's word for a tree entry that names an object of another type.
 	notTree = regexp.MustCompile(`error: Object [0-9a-f]{40,64} not a tree`)
-	// objectID finds the damaged object git names first.
-	objectID = regexp.MustCompile(`[0-9a-f]{40,64}`)
+	// wrongType is git's word for an object the commit names as another type than it has, at any exit (git can segfault after it).
+	wrongType = regexp.MustCompile(`error: object [0-9a-f]{40,64} is a [a-z]+, not a [a-z]+`)
+	// damagedObject names the damaged object in git's last line, not a pack's checksum or a folder of the repo's path.
+	damagedObject = regexp.MustCompile(`(?:loose|packed) object ([0-9a-f]{40,64}) \(stored in `)
 	// badTree is git dying on the bytes of a tree the commit holds.
 	badTree = []string{"fatal: empty filename in tree entry", "fatal: too-short tree object", "fatal: malformed mode in tree entry"}
 )
@@ -31,15 +34,27 @@ func listTree(repo, rev string) ([]fillEntry, error) {
 	if err == nil {
 		return parseTreeList(string(out))
 	}
-	// git's stderr; empty for the runner's own refusals and limits, which go back unchanged
-	code := exitCode(err)
-	_, msg, _ := strings.Cut(err.Error(), "exit status "+strconv.Itoa(code)+": ")
+	// git's stderr, after its exit or its death by a signal; empty for the runner's own refusals and limits, which go back unchanged
+	code, msg := -1, ""
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+		_, msg, _ = strings.Cut(err.Error(), ee.Error()+": ")
+	}
 	has := func(s string) bool { return strings.Contains(msg, s) }
 	switch m := unreadTree.FindStringSubmatch(msg); {
-	case has(" is corrupt") || has("unable to unpack ") || has("error: inflate: "):
-		return nil, fillMissing(strings.TrimSpace("a damaged git object " + objectID.FindString(msg)))
+	case has(" is corrupt"):
+		id := ""
+		if d := damagedObject.FindStringSubmatch(msg); d != nil {
+			id = " " + d[1]
+		}
+		return nil, fillMissing("a damaged git object" + id)
 	case m != nil && code == 1:
 		return nil, fillMissing("the folder with git object " + m[1])
+	case wrongType.MatchString(msg), code == 128 && has("error: bogus commit object "):
+		return nil, fillRefused("git cannot list its files: " + visible(msg))
+	case has("error: exceeded maximum allowed tree depth"):
+		return nil, fillRefused("a path in this commit is too deep")
 	case code == 128 && has("fatal: not a tree object"):
 		// git says the same for a commit this clone lacks and for one whose own tree it lacks (a --filter=tree:0 clone)
 		return nil, fillMissing("the commit or its top folder")

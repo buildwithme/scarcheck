@@ -194,7 +194,7 @@ func TestFillRefusesUnsafeNames(t *testing.T) {
 		}
 	}
 	takes := []string{`a\b`, "ok/.gitx", ".gitignore", "git~2/x",
-		".g​it/x", ".g‐it/x", ".g it/x", ".g it/x", ".g⁩it/x", ".g⁰it/x"}
+		".g\u200bit/x", ".g\u2010it/x", ".g\u2029it/x", ".g\u202fit/x", ".g\u2069it/x", ".g\u2070it/x"}
 	var files []tfile
 	for i, p := range takes {
 		files = append(files, tfile{p, "100644", strconv.Itoa(i)})
@@ -552,9 +552,10 @@ func countIn(dir string) int {
 	return n
 }
 
-// Step 1: git's own words sort a list that fails. A tree of the commit git will not read is
-// HS002; an object this clone lacks or holds damaged is HS012; any other failure is the runner's
-// error as it came, never blamed on the commit.
+// Step 1: git's own words sort a list that fails, after an exit or a crash. A commit or tree git
+// will not read, or one past core.maxTreeDepth, is HS002; an object this clone lacks or holds
+// damaged is HS012 (the id from git's last line); any other failure is the runner's error as it
+// came, never blamed on the commit.
 func TestListTreeErrorKinds(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -571,6 +572,9 @@ func TestListTreeErrorKinds(t *testing.T) {
 		return f.gitStdin(dir, body, "hash-object", "-t", "tree", "--literally", "-w", "--stdin")
 	}
 	commit := func(tree string) string { return f.git(dir, "commit-tree", tree, "-m", "c") }
+	literalCommit := func(body string) string {
+		return f.gitStdin(dir, body, "hash-object", "-t", "commit", "--literally", "-w", "--stdin")
+	}
 	// damage rewrites a loose object: cut to its first 12 bytes, or not zlib at all, which inflate fails on.
 	damage := func(id string, cut bool) {
 		p := filepath.Join(dir, ".git", "objects", id[:2], id[2:])
@@ -594,6 +598,13 @@ func TestListTreeErrorKinds(t *testing.T) {
 	notZlibTop := tree("100644 y\x00" + raw(blob))
 	missing := "A file of this commit is not in this clone: "
 	listErr := refused + "git cannot list its files: "
+	seed := f.git(dir, "rev-parse", "HEAD")
+	treeIsBlob := literalCommit("tree " + blob + "\nauthor a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n\nc\n")
+	garbage := literalCommit("garbage\n")
+	deep := tree("100644 x\x00" + raw(blob))
+	for range 5 {
+		deep = tree("40000 d\x00" + raw(deep))
+	}
 	rows := []struct{ how, rev, code, msg string }{
 		{"the commit's own tree not zlib", commit(notZlibTop), "HS012", missing + "a damaged git object " + notZlibTop},
 		{"a folder's tree cut short", commit(tree("40000 d\x00" + raw(cutFolder))), "HS012", missing + "a damaged git object " + cutFolder},
@@ -603,7 +614,13 @@ func TestListTreeErrorKinds(t *testing.T) {
 		{"a tree cut short", commit(tree("100644 x\x00abc")), "HS002", listErr + "fatal: too-short tree object"},
 		{"a mode that is not octal", commit(tree("1x0644 x\x00" + raw(blob))), "HS002", listErr + "fatal: malformed mode in tree entry"},
 		{"an empty name", commit(tree("100644 \x00" + raw(blob))), "HS002", listErr + "fatal: empty filename in tree entry"},
+		{"a commit whose tree line names a file", treeIsBlob, "HS002", listErr + "error: object " + blob + " is a tree, not a blob fatal: not a tree object"},
+		{"a commit holding garbage", garbage, "HS002", listErr + "error: bogus commit object " + garbage + " fatal: not a tree object"},
+		// git has parsed the parent as a commit, then segfaults on the folder entry naming it
+		{"a folder entry that names the parent commit", f.git(dir, "commit-tree", tree("40000 d\x00"+raw(seed)), "-p", seed, "-m", "c"), "HS002", listErr + "error: object " + seed + " is a commit, not a tree"},
+		{"a tree deeper than core.maxTreeDepth", commit(deep), "HS002", refused + "a path in this commit is too deep"},
 	}
+	f.git(dir, "config", "core.maxTreeDepth", "3")
 	damage(notZlibTop, false)
 	damage(cutFolder, true)
 	for _, c := range rows {
@@ -614,6 +631,34 @@ func TestListTreeErrorKinds(t *testing.T) {
 		}
 		isHS(t, c.how, err, c.code, c.msg)
 	}
+	// a packed tree damaged at its type byte: git's first line names the pack, whose checksum and the 40-hex folder come before the tree's id
+	packed := filepath.Join(t.TempDir(), strings.Repeat("ef", 20), "r")
+	f.repo(packed, map[string]string{"d/b.txt": "deep\n"})
+	sub := f.git(packed, "rev-parse", "HEAD:d")
+	f.git(packed, "repack", "-a", "-d", "-q")
+	pack, _ := filepath.Glob(filepath.Join(packed, ".git", "objects", "pack", "*.pack"))
+	if len(pack) != 1 {
+		t.Fatalf("packs: %q", pack)
+	}
+	off := -1
+	for _, line := range strings.Split(f.git(packed, "verify-pack", "-v", strings.TrimSuffix(pack[0], ".pack")+".idx"), "\n") {
+		if fs := strings.Fields(line); len(fs) >= 5 && fs[0] == sub {
+			off, _ = strconv.Atoi(fs[4])
+		}
+	}
+	b, err := os.ReadFile(pack[0])
+	if err != nil || off < 0 || off >= len(b) {
+		t.Fatalf("the folder's tree at %d in the pack (%v)", off, err)
+	}
+	b[off] ^= 0xff
+	if err := os.Chmod(pack[0], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pack[0], b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = listTree(packed, f.git(packed, "rev-parse", "HEAD"))
+	isHS(t, "a packed tree damaged", err, "HS012", missing+"a damaged git object "+sub)
 	for _, c := range []struct{ how, repo, rev string }{
 		{"a name git cannot resolve", dir, "nope"},
 		{"a folder that is no repo", t.TempDir(), gone},

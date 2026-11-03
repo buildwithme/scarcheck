@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/signal"
 	"syscall"
 	"time"
 )
@@ -44,10 +45,12 @@ var fillBlobSeam func(path string)
 // fillTree checks every entry before it makes anything; once the temp folder exists, every error or panic removes it.
 func fillTree(repo, rev string) (_ *fill, err error) {
 	f := &fill{repo: repo, rev: rev, made: map[string]bool{}}
+	sigs := watchSignals()
 	defer func() {
 		if err != nil {
-			stopIfCancelled(f) // after a cancel, main must not print a failed call and exit before the handler's 130
+			stopIfSignalled(f, err, sigs) // after a cancel, main must not print a failed call and exit before the handler's 130
 		}
+		signal.Stop(sigs)
 	}()
 	sweepFills()
 	entries, err := listTree(repo, rev)

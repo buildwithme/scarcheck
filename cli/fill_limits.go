@@ -3,11 +3,15 @@ package main
 // The fill's limits: counts, depth, sizes, free space, the temp path and the deadline.
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/bits"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -165,6 +169,35 @@ func stopIfCancelled(f *fill) {
 		f.done()
 	}
 	select {}
+}
+
+// cancelSignals are the signals that cancel hs and also reach git: a terminal sends its Ctrl-C and hangup to hs's whole process group.
+var cancelSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+
+// watchSignals relays the cancelSignals that come during a fill, but not one ignored at start, which main's handler leaves alone too.
+func watchSignals() chan os.Signal {
+	ch := make(chan os.Signal, 1)
+	for _, s := range cancelSignals {
+		if !signal.Ignored(s) {
+			signal.Notify(ch, s)
+		}
+	}
+	return ch
+}
+
+// stopIfSignalled is stopIfCancelled for a fill that failed when git died of a cancelling signal, or while one is on its way to the handler: git can die before the handler sets the flag.
+func stopIfSignalled(f *fill, err error, sigs chan os.Signal) {
+	var ee *exec.ExitError
+	var ws syscall.WaitStatus
+	if errors.As(err, &ee) {
+		ws, _ = ee.Sys().(syscall.WaitStatus)
+	}
+	if len(sigs) > 0 || ws.Signaled() && slices.Contains(cancelSignals, os.Signal(ws.Signal())) {
+		for end := time.Now().Add(time.Second); !cancelled() && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	stopIfCancelled(f)
 }
 
 // mulSat is a*b, or the largest uint64 where that overflows, as Bavail*Bsize can on an odd file system.

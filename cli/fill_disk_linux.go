@@ -23,5 +23,6 @@ func freeSpace(dir string) (free, inodes, freeInodes uint64, err error) {
 	if unit == 0 {
 		unit = uint64(st.Bsize)
 	}
+	// ponytail: this use of mulSat has no test, as a statfs seam would need a test file per system
 	return mulSat(st.Bavail, unit), st.Files, st.Ffree, nil
 }
