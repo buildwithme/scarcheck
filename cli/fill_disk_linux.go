@@ -23,5 +23,5 @@ func freeSpace(dir string) (free, inodes, freeInodes uint64, err error) {
 	if unit == 0 {
 		unit = uint64(st.Bsize)
 	}
-	return st.Bavail * unit, st.Files, st.Ffree, nil
+	return mulSat(st.Bavail, unit), st.Files, st.Ffree, nil
 }

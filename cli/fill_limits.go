@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +24,7 @@ var (
 const (
 	fillMaxDepth = 64        // parts of one path
 	fillMaxLink  = 1023      // bytes of a link blob; a bigger one is skipped, never read
-	fillMaxPath  = 1024      // bytes of <tmp>/wt/<path>: macOS PATH_MAX
+	fillMaxPath  = 1023      // bytes of <tmp>/wt/<path>: macOS PATH_MAX counts the NUL
 	fillBlock    = 4096      // what the smallest file takes on disk
 	fillSpare    = 512 << 20 // free space a fill leaves the disk
 )
@@ -35,6 +37,9 @@ var fillLookSeam func(e fillEntry)
 
 // fillSpace is a test seam over freeSpace.
 var fillSpace = freeSpace
+
+// fillKernelPath is a test seam over kernelPath.
+var fillKernelPath = kernelPath
 
 // checkLimits refuses a commit too big to fill before the temp folder exists, and skips big blobs.
 func checkLimits(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
@@ -54,11 +59,9 @@ func checkLimits(entries []fillEntry, skips *fillSkips) ([]fillEntry, error) {
 			folders[e.path[:i]] = true
 			count++
 		}
-		if e.mode != "160000" {
-			count++
-		} else if !folders[e.path] {
-			folders[e.path] = true
-			count++
+		count++ // every entry counts, a repeated submodule path too
+		if e.mode == "160000" {
+			folders[e.path] = true // a submodule is a folder: files under it add no other
 		}
 		if count > fillMaxCount {
 			return nil, fillRefused(fmt.Sprintf("more than %d files and folders", fillMaxCount))
@@ -108,10 +111,23 @@ func checkTemp(f *fill, entries []fillEntry) error {
 	if err != nil {
 		return fillMachine("the temp folder cannot be opened: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 	}
-	tmp, err := kernelPath(d)
-	d.Close()
+	defer d.Close()
+	tmp, err := fillKernelPath(d)
 	if err != nil || !filepath.IsAbs(tmp) {
 		return fillMachine("the temp folder's real path cannot be read: "+errnoText(err), "Set TMPDIR to a folder you can write to")
+	}
+	// the path must still name the open folder: /proc's link text can be stale, and EvalSymlinks races
+	reason := "it names another folder"
+	opened, err := d.Stat()
+	var named os.FileInfo
+	if err == nil {
+		named, err = os.Stat(tmp)
+	}
+	if err != nil {
+		reason = errnoText(err)
+	}
+	if err != nil || !os.SameFile(opened, named) {
+		return fillMachine("the temp folder's real path cannot be read: "+reason, "Set TMPDIR to a folder you can write to")
 	}
 	// a ":" splits GIT_CEILING_DIRECTORIES, and the parent of tmp is part of tmp
 	if strings.Contains(tmp, ":") {
@@ -132,16 +148,29 @@ func fillStep(f *fill) error {
 	if fillStepSeam != nil {
 		fillStepSeam(f)
 	}
-	// the cancel before the deadline: after a cancel only the signal handler may end hs
-	if cancelled() {
-		writerStopped()
-		if f.done != nil {
-			f.done()
-		}
-		select {}
-	}
+	stopIfCancelled(f) // before the deadline, so a fill both cancelled and late never returns past the handler
 	if !f.until.IsZero() && !time.Now().Before(f.until) {
 		return fillTimeErr()
 	}
 	return nil
+}
+
+// stopIfCancelled never returns once a signal came: the writer stops, done removes tmp, and only the signal handler ends hs.
+func stopIfCancelled(f *fill) {
+	if !cancelled() {
+		return
+	}
+	writerStopped()
+	if f.done != nil {
+		f.done()
+	}
+	select {}
+}
+
+// mulSat is a*b, or the largest uint64 where that overflows, as Bavail*Bsize can on an odd file system.
+func mulSat(a, b uint64) uint64 {
+	if hi, lo := bits.Mul64(a, b); hi == 0 {
+		return lo
+	}
+	return math.MaxUint64
 }

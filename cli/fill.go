@@ -3,7 +3,6 @@ package main
 // Replays without a checkout (docs/specs/hands-off-p1c-no-checkout.md): no code the repo chose runs, and the command's git finds no repo.
 
 import (
-	"context"
 	"errors"
 	"os"
 	"syscall"
@@ -43,20 +42,24 @@ type fill struct {
 var fillBlobSeam func(path string)
 
 // fillTree checks every entry before it makes anything; once the temp folder exists, every error or panic removes it.
-func fillTree(repo, rev string) (*fill, error) {
+func fillTree(repo, rev string) (_ *fill, err error) {
+	f := &fill{repo: repo, rev: rev, made: map[string]bool{}}
+	defer func() {
+		if err != nil {
+			stopIfCancelled(f) // after a cancel, main must not print a failed call and exit before the handler's 130
+		}
+	}()
 	sweepFills()
-	var skips fillSkips
 	entries, err := listTree(repo, rev)
 	if err != nil {
 		return nil, err
 	}
-	if entries, err = checkNames(entries, &skips); err != nil {
+	if entries, err = checkNames(entries, &f.skips); err != nil {
 		return nil, err
 	}
-	if entries, err = checkLimits(entries, &skips); err != nil {
+	if entries, err = checkLimits(entries, &f.skips); err != nil {
 		return nil, err
 	}
-	f := &fill{repo: repo, rev: rev, made: map[string]bool{}, skips: skips}
 	if err := makeTemp(f); err != nil {
 		return nil, err
 	}
@@ -113,13 +116,17 @@ func (f *fill) blob(path string) ([]byte, error) {
 		fillBlobSeam(path)
 	}
 	b, err := f.tree.Read(path)
+	if err == nil {
+		return b, nil
+	}
+	stopIfCancelled(f) // a read the cancel cut short fails; only the handler may end hs then
 	switch {
 	case errors.Is(err, errObjectMissing):
 		return nil, fillMissing(visible(path))
-	case err != nil && (errors.Is(err, context.DeadlineExceeded) || !f.until.IsZero() && !time.Now().Before(f.until)):
+	case !f.until.IsZero() && !time.Now().Before(f.until):
 		return nil, fillTimeErr() // the reader ends at until with the runner's HS002, which blames the repo
 	}
-	return b, err
+	return nil, err
 }
 
 // fillRefused is HS002: the commit holds what a replay must not write. reason's paths are escaped.

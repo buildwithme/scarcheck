@@ -2,9 +2,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,6 +86,11 @@ func TestLimitCountsFoldersAndSubmodules(t *testing.T) {
 	}
 	_, err = checkLimits(subs, &fillSkips{})
 	limitErr(t, "9 submodules at a cap of 8", err, "HS002", "Hindsight does not replay this commit: more than 8 files and folders")
+	for i := range subs {
+		subs[i].path = "s"
+	}
+	_, err = checkLimits(subs, &fillSkips{})
+	limitErr(t, "9 submodules all named s at a cap of 8", err, "HS002", "Hindsight does not replay this commit: more than 8 files and folders")
 }
 
 // Counting stops at the first count past the cap: entries after it are not looked at.
@@ -208,32 +217,76 @@ func TestLimitFreeSpace(t *testing.T) {
 	limitErr(t, "statfs failing", err, "HS015", "The replay could not fill its files: the free space of the temp folder's disk cannot be read: "+syscall.EIO.Error())
 }
 
-// freeSpace reads the disk df reads, and fails on a missing folder.
-func TestLimitFreeSpaceMatchesDf(t *testing.T) {
-	dir := t.TempDir()
-	free, inodes, freeInodes, err := freeSpace(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command("df", "-Pk", dir).Output()
+// dfRow is df's line for dir, its numbers keyed by df's header in lower case; it fails without key.
+func dfRow(t *testing.T, dir, key string, args ...string) map[string]uint64 {
+	t.Helper()
+	out, err := exec.Command("df", append(args, dir)...).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	fields := strings.Fields(lines[len(lines)-1])
-	avail, err := strconv.ParseUint(fields[3], 10, 64)
-	if err != nil {
-		t.Fatalf("df -Pk %s: %q", dir, out)
+	head, row := strings.Fields(lines[0]), strings.Fields(lines[len(lines)-1])
+	nums := map[string]uint64{}
+	for i := 0; i < len(head) && i < len(row); i++ {
+		if n, err := strconv.ParseUint(row[i], 10, 64); err == nil {
+			nums[strings.ToLower(head[i])] = n
+		}
 	}
-	// other test runs write while this one reads
-	if gap := int64(free>>10) - int64(avail); gap > 2<<20 || gap < -2<<20 {
-		t.Errorf("free %d KB, df says %d KB available", free>>10, avail)
+	if _, ok := nums[key]; !ok {
+		t.Fatalf("df %s %s has no %s: %q", strings.Join(args, " "), dir, key, out)
 	}
-	if freeInodes > inodes {
-		t.Errorf("%d free inodes of %d", freeInodes, inodes)
+	return nums
+}
+
+// freeSpace reads the disk df reads: the bytes left to users (not the root's reserve), and the
+// inodes where df shows any; it fails on a missing folder. df runs before and after each read,
+// and up to 5 times, as other test runs write meanwhile.
+func TestLimitFreeSpaceMatchesDf(t *testing.T) {
+	dir := t.TempDir()
+	inodeArgs := []string{"-Pi"}
+	if runtime.GOOS == "darwin" {
+		inodeArgs = []string{"-i"} // macOS df -P drops the inode columns
+	}
+	between := func(got, a, b, slack uint64) bool { return got+slack >= min(a, b) && got <= max(a, b)+slack }
+	var wrong []string
+	for range 5 {
+		k1, i1 := dfRow(t, dir, "available", "-Pk"), dfRow(t, dir, "ifree", inodeArgs...)
+		free, inodes, freeInodes, err := freeSpace(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k2, i2 := dfRow(t, dir, "available", "-Pk"), dfRow(t, dir, "ifree", inodeArgs...)
+		wrong = nil
+		if !between(free>>10, k1["available"], k2["available"], 128<<10) {
+			wrong = append(wrong, fmt.Sprintf("free %d KB, df says %d to %d KB available", free>>10, k1["available"], k2["available"]))
+		}
+		if all1, all2 := i1["iused"]+i1["ifree"], i2["iused"]+i2["ifree"]; all1 > 0 {
+			if !between(inodes, all1, all2, all1/100) || !between(freeInodes, i1["ifree"], i2["ifree"], all1/100) {
+				wrong = append(wrong, fmt.Sprintf("%d inodes, %d free; df says %d to %d, %d to %d free", inodes, freeInodes, all1, all2, i1["ifree"], i2["ifree"]))
+			}
+		}
+		if freeInodes > inodes {
+			wrong = append(wrong, fmt.Sprintf("%d free inodes of %d", freeInodes, inodes))
+		}
+		if wrong == nil {
+			break
+		}
+	}
+	for _, w := range wrong {
+		t.Error(w)
 	}
 	if _, _, _, err := freeSpace(filepath.Join(dir, "missing")); !errors.Is(err, syscall.ENOENT) {
 		t.Errorf("a missing folder: %v, want ENOENT", err)
+	}
+}
+
+// Bavail*Bsize saturates instead of wrapping on a file system that reports odd numbers.
+func TestLimitMulSat(t *testing.T) {
+	if got := mulSat(3, 4096); got != 3*4096 {
+		t.Errorf("3*4096 = %d", got)
+	}
+	if got := mulSat(1<<40, 1<<30); got != math.MaxUint64 {
+		t.Errorf("2^40*2^30 = %d, want the largest uint64", got)
 	}
 }
 
@@ -274,8 +327,9 @@ func TestLimitKernelPath(t *testing.T) {
 	})
 }
 
-// The 1024-byte rule counts the real <tmp>/wt/ in front of each path: 1024 passes, 1025 is
-// refused with the path escaped. checkTemp sets tmp to the real path, dir and the deadline.
+// The 1024-byte rule counts the real <tmp>/wt/ in front of each path: 1023 passes, 1024 is
+// refused with the path escaped (macOS PATH_MAX counts the NUL). checkTemp sets tmp to the real
+// path, dir and the deadline.
 func TestLimitPathLength(t *testing.T) {
 	made := filepath.Join(t.TempDir(), "hs-verify-1")
 	if err := os.Mkdir(made, 0o755); err != nil {
@@ -285,19 +339,115 @@ func TestLimitPathLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room := 1024 - len(real+"/wt/")
+	room := 1023 - len(real+"/wt/")
 	at := fillEntry{mode: "100644", path: strings.Repeat("a", room)}
 	over := fillEntry{mode: "100644", path: "\n" + strings.Repeat("b", room)}
 	fl := &fill{tmp: made}
 	start := time.Now()
 	if err := checkTemp(fl, []fillEntry{at}); err != nil {
-		t.Fatalf("a path of 1024 bytes: %v", err)
+		t.Fatalf("a path of 1023 bytes: %v", err)
 	}
 	if fl.tmp != real || fl.dir != real+"/wt" || fl.until.Before(start.Add(60*time.Second)) || fl.until.After(time.Now().Add(60*time.Second)) {
 		t.Errorf("tmp %q, dir %q, until in %v; want %q, its wt and 60 s", fl.tmp, fl.dir, time.Until(fl.until), real)
 	}
 	err = checkTemp(&fill{tmp: made}, []fillEntry{at, over})
-	limitErr(t, "a path of 1025 bytes", err, "HS002", "Hindsight does not replay this commit: a path in this commit is too long: "+visible(over.path))
+	limitErr(t, "a path of 1024 bytes", err, "HS002", "Hindsight does not replay this commit: a path in this commit is too long: "+visible(over.path))
+}
+
+// The temp folder opens only as a folder and never through a link; a failed open names only the
+// errno, never the raw path; checkTemp then sets nothing.
+func TestLimitTempOpenRules(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// macOS judges O_DIRECTORY on the link itself, before O_NOFOLLOW's ELOOP
+	loop := []string{syscall.ENOTDIR.Error()}
+	if runtime.GOOS != "darwin" {
+		loop = append(loop, syscall.ELOOP.Error())
+	}
+	for _, c := range []struct {
+		how, tmp string
+		want     []string
+	}{
+		{"a link to a folder", link, loop},
+		{"a regular file", file, []string{syscall.ENOTDIR.Error()}},
+		{"a missing x\\ny", filepath.Join(base, "x\ny"), []string{syscall.ENOENT.Error()}},
+	} {
+		fl := &fill{tmp: c.tmp}
+		err := checkTemp(fl, nil)
+		var herr *HSError
+		if !errors.As(err, &herr) || herr.Code != "HS015" || !slices.ContainsFunc(c.want, func(w string) bool {
+			return herr.Message == "The replay could not fill its files: the temp folder cannot be opened: "+w
+		}) {
+			t.Errorf("%s: %#v, want HS015 ending in one of %q", c.how, err, c.want)
+		}
+		if fl.tmp != c.tmp || fl.dir != "" || !fl.until.IsZero() {
+			t.Errorf("%s: tmp %q, dir %q, until %v; want them unchanged", c.how, fl.tmp, fl.dir, fl.until)
+		}
+	}
+}
+
+// A temp folder whose name holds ":" and a newline gives one line, the path escaped.
+func TestLimitTempPathEscaped(t *testing.T) {
+	made := filepath.Join(t.TempDir(), "a:\nb", "hs-verify-1")
+	if err := os.MkdirAll(made, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkTemp(&fill{tmp: made}, nil)
+	herr := limitErr(t, "a folder named a:\\nb", err, "HS015", "The replay could not fill its files: the temp folder's path holds a \":\": "+visible(real))
+	if herr != nil && (strings.Contains(herr.Message, "\n") || !strings.Contains(herr.Message, `a:\nb/hs-verify-1`)) {
+		t.Errorf("%q, want one line with the newline escaped", herr.Message)
+	}
+}
+
+// The kernel's path must still name the open folder: a path to another folder, or Linux's stale
+// "<path> (deleted)", is refused and sets nothing.
+func TestLimitTempPathNamesTheFolder(t *testing.T) {
+	base := t.TempDir()
+	made, other := filepath.Join(base, "hs-verify-1"), filepath.Join(base, "other")
+	for _, d := range []string{made, other} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	real, err := filepath.EvalSymlinks(made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realOther, err := filepath.EvalSymlinks(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ how, path, reason string }{
+		{"another folder", realOther, "it names another folder"},
+		{"a stale /proc text", real + " (deleted)", syscall.ENOENT.Error()},
+	} {
+		limitSeam(t, &fillKernelPath, func(*os.File) (string, error) { return c.path, nil })
+		fl := &fill{tmp: made}
+		err := checkTemp(fl, nil)
+		limitErr(t, c.how, err, "HS015", "The replay could not fill its files: the temp folder's real path cannot be read: "+c.reason)
+		if fl.tmp != made || fl.dir != "" || !fl.until.IsZero() {
+			t.Errorf("%s: tmp %q, dir %q, until %v; want them unchanged", c.how, fl.tmp, fl.dir, fl.until)
+		}
+	}
+	limitSeam(t, &fillKernelPath, func(*os.File) (string, error) { return real, nil })
+	if err := checkTemp(&fill{tmp: made}, nil); err != nil {
+		t.Errorf("the folder's own path: %v", err)
+	}
 }
 
 // A ":" in the temp folder's real path is HS015 with its Fix, also when TMPDIR is a link to such
@@ -397,5 +547,155 @@ func TestLimitDeadlineLeavesNothing(t *testing.T) {
 	limitErr(t, "a deadline of 0", err, "HS015", "The replay could not fill its files: filling the files took longer than 60 s")
 	if left, err := os.ReadDir(tmpdir); err != nil || len(left) > 0 {
 		t.Errorf("the timed-out fill left %v (%v)", left, err)
+	}
+}
+
+// Past until, a failed read is the fill's HS015, not the runner's HS002 about the repo; before
+// it, the read's own error stays.
+func TestLimitBlobPastUntil(t *testing.T) {
+	soon := time.Now().Add(time.Hour)
+	fl := &fill{tree: &objTree{blobs: map[string]string{"bad": "not an id"}, until: soon}, until: soon}
+	_, err := fl.blob("bad")
+	var herr *HSError
+	if err == nil || errors.As(err, &herr) {
+		t.Errorf("a bad object id before until: %#v, want its own error", err)
+	}
+	past := time.Now().Add(-time.Second)
+	fl = &fill{tree: &objTree{blobs: map[string]string{"ok": strings.Repeat("a", 40)}, until: past}, until: past}
+	_, err = fl.blob("ok")
+	limitErr(t, "the reader's deadline past until", err, "HS015", "The replay could not fill its files: filling the files took longer than 60 s")
+}
+
+// --- a cancel stops the fill for good: the cancel flag sticks, so each case runs in a child ---
+
+// limitChildStops prints why the fill did not stop: it returned, or kept tmp or the writing mark.
+func limitChildStops(f *fill, returned chan string) {
+	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		select {
+		case r := <-returned:
+			fmt.Println("returned after the cancel:", r)
+			return
+		default:
+		}
+		cancelReg.Lock()
+		writing := cancelReg.writing
+		cancelReg.Unlock()
+		if _, err := os.Lstat(f.tmp); errors.Is(err, fs.ErrNotExist) && !writing {
+			break
+		}
+		if time.Now().After(end) {
+			fmt.Println("after a minute: tmp still there or the writer still marked")
+			return
+		}
+	}
+	select {
+	case r := <-returned:
+		fmt.Println("returned after the cancel:", r)
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func limitChild(t *testing.T, mode string) {
+	f := &fill{made: map[string]bool{}}
+	returned := make(chan string, 1)
+	switch mode {
+	case "late": // cancelled and past the deadline: the cancel wins
+		if err := makeTemp(f); err != nil {
+			panic(err)
+		}
+		if err := checkTemp(f, nil); err != nil {
+			panic(err)
+		}
+		cancelAll()
+		setWriting(true)
+		f.until = time.Now().Add(-time.Second)
+		go func() { returned <- fmt.Sprint(fillStep(f)) }()
+		limitChildStops(f, returned)
+	case "blob": // the cancel lands during a blob read, which then fails
+		fx := newFixture(t)
+		dir := filepath.Join(t.TempDir(), "r")
+		fx.repo(dir, map[string]string{"a": "a\n", "b": "b\n"})
+		if err := makeTemp(f); err != nil {
+			panic(err)
+		}
+		if err := checkTemp(f, nil); err != nil {
+			panic(err)
+		}
+		f.tree = &objTree{root: dir, until: f.until,
+			blobs: map[string]string{"a": fx.git(dir, "rev-parse", "HEAD:a"), "b": fx.git(dir, "rev-parse", "HEAD:b")}}
+		if b, err := f.blob("a"); err != nil || string(b) != "a\n" {
+			panic(fmt.Sprint("the read before the cancel: ", err))
+		}
+		setWriting(true)
+		fillBlobSeam = func(string) {
+			cancelAll()
+			f.tree.batch.cmd.Process.Kill()
+		}
+		go func() {
+			_, err := f.blob("b")
+			returned <- fmt.Sprint(err)
+		}()
+		limitChildStops(f, returned)
+	case "tree": // a step of fillTree fails after the cancel
+		fx := newFixture(t)
+		dir := filepath.Join(t.TempDir(), "r")
+		fx.repo(dir, map[string]string{"a": "a\n"})
+		rev := fx.git(dir, "rev-parse", "HEAD")
+		failed := make(chan bool, 1)
+		fillSpace = func(string) (uint64, uint64, uint64, error) {
+			failed <- true
+			return 0, 0, 0, syscall.EIO
+		}
+		cancelAll()
+		go func() {
+			_, err := fillTree(dir, rev)
+			returned <- fmt.Sprint(err)
+		}()
+		select {
+		case <-failed:
+		case r := <-returned:
+			fmt.Println("returned before its failing step:", r)
+		case <-time.After(time.Minute):
+			fmt.Println("the failing step never ran")
+		}
+		select {
+		case r := <-returned:
+			fmt.Println("returned after the cancel:", r)
+		case <-time.After(2 * time.Second):
+		}
+		if ents, _ := filepath.Glob(filepath.Join(os.TempDir(), "hs-verify-*")); len(ents) > 0 {
+			fmt.Println("a fill was made after the cancel:", ents)
+		}
+	}
+	fmt.Println("done")
+	os.Exit(0)
+}
+
+// After a cancel no step of the fill returns, so main never prints an error or exits before the
+// signal handler's 130: fillStep (also past the deadline), a blob read that fails, and fillTree.
+func TestLimitCancelStopsTheFill(t *testing.T) {
+	if mode := os.Getenv("HS_LIMIT_CHILD"); mode != "" {
+		limitChild(t, mode)
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"late", "blob", "tree"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.Command(exe, "-test.run=^TestLimitCancelStopsTheFill$")
+			cmd.Env = append(os.Environ(), "HS_LIMIT_CHILD="+mode, "TMPDIR="+t.TempDir())
+			var out strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			timer := time.AfterFunc(3*time.Minute, func() { cmd.Process.Kill() })
+			defer timer.Stop()
+			if err := cmd.Wait(); err != nil || out.String() != "done\n" {
+				t.Errorf("%v:\n%s", err, out.String())
+			}
+		})
 	}
 }
