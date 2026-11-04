@@ -235,12 +235,7 @@ func TestLessonCapSyncPull(t *testing.T) {
 	tr, fc := syncRepo(t)
 	t.Setenv("HS_TOKEN", "hs_dev_secret")
 	fillLessons(t, tr.root, 3, 999, 0)
-	fc.page = func(w http.ResponseWriter, since int) bool {
-		id := fmt.Sprintf("L-%d", 2000+since)
-		json.NewEncoder(w).Encode(map[string]any{"lessons": []any{map[string]any{"id": id, "rule": "Pulled rule " + id, "scope": "org",
-			"status": "verified", "checks": []any{}, "rev": 1, "updated_by": "sam@example.com"}}, "deleted": []any{}, "cursor": since + 1, "more": since == 0})
-		return true
-	}
+	pullPages(fc, 1, 0)
 	pulled := func() (n int) {
 		for _, id := range []string{"L-2000", "L-2001"} {
 			if fileExists(filepath.Join(tr.root, ".hindsight", "lessons", id+".md")) {
@@ -260,5 +255,88 @@ func TestLessonCapSyncPull(t *testing.T) {
 	tr.hs(0, "sync", "pull")
 	if n := pulled(); n != 2 || len(lessonNames(t, tr.root)) != 1000 {
 		t.Errorf("positive control: a pull at 998 lessons wrote %d of 2; %d lesson files", n, len(lessonNames(t, tr.root)))
+	}
+}
+
+// pullPages answers a pull with the pages since 0 to last, each with the new lesson L-<2000+since>
+// and, when pad is over 0, a personal lesson no repo keeps (its body of pad bytes is over 4000
+// characters). It returns the count of pages fetched.
+func pullPages(fc *fakeCloud, last, pad int) *int {
+	n, body := new(int), strings.Repeat("x", pad)
+	fc.page = func(w http.ResponseWriter, since int) bool {
+		*n++
+		id := fmt.Sprintf("L-%d", 2000+since)
+		lessons := []any{map[string]any{"id": id, "rule": "Pulled rule " + id, "scope": "org",
+			"status": "verified", "checks": []any{}, "rev": 1, "updated_by": "sam@example.com"}}
+		if pad > 0 {
+			lessons = append(lessons, map[string]any{"id": fmt.Sprintf("L-%d", 3000+since), "rule": "A body too long to keep", "scope": "personal",
+				"status": "verified", "checks": []any{}, "body": body, "rev": 1, "updated_by": "sam@example.com"})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"lessons": lessons, "deleted": []any{}, "cursor": since + 1, "more": since < last})
+		return true
+	}
+	return n
+}
+
+// pulledFiles is how many of the lessons L-2000 to L-2019 a pull wrote in root's .hindsight/lessons.
+func pulledFiles(root string) (n int) {
+	for i := 2000; i < 2020; i++ {
+		if fileExists(filepath.Join(root, ".hindsight", "lessons", fmt.Sprintf("L-%d.md", i))) {
+			n++
+		}
+	}
+	return n
+}
+
+// A pull checks for room as each page arrives: at 999 lessons, five pages of one new lesson each
+// stop at page 2 with the writer's HS020, fetch no page after it and write no lesson file.
+// Positive control: at 995 the pull fetches all five and writes every lesson.
+func TestLessonCapSyncPullStopsAtTheRoom(t *testing.T) {
+	tr, fc := syncRepo(t)
+	t.Setenv("HS_TOKEN", "hs_dev_secret")
+	fillLessons(t, tr.root, 3, 999, 0)
+	pages := pullPages(fc, 4, 0)
+	_, se := tr.hs(1, "sync", "pull")
+	if !strings.Contains(se, noRoomCount) || !strings.Contains(se, "HS020 · exit 1") {
+		t.Errorf("a pull past 1000 lessons:\n%s", se)
+	}
+	if *pages != 2 {
+		t.Errorf("a pull with no room on page 2 fetched %d pages, want 2", *pages)
+	}
+	if n := pulledFiles(tr.root); n != 0 || len(lessonNames(t, tr.root)) != 999 {
+		t.Errorf("a pull past 1000 lessons wrote %d of its lessons; %d lesson files", n, len(lessonNames(t, tr.root)))
+	}
+	for n := 996; n <= 999; n++ {
+		os.Remove(filepath.Join(tr.root, ".hindsight", "lessons", fmt.Sprintf("L-%d.md", n)))
+	}
+	*pages = 0
+	tr.hs(0, "sync", "pull")
+	if n := pulledFiles(tr.root); *pages != 5 || n != 5 || len(lessonNames(t, tr.root)) != 1000 {
+		t.Errorf("positive control: a pull at 995 lessons fetched %d of 5 pages and wrote %d of 5; %d lesson files", *pages, n, len(lessonNames(t, tr.root)))
+	}
+}
+
+// A pull holds at most 64 MB of lessons of any kind: pages of 6 MB, each a personal lesson no repo
+// keeps and one new lesson, stop with HS005 at page 11, the first past 64 MB, fetch no page after
+// it and write no lesson file. Positive control: ten such pages (60 MB) write every new lesson.
+func TestLessonCapSyncPullHold(t *testing.T) {
+	tr, fc := syncRepo(t)
+	t.Setenv("HS_TOKEN", "hs_dev_secret")
+	pages := pullPages(fc, 19, 6<<20)
+	_, se := tr.hs(5, "sync", "pull")
+	if !strings.Contains(se, "The server sent more than 64 MB of lessons in one pull") || !strings.Contains(se, "HS005 · exit 5") ||
+		!strings.Contains(se, "stops a server that sends more than any repo can keep") {
+		t.Errorf("a pull past 64 MB:\n%s", se)
+	}
+	if *pages != 11 {
+		t.Errorf("a pull past 64 MB at page 11 fetched %d pages, want 11", *pages)
+	}
+	if n := pulledFiles(tr.root); n != 0 || len(lessonNames(t, tr.root)) != 2 {
+		t.Errorf("a pull past 64 MB wrote %d of its lessons; %d lesson files", n, len(lessonNames(t, tr.root)))
+	}
+	pages = pullPages(fc, 9, 6<<20)
+	tr.hs(0, "sync", "pull")
+	if n := pulledFiles(tr.root); *pages != 10 || n != 10 {
+		t.Errorf("positive control: a pull of 60 MB fetched %d of 10 pages and wrote %d of 10 lessons", *pages, n)
 	}
 }
