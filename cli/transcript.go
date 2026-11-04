@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,21 +34,26 @@ type transcriptChunk struct {
 // turnsSoFar continues the turn count from earlier reads.
 func parseTranscript(path string, offset int64, turnsSoFar int) (transcriptChunk, error) {
 	ch := transcriptChunk{offset: offset}
-	f, err := os.Open(path)
+	f, err := openOutside(path)
 	if err != nil {
 		return ch, err
 	}
 	defer f.Close()
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+	if s, ok := f.(io.Seeker); ok {
+		_, err = s.Seek(offset, io.SeekStart)
+	} else {
+		_, err = io.CopyN(io.Discard, f, offset)
+	}
+	if err != nil {
 		return ch, err
 	}
 	rd := bufio.NewReaderSize(f, 256*1024)
 	var codexEvents, codexItems []Turn
 	n := turnsSoFar
 	for {
-		line, err := rd.ReadBytes('\n')
+		line, err := transcriptLine(rd)
 		if err != nil {
-			break // a partial last line is read again next time
+			break // a partial last line is read again next time; a line over 16 MB ends the read
 		}
 		ch.offset += int64(len(line))
 		var raw map[string]json.RawMessage
@@ -114,6 +118,24 @@ func parseTranscript(path string, offset int64, turnsSoFar int) (transcriptChunk
 		}
 	}
 	return ch, nil
+}
+
+// maxTranscriptLine: the agent writes the transcript, so a line is held only up to 16 MB, as readJSONL does.
+const maxTranscriptLine = 16 << 20
+
+// transcriptLine is the next whole line, its newline included; a line past maxTranscriptLine is bufio.ErrTooLong.
+func transcriptLine(rd *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		frag, err := rd.ReadSlice('\n')
+		if len(line)+len(frag) > maxTranscriptLine {
+			return nil, bufio.ErrTooLong
+		}
+		line = append(line, frag...)
+		if err != bufio.ErrBufferFull {
+			return line, err
+		}
+	}
 }
 
 func str(m json.RawMessage) string {

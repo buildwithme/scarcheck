@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // Agent hooks. Every handler reads local files only and fails open (exit 0) unless
@@ -73,9 +76,15 @@ func isOurs(cmd, agent string) bool {
 	return false
 }
 
-// settingsPath picks the file a target writes.
+// settingsPath picks the file a target writes. A user-scope file is "" with HS041 when the home
+// folder is not known.
 func settingsPath(root, agent, scope string) (string, *HSError) {
-	home, _ := os.UserHomeDir()
+	home := func(rel string) (string, *HSError) {
+		if p, ok := homePath(homeAgent, rel); ok {
+			return p, nil
+		}
+		return "", refusalErr("HS041", "~/"+rel, errors.New("the home folder is not known"))
+	}
 	switch agent {
 	case "claude-code":
 		switch scope {
@@ -84,13 +93,13 @@ func settingsPath(root, agent, scope string) (string, *HSError) {
 		case "local":
 			return filepath.Join(root, ".claude", "settings.local.json"), nil
 		case "user":
-			return filepath.Join(home, ".claude", "settings.json"), nil
+			return home(".claude/settings.json")
 		}
 	case "codex":
 		// Codex reads ~/.codex/hooks.json and, in trusted projects, <repo>/.codex/hooks.json.
 		switch scope {
 		case "", "user":
-			return filepath.Join(home, ".codex", "hooks.json"), nil
+			return home(".codex/hooks.json")
 		case "project":
 			return filepath.Join(root, ".codex", "hooks.json"), nil
 		}
@@ -98,33 +107,124 @@ func settingsPath(root, agent, scope string) (string, *HSError) {
 	return "", usageErr("Unknown scope "+visible(scope)+" for "+agent, "Scopes: claude-code project, user, local · codex user, project")
 }
 
-// settingsFile is the file hs reads for settings path p. A repo settings file (project or local
-// scope) is read where its links resolve and refused when that is outside the repo. User-scope
-// files live outside the repo by design and are not checked.
-func settingsFile(r *Repo, p string) (string, *HSError) {
-	if !strings.HasPrefix(p, r.Root+string(filepath.Separator)) {
-		return p, nil
-	}
-	return repoFile(r.Root, p, displayPath(r.Root, p))
+// maxSettings: hs reads an agent settings file of at most 1 MB.
+const maxSettings = 1 << 20
+
+// settingsFile is a settings file as the layer reaches it: a user-scope one below the home folder,
+// any other below the top with its links followed inside the repo. rel is "" when the home folder
+// is not known.
+type settingsFile struct {
+	r    *Repo
+	rel  string
+	home bool
 }
 
-func readSettings(path string) (*node, []byte, *HSError) {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) || (err == nil && strings.TrimSpace(string(data)) == "") {
+// settingsAt is settings path p. A user-scope file is a home file also in a repo whose top is the
+// home folder: home files there are still home files.
+func settingsAt(r *Repo, p string) settingsFile {
+	if p == "" {
+		return settingsFile{r: r, home: true}
+	}
+	for _, rel := range []string{".claude/settings.json", ".codex/hooks.json"} {
+		if hp, ok := homePath(homeAgent, rel); ok && p == hp {
+			return settingsFile{r: r, rel: rel, home: true}
+		}
+	}
+	return settingsFile{r: r, rel: strings.TrimPrefix(p, r.Root+"/")}
+}
+
+func (s settingsFile) read() ([]byte, error) {
+	switch {
+	case s.rel == "":
+		return nil, fs.ErrNotExist
+	case s.home:
+		return readHome(homeAgent, s.rel, maxSettings)
+	}
+	d, err := s.r.files()
+	if err != nil {
+		return nil, err
+	}
+	return d.readIn(s.rel, maxSettings, inRepoLinks)
+}
+
+func (s settingsFile) write(data []byte) error {
+	if s.home {
+		return writeHome(homeAgent, s.rel, data, 0o644)
+	}
+	d, err := s.r.files()
+	if err != nil {
+		return err
+	}
+	return d.writeIn(s.rel, data, 0o644, inRepoLinks)
+}
+
+// remove deletes the file; in the repo, the file the links lead to, so a link install wrote through stays.
+func (s settingsFile) remove() error {
+	if s.home {
+		return removeHome(homeAgent, s.rel)
+	}
+	d, err := s.r.files()
+	if err != nil {
+		return err
+	}
+	return d.removeIn(s.rel, inRepoLinks)
+}
+
+func (s settingsFile) exists() bool {
+	var err error = fs.ErrNotExist
+	switch {
+	case s.rel == "":
+	case s.home:
+		_, err = statHome(homeAgent, s.rel)
+	default:
+		var d *repoDir
+		if d, err = s.r.files(); err == nil {
+			_, err = d.statIn(s.rel, inRepoLinks)
+		}
+	}
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// refusedAs: err is a layer refusal with one of reasons.
+func refusedAs(err error, reasons ...string) bool {
+	var fr *fileRefused
+	return errors.As(err, &fr) && slices.Contains(reasons, fr.Reason)
+}
+
+// settingsRefused is a settings file the layer refused: HS020 for a link, HS041 for anything else,
+// a folder included.
+func settingsRefused(r *Repo, p string, err error) *HSError {
+	code := "HS041"
+	if refusedAs(err, reasonAbsLink, reasonLeaves, reasonBadLink, reasonGit, reasonHS, reasonHSLink, reasonLink, reasonTooMany) {
+		code = "HS020"
+	}
+	return refusalErr(code, displayPath(r.Root, p), err)
+}
+
+// readSettings reads settings path p; a missing or empty file is an empty object. A file the layer
+// refuses comes back with data nil: it may hold Hindsight's hooks.
+func readSettings(r *Repo, p string) (*node, []byte, *HSError) {
+	data, err := settingsAt(r, p).read()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, settingsRefused(r, p, err)
+	}
+	if strings.TrimSpace(string(data)) == "" {
 		return newObj(), nil, nil
 	}
-	if err != nil {
-		return nil, nil, internalErr(err)
-	}
+	n, herr := settingsNode(p, data)
+	return n, data, herr
+}
+
+func settingsNode(p string, data []byte) (*node, *HSError) {
 	n, perr := parseJSON(data)
 	if perr == nil && !n.isObj() {
 		perr = fmt.Errorf("the top level is not an object")
 	}
 	if perr != nil {
-		return nil, data, &HSError{Code: "HS041", Exit: 1, Message: visible(tilde(path)) + " is not valid JSON, so it was not changed",
+		return nil, &HSError{Code: "HS041", Exit: 1, Message: visible(tilde(p)) + " is not valid JSON, so it was not changed",
 			Why: visible(perr.Error()) + ".", Fix: []string{"Fix the file and run this again, or paste the block by hand: hs hooks install --dry-run"}}
 	}
-	return n, data, nil
+	return n, nil
 }
 
 // removeOurs drops Hindsight entries for agent and returns how many user hook entries remain.
@@ -279,14 +379,45 @@ func gitHooksDir(root string) (string, error) {
 	return "", &hooksRefused{hooksPathOutside}
 }
 
-// hookLinks refuses a hooks folder whose pre-commit or pre-commit.local is a link.
-func hookLinks(dir string) error {
-	for _, n := range []string{"pre-commit", "pre-commit.local"} {
-		if p := filepath.Join(dir, n); isLink(p) {
-			return linkRefused(p)
-		}
+// hookLink: the hooks walk refused a link, or a hooks folder of the person's own was opened
+// without following one (ELOOP).
+func hookLink(err error) bool {
+	return refusedAs(err, reasonLink, reasonHSLink) || errors.Is(err, syscall.ELOOP)
+}
+
+// hookRefused is the line for a hook the hooks walk refused, or nil when it refused nothing (a
+// missing hook, a hook over 1 MB, which is kept). A link is named as piece 1b names it; when a
+// folder on the hooks path is the link, that path is named.
+func hookRefused(r *Repo, d *repoDir, h hooksDir, name string, err error) *hooksRefused {
+	p := filepath.Join(h.dir, name)
+	var fr *fileRefused
+	switch {
+	case errors.Is(err, syscall.ELOOP):
+		return linkRefused(p)
+	case !errors.As(err, &fr) || fr.Reason == reasonOver(maxHookFile):
+		return nil
+	case !hookLink(err):
+		return &hooksRefused{tilde(p) + " " + fr.Reason + "; add `hs check --staged` to that hook yourself"}
 	}
-	return nil
+	// resolveHookIn follows a link at name, so a link it refuses is a folder on the way.
+	if _, rerr := d.resolveHookIn(h, name); !h.common && hookLink(rerr) {
+		return linkRefused(sub(r.Root, strings.Join(h.parts, "/")))
+	}
+	return linkRefused(p)
+}
+
+// preCommitRefused is why install and uninstall write nothing in the hooks folder: gitHooksDir's
+// own refusal, a pre-commit the walk refused, or a link at pre-commit.local. err and local are the
+// reads of pre-commit and pre-commit.local.
+func preCommitRefused(r *Repo, d *repoDir, h hooksDir, err, local error) *hooksRefused {
+	var hr *hooksRefused
+	if errors.As(err, &hr) {
+		return hr
+	}
+	if hr = hookRefused(r, d, h, "pre-commit", err); hr != nil || !hookLink(local) {
+		return hr
+	}
+	return hookRefused(r, d, h, "pre-commit.local", local)
 }
 
 // maxHookFile: a hook file over 1 MB is not one hs wrote, and hs does not read it.
@@ -319,14 +450,15 @@ func readRegular(p string, flags int) ([]byte, error) {
 
 func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	u := g.ui
-	if fileExists(filepath.Join(r.Root, ".husky")) {
-		p, herr := repoFile(r.Root, filepath.Join(r.Root, ".husky", "pre-commit"), ".husky/pre-commit")
-		if herr != nil {
-			return herr
-		}
-		old, err := readRegular(p, syscall.O_NOFOLLOW)
-		if err != nil && !os.IsNotExist(err) {
-			return &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: visible(err.Error())}
+	d, err := r.files()
+	if err != nil {
+		return refusalErr("HS020", "", err)
+	}
+	there := func(rel string) bool { _, err := d.statIn(rel, inRepoLinks); return !errors.Is(err, fs.ErrNotExist) }
+	if there(".husky") {
+		old, err := d.readIn(".husky/pre-commit", maxHookFile, inRepoLinks)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return refusalErr("HS020", ".husky/pre-commit", err)
 		}
 		if hasHuskyLine(string(old)) {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
@@ -341,14 +473,14 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 			u.Result("%s", out)
 			return nil
 		}
-		if err := writeAtomic(p, []byte(out), 0o755); err != nil {
-			return internalErr(err)
+		if err := d.writeIn(".husky/pre-commit", []byte(out), 0o755, inRepoLinks); err != nil {
+			return refusalErr("HS020", ".husky/pre-commit", err)
 		}
 		u.Out("%s .husky/pre-commit · added hs check --staged", u.sym("✓"))
 		return nil
 	}
 	for _, f := range []string{"lefthook.yml", "lefthook.yaml", ".pre-commit-config.yaml"} {
-		if fileExists(filepath.Join(r.Root, f)) {
+		if there(f) {
 			// shortcut: print the snippet for lefthook and pre-commit; write it in place when users ask.
 			u.Warn(f+" is in use, so Hindsight did not edit it", "Add this hook to it:")
 			if strings.HasPrefix(f, "lefthook") {
@@ -359,19 +491,22 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 			return nil
 		}
 	}
-	dir, err := gitHooksDir(r.Root)
+	h, err := hooksDirOf(r)
+	var old []byte
+	var lerr error
 	if err == nil {
-		err = hookLinks(dir)
+		old, err = d.readHookIn(h, "pre-commit", maxHookFile, noLinks)
+		_, lerr = d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks)
 	}
-	var refused *hooksRefused
-	if errors.As(err, &refused) {
+	if refused := preCommitRefused(r, d, h, err, lerr); refused != nil {
 		u.Warn(visible(refused.line), "")
 		return nil
 	}
-	if err != nil {
-		return internalErr(err)
+	tooBig := refusedAs(err, reasonOver(maxHookFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !tooBig {
+		return refusalErr("HS020", "", err)
 	}
-	p := filepath.Join(dir, "pre-commit")
+	p := filepath.Join(h.dir, "pre-commit")
 	rel := visible(relTo(r.Root, p))
 	if dry {
 		u.Result("%s", preCommitScript)
@@ -379,12 +514,12 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	}
 	note := ""
 	// A hook over 1 MB is not ours either: it is kept, never written over.
-	if old, err := readHook(p); err == nil && !strings.Contains(string(old), preCommitMark) || errors.Is(err, errHookTooBig) {
+	if err == nil && !strings.Contains(string(old), preCommitMark) || tooBig {
 		if strings.Contains(string(old), "hs check --staged") {
 			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
 			return nil
 		}
-		if fileExists(p + ".local") {
+		if !errors.Is(lerr, fs.ErrNotExist) {
 			return &HSError{Code: "HS043", Exit: 1, Message: "Both " + rel + " and " + rel + ".local exist",
 				Why: "Hindsight moves your hook to pre-commit.local, and that name is taken.",
 				Fix: []string{"Merge them into one hook, then run hs hooks install pre-commit again"}}
@@ -393,13 +528,23 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	}
 	keep := ""
 	if note != "" {
-		keep = p + ".local"
+		keep = "pre-commit.local"
 	}
-	if err := writeHook(p, keep, []byte(preCommitScript), 0o755); err != nil {
-		return internalErr(err)
+	if err := d.writeHookIn(h, "pre-commit", keep, []byte(preCommitScript), 0o755); err != nil {
+		return hookWriteErr(r, d, h, u, err)
 	}
 	u.Out("%s %s%s", u.sym("✓"), rel, note)
 	return nil
+}
+
+// hookWriteErr: a hook the walk refuses at the write (changed since the read) is the Warn line
+// with nothing written, as at the read; any other error fails the command.
+func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
+	if refused := hookRefused(r, d, h, "pre-commit", err); refused != nil {
+		u.Warn(visible(refused.line), "")
+		return nil
+	}
+	return refusalErr("HS020", "", err)
 }
 
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
@@ -418,14 +563,13 @@ func hasHuskyLine(s string) bool {
 }
 
 func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
-	if p := filepath.Join(r.Root, ".husky", "pre-commit"); fileExists(p) {
-		p, herr := repoFile(r.Root, p, ".husky/pre-commit")
-		if herr != nil {
-			return false, herr
-		}
-		old, err := readRegular(p, syscall.O_NOFOLLOW)
+	d, err := r.files()
+	if err != nil {
+		return false, refusalErr("HS020", "", err)
+	}
+	if old, err := d.readIn(".husky/pre-commit", maxHookFile, inRepoLinks); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
-			return false, &HSError{Code: "HS041", Exit: 1, Message: ".husky/pre-commit cannot be read, so it was not changed", Why: visible(err.Error())}
+			return false, refusalErr("HS020", ".husky/pre-commit", err)
 		}
 		var kept []string
 		for _, ln := range strings.SplitAfter(string(old), "\n") {
@@ -434,40 +578,35 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 			}
 		}
 		if out := strings.Join(kept, ""); out != string(old) {
-			if err := writeAtomic(p, []byte(out), 0o755); err != nil {
-				return false, internalErr(err)
+			if err := d.writeIn(".husky/pre-commit", []byte(out), 0o755, inRepoLinks); err != nil {
+				return false, refusalErr("HS020", ".husky/pre-commit", err)
 			}
 			g.ui.Out("%s .husky/pre-commit · removed hs check --staged", g.ui.sym("✓"))
 			return true, nil
 		}
 	}
-	dir, err := gitHooksDir(r.Root)
+	h, err := hooksDirOf(r)
+	var old []byte
+	var lerr error
 	if err == nil {
-		err = hookLinks(dir)
+		old, err = d.readHookIn(h, "pre-commit", maxHookFile, noLinks)
+		_, lerr = d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks)
 	}
-	var refused *hooksRefused
-	if errors.As(err, &refused) {
+	if refused := preCommitRefused(r, d, h, err, lerr); refused != nil {
 		g.ui.Warn(visible(refused.line), "")
 		return false, nil
 	}
-	if err != nil {
-		return false, nil
-	}
-	p := filepath.Join(dir, "pre-commit")
-	old, err := readHook(p)
 	if err != nil || !strings.Contains(string(old), preCommitMark) {
 		return false, nil
 	}
-	if err := memoryStopped(); err != nil {
-		return false, internalErr(err)
+	if err := d.removeHookIn(h, "pre-commit"); err != nil {
+		return false, hookWriteErr(r, d, h, g.ui, err)
 	}
-	if err := os.Remove(p); err != nil {
-		return false, internalErr(err)
-	}
+	p := filepath.Join(h.dir, "pre-commit")
 	msg := ""
-	if fileExists(p + ".local") {
-		if err := os.Rename(p+".local", p); err != nil {
-			return false, internalErr(err)
+	if !errors.Is(lerr, fs.ErrNotExist) {
+		if err := d.renameHookIn(h, "pre-commit.local", "pre-commit"); err != nil {
+			return false, hookWriteErr(r, d, h, g.ui, err)
 		}
 		msg = " · restored your hook"
 	}
@@ -501,15 +640,55 @@ func sha256hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// backupRel is where install keeps settings path p's backup, below the top.
+func backupRel(p string) string {
+	return ".hindsight/state/hook-backups/" + sha256hex([]byte(p))[:16] + ".json"
+}
+
 func backupPath(r *Repo, p string) string {
-	return r.dir("state", "hook-backups", sha256hex([]byte(p))[:16]+".json")
+	return filepath.Join(r.Root, filepath.FromSlash(backupRel(p)))
+}
+
+// maxStateFile: hooks read a session or a backup of at most 4 MB.
+const maxStateFile = 4 << 20
+
+// readHookState reads a .hindsight/state file; one the layer refuses reads as missing, with one
+// warning in a typed command.
+func readHookState(r *Repo, rel string) []byte {
+	d, err := r.files()
+	if err == nil {
+		var b []byte
+		if b, err = d.readIn(rel, maxStateFile, noLinks); err == nil {
+			return b
+		}
+	}
+	var fr *fileRefused
+	if errors.As(err, &fr) && refusedWarn != nil {
+		refusedWarn(fr.Rel, fr.Reason)
+	}
+	return nil
+}
+
+func writeHookState(r *Repo, rel string, data []byte) error {
+	d, err := r.files()
+	if err != nil {
+		return err
+	}
+	return d.writeIn(rel, data, 0o600, noLinks)
+}
+
+func removeHookState(r *Repo, rel string) error {
+	d, err := r.files()
+	if err != nil {
+		return err
+	}
+	return d.removeIn(rel, noLinks)
 }
 
 func loadBackup(r *Repo, p string) (hookBackup, bool) {
 	var b hookBackup
 	key := allowKey()
-	data, err := os.ReadFile(backupPath(r, p))
-	if key == nil || err != nil || json.Unmarshal(data, &b) != nil || b.Path != p {
+	if key == nil || json.Unmarshal(readHookState(r, backupRel(p)), &b) != nil || b.Path != p {
 		return hookBackup{}, false
 	}
 	return b, hmac.Equal([]byte(b.MAC), []byte(b.sign(key)))
@@ -522,37 +701,36 @@ func saveBackup(r *Repo, p string, orig []byte, hadOurs bool, out []byte) {
 	case ok && b.Written == sha256hex(orig):
 		// Reinstall over our own unchanged write: keep the first original.
 	case hadOurs:
-		removeFile(backupPath(r, p)) // the file was changed after install: no exact original to go back to
+		removeHookState(r, backupRel(p)) // the file was changed after install: no exact original to go back to
 		return
 	default:
-		b = hookBackup{Path: p, Existed: fileExists(p), Orig: orig}
+		b = hookBackup{Path: p, Existed: settingsAt(r, p).exists(), Orig: orig}
 	}
 	b.Written = sha256hex(out)
 	key := allowKey()
 	if key == nil {
-		removeFile(backupPath(r, p)) // fail closed: no key, no exact restore later
+		removeHookState(r, backupRel(p)) // fail closed: no key, no exact restore later
 		return
 	}
 	b.MAC = b.sign(key)
 	data, _ := json.Marshal(b)
-	if ensureDir(r, ".hindsight/state/hook-backups") == nil {
-		writeAtomic(backupPath(r, p), data, 0o600)
-	}
+	writeHookState(r, backupRel(p), data)
 }
 
 // restoreSettings puts settings path p back as it was before install if nothing changed it
 // since; otherwise it writes structured, the file with only Hindsight's entries removed. It
-// writes and removes rp, the file p resolves to (settingsFile); the backup is keyed by p.
+// writes and removes settings path rp (settingsAt); the backup is keyed by p.
 func restoreSettings(r *Repo, p, rp string, current, structured []byte) (string, error) {
 	b, ok := loadBackup(r, p)
-	removeFile(backupPath(r, p))
+	removeHookState(r, backupRel(p))
+	s := settingsAt(r, rp)
 	if !ok || b.Written != sha256hex(current) {
-		return "", writeAtomic(rp, structured, 0o644)
+		return "", s.write(structured)
 	}
 	if !b.Existed {
-		return " · deleted the file, which install had created", removeFile(rp)
+		return " · deleted the file, which install had created", s.remove()
 	}
-	return " · restored the file exactly as it was before install", writeAtomic(rp, b.Orig, 0o644)
+	return " · restored the file exactly as it was before install", s.write(b.Orig)
 }
 
 // --- hs hooks ---
@@ -617,15 +795,10 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 				continue
 			}
 			for _, scope := range scopesOf(t) {
-				p, _ := settingsPath(r.Root, t, scope)
-				rp, herr := settingsFile(r, p)
+				p, _ := settingsPath(r.Root, t, scope) // "" without a home folder: nothing there to remove
+				root, data, herr := readSettings(r, p)
 				if herr != nil {
-					failed = herr
-					continue
-				}
-				root, data, herr := readSettings(rp)
-				if herr != nil {
-					if herr.Code != "HS041" || strings.Contains(string(data), " hook "+t+" ") {
+					if data == nil || strings.Contains(string(data), " hook "+t+" ") {
 						failed = herr // it may hold our hooks
 					} else {
 						g.ui.Warn(herr.Message, "It has no Hindsight hooks, so it was skipped.")
@@ -636,9 +809,9 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 				if n == 0 {
 					continue
 				}
-				how, err := restoreSettings(r, p, rp, data, root.marshal())
+				how, err := restoreSettings(r, p, p, data, root.marshal())
 				if err != nil {
-					failed = internalErr(err)
+					failed = settingsRefused(r, p, err)
 					continue
 				}
 				g.ui.Out("%s %s · removed %s%s", g.ui.sym("✓"), displayPath(r.Root, p), plural(n, "hook", "hooks"), how)
@@ -656,16 +829,14 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 			continue
 		}
 		p, herr := settingsPath(r.Root, t, f.str("scope", ""))
-		rp := p
-		if herr == nil {
-			rp, herr = settingsFile(r, p)
-		}
 		if herr != nil {
 			return nil, herr
 		}
-		root, orig, herr := readSettings(rp)
+		root, orig, herr := readSettings(r, p)
 		if herr != nil {
-			herr.Fix = []string{"Fix the file and run this again, or paste the block by hand: hs hooks install " + t + " --dry-run"}
+			if herr.Code == "HS041" {
+				herr.Fix = []string{"Fix the file and run this again, or paste the block by hand: hs hooks install " + t + " --dry-run"}
+			}
 			return nil, herr
 		}
 		before := root.marshal()
@@ -684,12 +855,9 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		if err := memoryStopped(); err != nil {
 			return nil, internalErr(err)
 		}
-		if err := os.MkdirAll(filepath.Dir(rp), 0o755); err != nil {
-			return nil, internalErr(err)
-		}
 		saveBackup(r, p, orig, removed > 0, out)
-		if err := writeAtomic(rp, out, 0o644); err != nil {
-			return nil, internalErr(err)
+		if err := settingsAt(r, p).write(out); err != nil {
+			return nil, settingsRefused(r, p, err)
 		}
 		var names []string
 		for _, e := range agentEvents[t] {
@@ -705,11 +873,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 				if op == p {
 					continue
 				}
-				orp, herr := settingsFile(r, op)
-				if herr != nil {
-					continue // a link out of the repo is not read
-				}
-				if oroot, _, herr := readSettings(orp); herr == nil && countOurs(oroot, "codex") > 0 {
+				if oroot, _, herr := readSettings(r, op); herr == nil && countOurs(oroot, "codex") > 0 {
 					g.ui.Warn(visible(displayPath(r.Root, op))+" has Hindsight hooks too, so Codex runs each one twice",
 						"Remove one: hs hooks uninstall codex, then install a single scope")
 				}
@@ -805,6 +969,10 @@ func hooksStatus(g *Global) (any, *HSError) {
 	if herr != nil {
 		return nil, herr
 	}
+	d, err := r.files()
+	if err != nil {
+		return nil, refusalErr("HS020", "", err)
+	}
 	u := g.ui
 	last := map[string]time.Time{}
 	lat := map[string][]float64{}
@@ -823,14 +991,15 @@ func hooksStatus(g *Global) (any, *HSError) {
 		n := 0
 		for _, scope := range scopesOf(agent) {
 			p, _ := settingsPath(r.Root, agent, scope)
-			rp, herr := settingsFile(r, p)
-			if herr != nil {
+			b, err := settingsAt(r, p).read()
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				if refusal == "" {
-					refusal = herr.Message // a link out of the repo: not read, as install refuses it
+					// Not read, as install refuses it; status changes nothing, so "<file> cannot be read: <reason>".
+					refusal = refusalErr("HS020", displayPath(r.Root, p), err).Message
 				}
 				continue
 			}
-			root, _, herr := readSettings(rp)
+			root, herr := settingsNode(p, b)
 			if herr != nil {
 				continue
 			}
@@ -860,44 +1029,40 @@ func hooksStatus(g *Global) (any, *HSError) {
 	// .husky/pre-commit is read where it resolves, as install writes it; a link install refuses
 	// is named.
 	husky := func() (on, refusal string) {
-		p := filepath.Join(r.Root, ".husky", "pre-commit")
-		if _, err := os.Lstat(p); err != nil {
-			return "", ""
-		}
-		real, herr := repoFile(r.Root, p, ".husky/pre-commit")
-		if herr != nil {
-			return "", herr.Message
-		}
-		if b, err := readRegular(real, syscall.O_NOFOLLOW); err == nil && hasHuskyLine(string(b)) {
+		b, err := d.readIn(".husky/pre-commit", maxHookFile, inRepoLinks)
+		var fr *fileRefused
+		switch {
+		case err == nil && hasHuskyLine(string(b)):
 			return ".husky/pre-commit", ""
+		case errors.As(err, &fr):
+			return "", refusalErr("HS020", ".husky/pre-commit", err).Message
 		}
 		return "", ""
 	}
 	if hpc, hrefused := husky(); hpc != "" || hrefused != "" {
 		pc, refusedLine = hpc, hrefused
-	} else if d, err := gitHooksDir(r.Root); err == nil {
+	} else if h, err := hooksDirOf(r); err == nil {
 		// Only a link at pre-commit decides the state. Status follows one that stays inside the
 		// repo (a pre-commit linked to a script there); install never writes through a link, so
 		// a link whose script does not run hs is named, not called "not installed".
-		p := filepath.Join(d, "pre-commit")
-		var b []byte
-		var rerr error
-		if !isLink(p) {
-			b, rerr = readHook(p)
-		} else if real, ok := insideRoot(r.Root, p); ok {
-			b, rerr = readRegular(real, syscall.O_NOFOLLOW)
-			via = relTo(r.Root, real)
+		p := filepath.Join(h.dir, "pre-commit")
+		b, lerr := d.readHookIn(h, "pre-commit", maxHookFile, noLinks)
+		rerr := lerr
+		if hookLink(lerr) && !h.common && !h.global {
+			if b, rerr = d.readHookIn(h, "pre-commit", maxHookFile, inRepoLinks); rerr == nil {
+				via, _ = d.resolveHookIn(h, "pre-commit")
+			}
 		}
 		if rerr == nil && strings.Contains(string(b), "hs check --staged") {
 			pc = relTo(r.Root, p)
-		} else if isLink(p) {
-			refusedLine = visible(linkRefused(p).line)
+		} else if hookLink(lerr) {
+			refusedLine = visible(hookRefused(r, d, h, "pre-commit", lerr).line)
 		}
-		if lp := p + ".local"; isLink(lp) {
+		if _, err := d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks); hookLink(err) {
 			if pc != "" {
-				note = " · " + visible(relTo(r.Root, lp)) + " is a link"
+				note = " · " + visible(relTo(r.Root, p+".local")) + " is a link"
 			} else if refusedLine == "" {
-				refusedLine = visible(linkRefused(lp).line)
+				refusedLine = visible(hookRefused(r, d, h, "pre-commit.local", err).line)
 			}
 		}
 	} else if errors.As(err, &refused) {
@@ -919,11 +1084,11 @@ func hooksStatus(g *Global) (any, *HSError) {
 	}
 	data["pre-commit"] = map[string]any{"on": pc != "", "file": pc}
 	ci := false
-	wfDir := filepath.Join(r.Root, ".github", "workflows")
-	wf, _ := os.ReadDir(wfDir) // not filepath.Glob: it would read the repo path as a pattern
+	wf, _ := d.listIn(".github/workflows", inRepoLinks)
 	for _, w := range wf {
+		// A workflow the layer refuses (a FIFO, a link out, over 256 KB) does not count.
 		if n := w.Name(); strings.HasSuffix(n, ".yml") || strings.HasSuffix(n, ".yaml") {
-			if b, _ := os.ReadFile(filepath.Join(wfDir, n)); strings.Contains(string(b), "hs check") {
+			if b, _ := d.readIn(".github/workflows/"+n, 256<<10, inRepoLinks); strings.Contains(string(b), "hs check") {
 				ci = true
 			}
 		}
@@ -1017,34 +1182,30 @@ type allowance struct {
 // guards block the obvious ways (commands naming the key or the state folder). Upgrade to an
 // OS keychain if agents start working around that.
 func allowKeyPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "hindsight", "allow.key")
+	p, _ := homePath(homeConfig, "allow.key")
+	return p
 }
 
 func allowKey() []byte {
 	p := allowKeyPath()
 	if p == "" {
-		return nil
+		return nil // no home folder: nothing is signed or allowed
 	}
-	if b, err := os.ReadFile(p); err == nil && len(b) == 32 {
+	if b, err := readHome(homeConfig, "allow.key", 64<<10); err == nil && len(b) == 32 {
 		return b
 	}
 	if memoryStopped() != nil {
 		return nil // no key, so nothing is signed or allowed
 	}
-	os.MkdirAll(filepath.Dir(p), 0o700)
 	b := make([]byte, 32)
 	rand.Read(b)
-	tmp := fmt.Sprintf("%s.%d.tmp", p, os.Getpid())
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		os.Link(tmp, p) // fails if another hook created it first; then both use that one
-		os.Remove(tmp)
+	tmp := fmt.Sprintf("allow.key.%d.tmp", os.Getpid())
+	if tp, ok := homePath(homeConfig, tmp); ok && writeHome(homeConfig, tmp, b, 0o600) == nil {
+		os.Link(tp, p) // fails if another hook created it first; then both use that one
+		removeHome(homeConfig, tmp)
 	}
 	// Fail closed: a short or unreadable key (an empty file, say) signs nothing and allows nothing.
-	if b, err := os.ReadFile(p); err == nil && len(b) == 32 {
+	if b, err := readHome(homeConfig, "allow.key", 64<<10); err == nil && len(b) == 32 {
 		return b
 	}
 	return nil
@@ -1056,37 +1217,33 @@ func (a allowance) sign(key []byte) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// withAllowances runs fn with the allowance log locked (flock, released on close or crash),
-// so two parallel tool calls never use the same grant.
+// withAllowances runs fn with the allowance log locked (withLog), so two parallel tool calls never
+// use the same grant. A lock it cannot take within 1 s is an error: no grant is used or recorded.
+// fn reads the records of the file it locked, never the path again.
 func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) error {
-	if err := memoryStopped(); err != nil {
-		return err // it creates and appends to the log
-	}
-	p := r.dir("state", "allowances.jsonl")
-	if err := stateLink(p); err != nil {
-		return err
-	}
-	if err := ensureDir(r, ".hindsight/state"); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	d, err := r.files()
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	var all []allowance
-	readJSONL(r, ".hindsight/state/allowances.jsonl", func(a allowance) { all = append(all, a) })
-	var werr error
-	fn(func(a allowance) {
-		b, _ := json.Marshal(a)
-		if _, err := f.Write(append(b, '\n')); err != nil {
-			werr = err
+	return d.withLog(".hindsight/state/allowances.jsonl", func(records io.Reader, add func([]byte) error) error {
+		var all []allowance
+		sc := bufio.NewScanner(records)
+		sc.Buffer(make([]byte, 64*1024), 16*1024*1024) // a longer line ends the read, as readJSONL does
+		for sc.Scan() {
+			var a allowance
+			if json.Unmarshal(sc.Bytes(), &a) == nil {
+				all = append(all, a)
+			}
 		}
-	}, all)
-	return werr
+		var werr error
+		fn(func(a allowance) {
+			b, _ := json.Marshal(a)
+			if err := add(append(b, '\n')); err != nil {
+				werr = err
+			}
+		}, all)
+		return werr
+	})
 }
 
 func cmdHook(g *Global, args []string) (any, *HSError) {
@@ -1106,10 +1263,12 @@ func cmdHook(g *Global, args []string) (any, *HSError) {
 	return nil, nil
 }
 
-// findHindsightRoot walks up from dir to a folder with .hindsight/config.toml, without running git.
+// findHindsightRoot walks up from dir, absolute with its links resolved, to a folder with
+// .hindsight/config.toml, without running git. Each candidate is walked from / without following a
+// link; one that is refused ends the walk there, so openRepo names it.
 func findHindsightRoot(dir string) string {
 	for d := dir; ; d = filepath.Dir(d) {
-		if fileExists(filepath.Join(d, ".hindsight", "config.toml")) {
+		if _, err := statOutside(sub(d, ".hindsight/config.toml")); !errors.Is(err, fs.ErrNotExist) {
 			return d
 		}
 		if filepath.Dir(d) == d {
@@ -1122,6 +1281,11 @@ func findHindsightRoot(dir string) string {
 // guard when guards.fail = "closed".
 func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, record bool) (code int) {
 	start := time.Now()
+	// Hook output reaches the agent: a refused state file is not warned about, also when a typed
+	// command runs this (the install self-test).
+	warn := refusedWarn
+	refusedWarn = nil
+	defer func() { refusedWarn = warn }()
 	var r *Repo
 	defer func() {
 		if p := recover(); p != nil {
@@ -1153,8 +1317,9 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 	if json.Unmarshal(raw, &in) != nil {
 		return 0
 	}
-	if in.Cwd == "" {
-		in.Cwd, _ = os.Getwd()
+	if !filepath.IsAbs(in.Cwd) {
+		wd, _ := os.Getwd()
+		in.Cwd = sub(wd, in.Cwd)
 	}
 	// git reports the root with symlinks resolved (macOS /var is /private/var), so the cwd
 	// and every path built from it must be resolved too, or paths fall outside the root.
@@ -1171,6 +1336,8 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 			fmt.Fprintln(stderr, "Hindsight: the repo check took too long, so this hook checked nothing.")
 		case herr.Code == "HS009":
 			fmt.Fprintln(stderr, "Hindsight: no usable git found (HS009), so this hook checked nothing. Run hs check to see why.")
+		case herr.Code == "HS030":
+			fmt.Fprintf(stderr, "Hindsight: %s (HS030), so this hook checked nothing.\n", herr.Message)
 		}
 		return 0
 	}
@@ -1218,20 +1385,18 @@ func sessionName(id string) string {
 }
 
 func (h *hookCtx) sessionFile() string {
-	return h.r.dir("state", "sessions", sessionName(h.in.SessionID)+".json")
+	return ".hindsight/state/sessions/" + sessionName(h.in.SessionID) + ".json"
 }
 
 func (h *hookCtx) loadSession() sessionState {
 	var s sessionState
-	b, _ := os.ReadFile(h.sessionFile())
-	json.Unmarshal(b, &s)
+	json.Unmarshal(readHookState(h.r, h.sessionFile()), &s)
 	return s
 }
 
 func (h *hookCtx) saveSession(s sessionState) {
 	b, _ := json.Marshal(s)
-	ensureDir(h.r, ".hindsight/state/sessions")
-	writeAtomic(h.sessionFile(), b, 0o600)
+	writeHookState(h.r, h.sessionFile(), b)
 }
 
 // touched lists the repo files this session's edit tools wrote (appended by post-tool-use).
@@ -1290,6 +1455,31 @@ func (h *hookCtx) toolPaths() []string {
 		}
 	}
 	return out
+}
+
+// namedRel is tool path p below the top as the tool named it: the folders above are matched with
+// the top where the OS resolves them, the names below stay text, so a link there is refused by the
+// read instead of followed. A ".." in p gives nothing: where it leads depends on the links before it.
+func (h *hookCtx) namedRel(p string) (string, bool) {
+	if !filepath.IsAbs(p) {
+		p = sub(h.in.Cwd, p)
+	}
+	var segs []string
+	for _, s := range strings.Split(p, "/") {
+		switch s {
+		case "", ".":
+		case "..":
+			return "", false
+		default:
+			segs = append(segs, s)
+		}
+	}
+	for i := len(segs) - 1; i >= 0; i-- {
+		if realPath("/"+strings.Join(segs[:i], "/")) == h.r.Root {
+			return strings.Join(segs[i:], "/"), true
+		}
+	}
+	return "", false
 }
 
 // editedFiles lists repo-relative files a tool call writes.
@@ -1436,12 +1626,12 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 // shortcut: catches the obvious spellings, not every path a shell can build; the key's
 // MAC (not this check) is what makes a grant unforgeable.
 func touchesState(s string) bool {
-	if cfgGlob.MatchString(strings.ToLower(s)) {
+	if cfgGlob.MatchString(foldKey(s)) {
 		return true
 	}
 	inDir, stateWord := false, false
 	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
-		w = strings.ToLower(path.Clean(w)) // macOS volumes ignore letter case: .Hindsight/State is .hindsight/state
+		w = foldKey(path.Clean(w)) // macOS volumes fold names: .Hindsight/State and .hindſight/ﬆate are .hindsight/state
 		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") ||
 			keyGlob.MatchString(w) || globInConfig(w) {
 			return true
@@ -1458,7 +1648,7 @@ func touchesState(s string) bool {
 // An existing file is also compared by inode: another Unicode form of the name (APFS ignores
 // it), or a link to the token, is the same file.
 func lockedFile(p string) bool {
-	fold := func(p string) string { return strings.ToLower(filepath.ToSlash(filepath.Clean(p))) }
+	fold := func(p string) string { return foldKey(filepath.ToSlash(filepath.Clean(p))) }
 	s := fold(p)
 	if s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/") {
 		return true
@@ -1485,9 +1675,25 @@ var keyGlob = regexp.MustCompile(`(^|/)(\.hindsight|\.config/hindsight|support/h
 var cfgGlob = regexp.MustCompile(`(\.config|application support|xdg_config_home\}?)["']?/hindsight/[^/\s"']*[*?[]`)
 
 func globInConfig(w string) bool {
-	d := strings.ToLower(filepath.ToSlash(filepath.Dir(credsPath()))) + "/"
+	if credsPath() == "" {
+		return false // no home folder, no config folder
+	}
+	d := foldKey(filepath.ToSlash(filepath.Dir(credsPath()))) + "/"
 	i := strings.Index(w, d)
 	return i >= 0 && strings.ContainsAny(strings.SplitN(w[i+len(d):], "/", 2)[0], "*?[")
+}
+
+// foldKey is s as a disk that ignores letter case compares names, for substring tests: foldName,
+// then each letter as one of the letters strings.EqualFold takes as it, in lower case, so
+// .HINDSIGHT, .hindſight (long s) and ﬆate (a ligature) read .hindsight and state.
+func foldKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			m = min(m, f)
+		}
+		return unicode.ToLower(m)
+	}, foldName(s))
 }
 
 var (
@@ -1580,7 +1786,7 @@ func (h *hookCtx) preToolUse() int {
 			}
 		}
 		for _, f := range h.editedFiles(false) {
-			if strings.HasPrefix(strings.ToLower(f), ".hindsight/state/") {
+			if strings.HasPrefix(foldKey(f), ".hindsight/state/") {
 				return h.refuse(stateMsg)
 			}
 		}
@@ -1634,9 +1840,19 @@ func (h *hookCtx) postToolUse() int {
 			appendJSONL(h.r, ".hindsight/state/sessions/"+sessionName(h.in.SessionID)+".files.jsonl", f)
 		}
 	}
-	for _, f := range h.editedFiles(false) {
-		data, err := os.ReadFile(filepath.Join(h.r.Root, f))
-		if err != nil || managedFiles[f] || skipPath(f) {
+	d, err := h.r.files()
+	if err != nil {
+		return 0
+	}
+	// Read where the tool named the file, not where a link there leads now: a link swapped in after
+	// the edit, to a file the agent's sandbox denies, would show that file's lines to the agent.
+	for _, p := range h.toolPaths() {
+		f, ok := h.namedRel(p)
+		if !ok || managedFiles[f] || skipPath(f) {
+			continue
+		}
+		data, err := d.readIn(f, 1<<20, noLinks)
+		if err != nil {
 			continue
 		}
 		for _, l := range h.lessons {
