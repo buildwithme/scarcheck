@@ -8,6 +8,7 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -84,6 +85,7 @@ type checkJSON struct {
 			File string `json:"file"`
 		} `json:"repeats"`
 		SkippedFiles []skippedFile `json:"skipped_files"`
+		Skipped      []Skipped     `json:"skipped"`
 	} `json:"data"`
 	Error *struct {
 		Code string `json:"code"`
@@ -599,8 +601,12 @@ func TestHomeWrites(t *testing.T) {
 }
 
 // A global core.hooksPath's hook gets exactly its mode, keeps the old hook only where nothing is,
-// and is never written through a link.
+// and is never written through a link. Under umask 077, so a write that leans on the umask, or
+// keeps an old hook's mode, shows.
 func TestWriteGlobalHook(t *testing.T) {
+	oldMask, saved := syscall.Umask(0o077), umask
+	umask = 0o077
+	defer func() { syscall.Umask(oldMask); umask = saved }()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "hooks", "pre-commit")
 	if err := writeGlobalHook(p, "", []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -608,6 +614,15 @@ func TestWriteGlobalHook(t *testing.T) {
 	}
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o755 {
 		t.Errorf("the hook is %v, want exactly 0755", fi.Mode().Perm())
+	}
+	loose := filepath.Join(dir, "hooks", "post-commit")
+	putFile(t, loose, "#!/bin/sh\n")
+	os.Chmod(loose, 0o777)
+	if err := writeGlobalHook(loose, "", []byte("#!/bin/sh\nhs\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(loose); fi.Mode().Perm() != 0o755 {
+		t.Errorf("an old 0777 hook is %v, want exactly 0755", fi.Mode().Perm())
 	}
 	keep := filepath.Join(dir, "hooks", "pre-commit.local")
 	if err := writeGlobalHook(p, keep, []byte("#!/bin/sh\nhs\n"), 0o755); err != nil {
@@ -627,4 +642,347 @@ func TestWriteGlobalHook(t *testing.T) {
 	if b, _ := os.ReadFile(other); string(b) != "mine\n" {
 		t.Errorf("the link's target changed: %q", b)
 	}
+}
+
+// A write the OS fails under the repo (a read-only folder here, a full disk alike) is HS020 naming
+// the file, never a crash report: hs lessons archive, hs learn and hs init.
+func TestRepoWriteFailures(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a 0555 folder")
+	}
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.write("a.js", "import m from \"moment\"\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "add moment")
+	lessons := filepath.Join(tr.root, ".hindsight", "lessons")
+	os.Chmod(lessons, 0o555)
+	t.Cleanup(func() { os.Chmod(lessons, 0o755) })
+	for _, c := range []struct {
+		args []string
+		file string
+	}{
+		{[]string{"lessons", "archive", "L-001", "--reason", "old"}, ".hindsight/lessons/L-001.md"},
+		{[]string{"learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--draft", "--yes"}, ".hindsight/lessons/L-002.md"},
+	} {
+		code, so, se := hsRun(tr.root, c.args...)
+		if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, c.file+" cannot be written: permission denied") {
+			t.Errorf("hs %s with a read-only lessons folder: exit %d, want 1 with HS020:\n%s%s", c.args[0], code, so, se)
+		}
+	}
+	if r := crashReports(t); len(r) > 0 {
+		t.Errorf("a failed lesson write wrote a crash report: %v", r)
+	}
+
+	tr = newTestRepo(t)
+	hs := filepath.Join(tr.root, ".hindsight")
+	os.Mkdir(hs, 0o555)
+	t.Cleanup(func() { os.Chmod(hs, 0o755) })
+	code, so, se := hsRun(tr.root, "init", "--yes", "--no-hooks", "--no-import", "--targets", "claude-code")
+	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be written: permission denied") {
+		t.Errorf("hs init with a read-only .hindsight: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	}
+	if r := crashReports(t); len(r) > 0 {
+		t.Errorf("hs init wrote a crash report: %v", r)
+	}
+}
+
+// Check 5, hs learn's save itself: .hindsight/lessons swapped for a link after hs learn listed it
+// (a replay can take minutes in between) refuses the save, and docs/ keeps its bytes.
+func TestLearnSaveStaysInTheRepo(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "import m from \"moment\"\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "add moment")
+	tr.write("docs/readme.md", "docs\n")
+	tr.write(".hindsight/state/sync.json", "{}\n")
+	lessons := filepath.Join(tr.root, ".hindsight", "lessons")
+	swapped := false
+	repoFileSeam = func(rel string) {
+		if rel == ".hindsight/state/sync.json" && !swapped { // nextLessonNumber reads it after its listing
+			swapped = true
+			os.RemoveAll(lessons)
+			os.Symlink("../docs", lessons)
+		}
+	}
+	defer func() { repoFileSeam = nil }()
+	code, so, se := hsRun(tr.root, "learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--draft", "--yes")
+	if !swapped {
+		t.Fatal("the seam never ran: hs learn did not read sync.json after its listing")
+	}
+	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons/L-001.md cannot be read") {
+		t.Errorf("hs learn with .hindsight/lessons swapped for a link before the save: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(tr.root, "docs")); len(ents) != 1 || tr.read("docs/readme.md") != "docs\n" {
+		t.Errorf("hs learn wrote into docs/: %v", ents)
+	}
+	if r := crashReports(t); len(r) > 0 {
+		t.Errorf("hs learn wrote a crash report: %v", r)
+	}
+	// Positive control: a plain write through the link lands in docs/.
+	os.WriteFile(filepath.Join(lessons, "L-001.md"), []byte("x"), 0o644)
+	if tr.read("docs/L-001.md") != "x" {
+		t.Error("positive control: a write through the link does not land in docs/")
+	}
+}
+
+// Check 5, hs init's writes themselves: .hindsight/lessons made a link after hs init judged its
+// targets refuses the first write, and docs/ keeps its bytes.
+func TestInitWritesStayInTheRepo(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.write("docs/readme.md", "docs\n")
+	hs := filepath.Join(tr.root, ".hindsight")
+	os.Mkdir(hs, 0o755)
+	ran := false
+	initSeam = func() {
+		ran = true
+		os.Symlink("../docs", filepath.Join(hs, "lessons"))
+	}
+	defer func() { initSeam = nil }()
+	code, so, se := hsRun(tr.root, "init", "--yes", "--no-hooks", "--no-import", "--targets", "claude-code")
+	if !ran {
+		t.Fatal("the seam never ran")
+	}
+	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be read") {
+		t.Errorf("hs init with .hindsight/lessons made a link after its checks: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(tr.root, "docs")); len(ents) != 1 || tr.read("docs/readme.md") != "docs\n" {
+		t.Errorf("hs init wrote into docs/: %v", ents)
+	}
+	for _, p := range []string{"config.toml", ".gitignore", "state"} {
+		if _, err := os.Lstat(filepath.Join(hs, p)); err == nil {
+			t.Errorf("hs init made .hindsight/%s after it refused", p)
+		}
+	}
+	if r := crashReports(t); len(r) > 0 {
+		t.Errorf("hs init wrote a crash report: %v", r)
+	}
+	// Positive control: a plain write through the link lands in docs/.
+	os.WriteFile(filepath.Join(hs, "lessons", ".gitkeep"), nil, 0o644)
+	if _, err := os.Stat(filepath.Join(tr.root, "docs", ".gitkeep")); err != nil {
+		t.Error("positive control: a write through the link does not land in docs/")
+	}
+}
+
+// Check 7, the tree's link rules: in the work tree and the index alike, a link above the top, into a
+// part like .git, through a file, up from a missing part, or past 40 links is skipped and counted;
+// so is an empty or over-long target, which only an index holds. A file two lessons skip counts once.
+func TestCheckTreeLinkRules(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: Use dayjs, not moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'from \"moment\"'\n    paths: ['*.js']\n")
+	tr.lesson("L-002", "rule: No left-pad.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'left-pad'\n    paths: ['*.js']\n")
+	tr.write("lib/b.js", "import m from \"moment\"\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "base")
+	link := func(target, name string) { symlink(t, target, filepath.Join(tr.root, name)) }
+	link("../outside.js", "out.js")
+	link("lib/.git/x", "git.js")
+	link("lib/b.js/x", "file.js")
+	link("nothere/../lib/b.js", "up.js")
+	// l.js enters a chain c01 -> c02 -> ... -> c40 -> lib/b.js at c01, 41 links; ok.js at c02, 40.
+	link("c01", "l.js")
+	for i := 1; i < 40; i++ {
+		link(fmt.Sprintf("c%02d", i+1), fmt.Sprintf("c%02d", i))
+	}
+	link("lib/b.js", "c40")
+	link("c02", "ok.js")
+	tr.git("add", "-A")
+	empty := tr.git("hash-object", "-w", "--stdin")
+	tr.write("long.txt", strings.Repeat("a", maxTreeLink+1))
+	long := tr.git("hash-object", "-w", "long.txt")
+	os.Remove(filepath.Join(tr.root, "long.txt"))
+	tr.git("update-index", "--add", "--cacheinfo", "120000,"+empty+",empty.js")
+	tr.git("update-index", "--add", "--cacheinfo", "120000,"+long+",long.js")
+	if out := tr.git("ls-files", "-s", "out.js", "empty.js"); strings.Count(out, "120000 ") != 2 {
+		t.Fatalf("positive control: the links are not staged as links: %q", out)
+	}
+
+	disk := map[string]string{"out.js": reasonLeaves, "git.js": reasonGit, "file.js": reasonOpen(syscall.ENOTDIR),
+		"up.js": reasonBadLink, "l.js": reasonTooMany}
+	index := map[string]string{"empty.js": reasonBadLink, "long.js": reasonBadLink}
+	for k, v := range disk {
+		index[k] = v
+	}
+	for _, c := range []struct {
+		form    string
+		want    map[string]string
+		repeats []string
+	}{{"--all", disk, []string{"lib/b.js", "ok.js"}}, {"--staged", index, []string{"ok.js"}}} {
+		_, so, se := hsRun(tr.root, "check", c.form)
+		if !strings.Contains(se, fmt.Sprintf("! %d files skipped (", len(c.want))) {
+			t.Errorf("hs check %s: want %d files skipped:\n%s%s", c.form, len(c.want), so, se)
+		}
+		_, so, _ = hsRun(tr.root, "check", c.form, "--json")
+		j := parseCheck(t, c.form, so)
+		got := map[string]string{}
+		for _, s := range j.Data.SkippedFiles {
+			got[s.Path] = s.Reason
+		}
+		if len(got) != len(c.want) || len(j.Data.SkippedFiles) != len(c.want) {
+			t.Errorf("hs check %s: skipped_files %+v, want each of %v once", c.form, j.Data.SkippedFiles, c.want)
+		}
+		for f, reason := range c.want {
+			if got[f] != reason {
+				t.Errorf("hs check %s: %s skipped for %q, want %q", c.form, f, got[f], reason)
+			}
+			n := 0
+			for _, s := range j.Data.Skipped {
+				if strings.HasPrefix(s.Reason, f+" ") {
+					n++
+				}
+			}
+			if n != 2 {
+				t.Errorf("hs check %s: %s is in %d lessons' skipped lists, want 2", c.form, f, n)
+			}
+		}
+		for _, f := range c.repeats {
+			if !j.found(f) {
+				t.Errorf("hs check %s: no match through %s: %+v", c.form, f, j.Data.Repeats)
+			}
+		}
+	}
+}
+
+// A replay reads a commit's link entries as the entries they name: the fix commit and its parent
+// hold b.js -> lib/target.txt, and only the parent's target has the mistake.
+func TestReplayFollowsCommitLinks(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("lib/target.txt", "import m from \"moment\"\n")
+	symlink(t, "lib/target.txt", filepath.Join(tr.root, "b.js"))
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "add moment")
+	tr.write("lib/target.txt", "import d from \"dayjs\"\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "use dayjs")
+	code, so, se := hsRun(tr.root, "learn", "--from-commit", "HEAD", "--rule", "Use dayjs, not moment", "--check", "grep:moment@*.js", "--yes")
+	if code != 0 || !strings.Contains(se, "check fails, as it should · b.js:1") || !strings.Contains(so, "L-001 verified") {
+		t.Errorf("hs learn with the mistake behind a committed link: exit %d, want 0, verified through b.js:\n%s%s", code, so, se)
+	}
+}
+
+// An index entry whose object this clone does not have, a link or a file, stops hs check --staged
+// with HS012 naming it, not a crash report.
+func TestCheckStagedMissingObject(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "base")
+	gone := strings.Repeat("1", len(tr.git("rev-parse", "HEAD")))
+	for _, mode := range []string{"120000", "100644"} {
+		tr.git("update-index", "--add", "--cacheinfo", mode+","+gone+",x.js")
+		code, so, se := hsRun(tr.root, "check", "--staged")
+		if code != 2 || !strings.Contains(se, "HS012") || !strings.Contains(se, "A staged file is not in this clone: x.js") {
+			t.Errorf("hs check --staged with a %s entry whose object is gone: exit %d, want 2 with HS012:\n%s%s", mode, code, so, se)
+		}
+		tr.git("update-index", "--force-remove", "x.js")
+	}
+	if r := crashReports(t); len(r) > 0 {
+		t.Errorf("hs check --staged wrote a crash report: %v", r)
+	}
+}
+
+// --ci's list of unreviewed lessons uses the lessons the check loaded: where git cannot tell (no
+// HEAD), every one of them is unreviewed, even when the lessons cannot be loaded again.
+func TestUnreviewedLessonsWithoutHead(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	r := tr.repo()
+	tr.write(".hindsight/lessons/L-001.md", "not a lesson\n")
+	tr.git("update-ref", "-d", "HEAD")
+	if hasHead(r.Root) {
+		t.Fatal("positive control: the repo still has a HEAD")
+	}
+	ls := []*Lesson{{ID: "L-002", Path: r.dir("lessons", "L-002.md")}}
+	if m := unreviewedLessons(r, ls); !m[ls[0].Path] {
+		t.Errorf("unreviewedLessons with no HEAD: %v, want L-002 unreviewed", m)
+	}
+}
+
+// The CI step summary names the files a check skipped, and says when they failed the job.
+func TestStepSummaryNamesSkips(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	symlink(t, "/dev/zero", filepath.Join(tr.root, "a.js"))
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "base")
+	summary := filepath.Join(tr.home, "summary.md")
+	t.Setenv("GITHUB_STEP_SUMMARY", summary)
+	line := "1 file skipped (an absolute link): a.js"
+	code, so, se := hsRun(tr.root, "check", "--ci", "--all")
+	if b, _ := os.ReadFile(summary); code != 1 || !strings.Contains(se, "HS016") || !strings.Contains(string(b), "\nFailed: "+line+"\n") {
+		t.Errorf("hs check --ci with a skip: exit %d, want 1 with HS016 and the skip in the summary:\n%s%s\nsummary:\n%s", code, so, se, b)
+	}
+	os.Remove(summary)
+	code, so, se = hsRun(tr.root, "check", "--ci", "--all", "--allow-skip")
+	if b, _ := os.ReadFile(summary); code != 0 || !strings.Contains(string(b), "\n"+line+"\n") || strings.Contains(string(b), "Failed") {
+		t.Errorf("hs check --ci --allow-skip: exit %d, want 0 with the skip line in the summary:\n%s%s\nsummary:\n%s", code, so, se, b)
+	}
+}
+
+// A typed command warns once about a JSONL state file the layer refuses, and reads it as empty.
+func TestStateFileWarning(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.write("docs/events.jsonl", "{\"type\":\"caught\",\"lesson\":\"L-001\"}\n")
+	state := filepath.Join(tr.root, ".hindsight", "state")
+	os.MkdirAll(state, 0o700)
+	symlink(t, "../../docs/events.jsonl", filepath.Join(state, "events.jsonl"))
+	code, so, se := hsRun(tr.root, "lessons")
+	if n := strings.Count(se, ".hindsight/state/events.jsonl was not read: it "+reasonHSLink); code != 0 || n != 1 {
+		t.Errorf("hs lessons with events.jsonl a link: exit %d, %d warnings, want 0 and 1:\n%s%s", code, n, so, se)
+	}
+	// Positive control: a plain read through the link finds the event.
+	if b, _ := os.ReadFile(filepath.Join(state, "events.jsonl")); !strings.Contains(string(b), "caught") {
+		t.Error("positive control: a read through the link does not reach docs/events.jsonl")
+	}
+}
+
+// detectAgents does not count an agent file the layer refuses.
+func TestDetectAgentsSkipsRefusedFiles(t *testing.T) {
+	tr := newTestRepo(t)
+	putFile(t, filepath.Join(filepath.Dir(tr.root), "rules.md"), "- x\n")
+	symlink(t, "../rules.md", filepath.Join(tr.root, "CLAUDE.md"))
+	tr.write("AGENTS.md", "- x\n")
+	if targets, _ := detectAgents(tr.root); strings.Join(targets, ",") != "codex" {
+		t.Errorf("detectAgents with CLAUDE.md a link out of the repo: %v, want codex only", targets)
+	}
+	// Positive control: a plain stat follows the link.
+	if _, err := os.Stat(filepath.Join(tr.root, "CLAUDE.md")); err != nil {
+		t.Errorf("positive control: %v", err)
+	}
+}
+
+// A link at .hindsight/config.toml and a refused config.local.toml stop a command with HS030.
+func TestConfigFilesRefused(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	cfg := filepath.Join(tr.root, ".hindsight", "config.toml")
+	shared := filepath.Join(tr.root, ".hindsight", "shared.toml")
+	os.Rename(cfg, shared)
+	symlink(t, "shared.toml", cfg)
+	code, so, se := hsRun(tr.root, "check")
+	if code != 2 || !strings.Contains(se, "HS030") || !strings.Contains(se, ".hindsight/config.toml cannot be read: "+reasonHSLink) {
+		t.Errorf("hs check with config.toml a link: exit %d, want 2 with HS030:\n%s%s", code, so, se)
+	}
+	if b, _ := os.ReadFile(cfg); !strings.Contains(string(b), "version = 1") {
+		t.Error("positive control: a read through the link does not reach the config")
+	}
+	os.Remove(cfg)
+	os.Rename(shared, cfg)
+	local := filepath.Join(tr.root, ".hindsight", "config.local.toml")
+	mkfifo(t, local)
+	doneWithin(t, 3*time.Second, "hs check with a FIFO at config.local.toml", func() {
+		code, so, se := hsRun(tr.root, "check")
+		if code != 2 || !strings.Contains(se, "HS030") || !strings.Contains(se, ".hindsight/config.local.toml cannot be read: "+reasonNotRegular) {
+			t.Errorf("hs check with a FIFO at config.local.toml: exit %d, want 2 with HS030:\n%s%s", code, so, se)
+		}
+	})
+	releaseFIFO(local)
 }

@@ -161,9 +161,6 @@ func removeFile(path string) error {
 	return os.Remove(path)
 }
 
-// errStateLink: a link committed at .hindsight/state, a subfolder or a file in it.
-var errStateLink = errors.New("is a link; .hindsight/state holds only local files")
-
 // resolveLink returns the file p names, every link resolved as the OS resolves it: a ".." after a
 // link goes up from where the link points, not from the text before it, in p as in a link's
 // target. A part that does not exist yet (a file about to be written, a dangling link's target)
@@ -381,7 +378,7 @@ func (o *objTree) resolve(p string) (string, error) {
 			if len(done) == 0 {
 				return refuse(reasonLeaves) // above the top, even if the path comes back
 			}
-			done = done[:len(done)-1]
+			done = done[:max(len(done)-1, 0)] // a slip in the rule above must not panic on a committed link
 			continue
 		}
 		if likeGit(part) {

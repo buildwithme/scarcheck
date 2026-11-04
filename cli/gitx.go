@@ -1226,9 +1226,9 @@ func memoryKilledIn(common string) bool {
 	return memKilled[common]
 }
 
-// memoryStopped is the guard's error once a call of this command got it, or nil. From then on hs
-// writes no file (writeTemp, writeHook, uninstall), so code that drops the error changes nothing
-// before the command exits with it.
+// memoryStopped is the guard's error once a call of this command got it, or nil. Every write and
+// remove hs makes checks it first and changes nothing then, so code that drops the error changes
+// nothing before the command exits with it.
 func memoryStopped() error {
 	memMu.Lock()
 	defer memMu.Unlock()

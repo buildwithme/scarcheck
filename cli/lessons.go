@@ -430,6 +430,9 @@ agent_allow = false
 			return nil, refusalErr("HS020", "", err)
 		}
 	}
+	if initSeam != nil {
+		initSeam()
+	}
 	if err := d.mkdirIn(".hindsight/lessons", 0o755); err != nil {
 		return nil, repoWriteErr(err)
 	}
@@ -513,6 +516,9 @@ agent_allow = false
 	u.Hint("Commit .hindsight/ so your team gets the same lessons")
 	return map[string]any{"created": true, "targets": targets, "repo": repoName}, nil
 }
+
+// initSeam is a test seam: called once hs init judged its targets, before its first write.
+var initSeam func()
 
 // initTargets are what hs init makes, each a folder or a file.
 var initTargets = []struct {

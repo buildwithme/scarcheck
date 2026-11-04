@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -232,11 +231,14 @@ func (r *Repo) saveLesson(l *Lesson) error {
 	return d.writeIn(filepath.ToSlash(relTo(r.Root, l.Path)), l.Marshal(), 0o644, noLinks)
 }
 
-// repoWriteErr is a failed write of a repo file (a lesson, what hs init makes): a refused file is
-// HS020 naming it, as a refused read is; any other error is a crash report, as before.
+// repoWriteErr is a failed write of a repo file (a lesson, what hs init makes): every error of the
+// file layer, a refused file or a write the OS failed (a read-only folder, a full disk), is HS020
+// naming that file; only an error from outside the layer is a crash report.
 func repoWriteErr(err error) *HSError {
 	var fr *fileRefused
-	if errors.As(err, &fr) || errors.Is(err, syscall.EISDIR) {
+	var pe *fs.PathError
+	var herr *HSError
+	if errors.As(err, &fr) || errors.As(err, &pe) || errors.As(err, &herr) {
 		return refusalErr("HS020", "", err)
 	}
 	return internalErr(err)

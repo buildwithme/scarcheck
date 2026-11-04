@@ -444,7 +444,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 
 	cr := &checkRun{dir: r.Root, allowEnv: map[string]bool{}, commands: true, ci: f.has("ci"), trusted: r.trustedCommands()}
 	if cr.ci {
-		cr.unreviewed = unreviewedLessons(r)
+		cr.unreviewed = unreviewedLessons(r, lessons)
 	}
 	cr.timeout = time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond
 	if t := f.str("timeout", ""); t != "" {
@@ -469,6 +469,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 
 	scope, scopeWord := "changed", "changed files"
 	var files []string
+	missing := "" // --staged: the first file read whose object is not in this clone
 	switch {
 	case f.has("staged"):
 		scope, scopeWord = "staged", "staged files"
@@ -493,7 +494,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			return nil, internalErr(err)
 		}
 		defer t.Close()
-		cr.tree = t
+		cr.tree = missingTree{t, &missing}
 	case f.has("all"):
 		scope, scopeWord = "all", "files"
 		out, err := git(r.Root, "ls-files", "-z")
@@ -580,17 +581,23 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	}
 	stop()
 	if cr.readErr != nil {
+		if missing != "" && errors.Is(cr.readErr, errObjectMissing) {
+			return nil, stagedMissing(visible(missing))
+		}
 		return nil, internalErr(cr.readErr)
 	}
 	// In CI a counted skip fails the check, unless --allow-skip: a file nobody read must not pass.
 	var skipErr *HSError
+	var summaryNotes []string
 	if len(cr.skips) > 0 {
 		line := skipLine(cr.skips)
 		if ci && !f.has("allow-skip") {
 			skipErr = &HSError{Code: "HS016", Exit: 1, Message: plural(len(cr.skips), "file", "files") + " could not be checked", Why: line,
 				Fix: []string{"Make them regular files inside the repo, or allow skips: --allow-skip"}}
+			summaryNotes = append(summaryNotes, "Failed: "+line)
 		} else {
 			g.ui.Warn(line, "")
+			summaryNotes = append(summaryNotes, line)
 		}
 	}
 	elapsed := time.Since(start)
@@ -618,7 +625,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	}
 	data["untrusted"] = nonNil(cr.untrusted)
 	if ci {
-		writeStepSummary(cr.findings, stats0(cr, files, scopeWord, start))
+		writeStepSummary(cr.findings, stats0(cr, files, scopeWord, start), summaryNotes...)
 	}
 
 	// Annotations go with text output only; --format json keeps stdout one JSON document.
@@ -688,9 +695,18 @@ func stats0(cr *checkRun, files []string, scopeWord string, start time.Time) str
 	return fmt.Sprintf("%s · %s · %s", plural(cr.lessonsOK, "lesson", "lessons"), plural(len(files), strings.TrimSuffix(scopeWord, "s"), scopeWord), ms(time.Since(start)))
 }
 
+// stagedMissing is HS012 for hs check --staged: an object a staged file needs is not in this clone,
+// as fillMissing is for a replay. path is escaped.
+func stagedMissing(path string) *HSError {
+	return &HSError{Code: "HS012", Exit: 2, Message: "A staged file is not in this clone: " + path,
+		Why: "hs check --staged reads staged files from git's objects, and one this file needs is missing\n(a damaged clone or index).",
+		Fix: []string{"Stage the file again with git add, or re-clone the repo from a source you trust"}}
+}
+
 // writeStepSummary appends a table to $GITHUB_STEP_SUMMARY when GitHub Actions provides one,
-// unless a memory stop came first.
-func writeStepSummary(fs []Finding, stats string) {
+// unless a memory stop came first. notes follow it, one line each: the skip line, so a job its
+// skips failed does not read as a clean one.
+func writeStepSummary(fs []Finding, stats string, notes ...string) {
 	p := os.Getenv("GITHUB_STEP_SUMMARY")
 	if p == "" || memoryStopped() != nil {
 		return
@@ -709,6 +725,9 @@ func writeStepSummary(fs []Finding, stats string) {
 			}
 			fmt.Fprintf(&b, "| %s | %s | %s |\n", f.Lesson, cell.Replace(where), cell.Replace(f.Rule))
 		}
+	}
+	for _, n := range notes {
+		b.WriteString("\n" + n + "\n")
 	}
 	appendOutside(p, []byte(b.String())) // a FIFO, a link or a folder there gets nothing
 }
@@ -760,21 +779,20 @@ func warnTrust(u *UI, id string, err error) {
 	}
 	fix := "Then run hs lessons verify " + id
 	var fr *fileRefused
-	if errors.Is(err, errStateLink) || errors.As(err, &fr) && fr.Reason == reasonHSLink {
+	if errors.As(err, &fr) && fr.Reason == reasonHSLink {
 		fix = "Delete the link, then run hs lessons verify " + id
 	}
 	u.Warn("This machine could not record that you trust the command", visible(err.Error())+"\n"+fix)
 }
 
 // unreviewedLessons lists lesson files that are untracked, ignored or differ from HEAD.
-// If git cannot tell, every lesson counts as unreviewed.
-func unreviewedLessons(r *Repo) map[string]bool {
+// If git cannot tell, every lesson of ls, the ones the check loaded, counts as unreviewed.
+func unreviewedLessons(r *Repo, ls []*Lesson) map[string]bool {
 	m := map[string]bool{}
 	// --ignored too: a team that keeps lessons out of git gets every lesson from hs sync,
 	// and git status lists those files only with it ("!! path").
 	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".hindsight/lessons")
 	if err != nil || !hasHead(r.Root) {
-		ls, _ := r.loadLessons()
 		for _, l := range ls {
 			m[l.Path] = true
 		}
