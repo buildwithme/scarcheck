@@ -169,6 +169,11 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	gitCancelKill.Store(false) // a test's earlier command in this process must not hold this one up
 	sigs := watchSignals()
 	defer signal.Stop(sigs)
+	refusedWarn = nil // a hook's output belongs to the agent that runs it
+	if !hookCall {
+		refusedWarn = warnOnce(u)
+	}
+	defer func() { refusedWarn = nil }()
 	data, herr := cmd(g, cmdArgs)
 	if len(sigs) > 0 || gitCancelKill.Load() {
 		awaitHandler() // the terminal's Ctrl-C can kill git, and fail the command, before the handler sets the flag
@@ -190,6 +195,17 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		return 0
 	}
 	return finish(u, name, data, herr)
+}
+
+// warnOnce is a typed command's refusedWarn: one warning per refused file, however often it is read.
+func warnOnce(u *UI) func(rel, reason string) {
+	warned := map[string]bool{}
+	return func(rel, reason string) {
+		if !warned[rel] {
+			warned[rel] = true
+			u.Warn(visible(rel)+" was not read: it "+visible(reason), "Hindsight read it as missing. Delete it or make it a regular file inside the repo.")
+		}
+	}
 }
 
 func finish(u *UI, name string, data any, herr *HSError) int {
@@ -300,25 +316,21 @@ func internalErr(err error) *HSError {
 	return crash("", err.Error(), debug.Stack())
 }
 
-// crash writes a local report and returns HS099. Nothing is sent. After a memory stop it writes
+// crash writes a local report, 0600 in the cache folder (0700) of the home of the user record, and
+// returns HS099. Nothing is sent. With no known home it writes none. After a memory stop it writes
 // nothing and returns the memory error, which is what ended the command.
 func crash(where, msg string, stack []byte) *HSError {
 	if memoryStopped() != nil {
 		return memoryErr()
 	}
-	dir := filepath.Join(os.Getenv("HOME"), ".cache", "hindsight")
-	if d, err := os.UserCacheDir(); err == nil {
-		dir = filepath.Join(d, "hindsight")
-	}
-	path := filepath.Join(dir, "crash-"+time.Now().Format("2006-01-02T150405")+".txt")
-	os.MkdirAll(dir, 0o755)
+	name := "crash-" + time.Now().Format("2006-01-02T150405") + ".txt"
 	report := fmt.Sprintf("hindsight %s\ncommand: %s\nerror: %s\n\n%s", version, where, msg, stack)
 	why := visible(msg)
 	if where != "" {
 		why = where + ": " + why
 	}
-	if os.WriteFile(path, []byte(report), 0o644) == nil {
-		why += "\nA report is at " + tilde(path) + ". Nothing was sent."
+	if p, ok := homePath(homeCache, name); ok && writeHome(homeCache, name, []byte(report), 0o600) == nil {
+		why += "\nA report is at " + tilde(p) + ". Nothing was sent."
 	}
 	return &HSError{Code: "HS099", Exit: 10, Message: "Something broke inside hs. This is a bug, not something you did.",
 		Why: why, Fix: []string{"Attach it to an issue: github.com/hindsight-dev/hindsight/issues/new"}}

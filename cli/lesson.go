@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -219,11 +220,26 @@ func (l *Lesson) Marshal() []byte {
 	return []byte("---\n" + b.String() + "---\n" + l.Body + "\n")
 }
 
+// saveLesson writes l at its path below the repo, through the file layer with noLinks.
 func (r *Repo) saveLesson(l *Lesson) error {
 	if l.Path == "" {
 		l.Path = r.dir("lessons", l.ID+".md")
 	}
-	return writeAtomic(l.Path, l.Marshal(), 0o644)
+	d, err := r.files()
+	if err != nil {
+		return err
+	}
+	return d.writeIn(filepath.ToSlash(relTo(r.Root, l.Path)), l.Marshal(), 0o644, noLinks)
+}
+
+// repoWriteErr is a failed write of a repo file (a lesson, what hs init makes): a refused file is
+// HS020 naming it, as a refused read is; any other error is a crash report, as before.
+func repoWriteErr(err error) *HSError {
+	var fr *fileRefused
+	if errors.As(err, &fr) || errors.Is(err, syscall.EISDIR) {
+		return refusalErr("HS020", "", err)
+	}
+	return internalErr(err)
 }
 
 // loadLessons reads every lesson file and derives states. Unreadable files are errors:
@@ -234,12 +250,17 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	if err != nil {
 		return nil, err
 	}
+	d, err := r.files()
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range files {
-		data, err := os.ReadFile(p)
+		rel := filepath.ToSlash(relTo(r.Root, p))
+		data, err := d.readIn(rel, 256<<10, noLinks)
 		if err != nil {
 			return nil, err
 		}
-		l, err := parseLesson(filepath.ToSlash(relTo(r.Root, p)), data)
+		l, err := parseLesson(rel, data)
 		if err != nil {
 			return nil, err
 		}
@@ -251,10 +272,19 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	return out, nil
 }
 
-// lessonFiles lists .hindsight/lessons/L-*.md, sorted by name. It matches the names itself:
-// filepath.Glob would read the repo path as a pattern, so a path with * ? [ or \ finds nothing.
+// lessonFiles lists .hindsight/lessons/L-*.md, sorted by name, with noLinks. It matches the names
+// itself: filepath.Glob would read the repo path as a pattern, so a path with * ? [ or \ finds
+// nothing. A missing folder holds no lessons; any other listing error is returned, so a file at
+// .hindsight/lessons cannot turn every check off.
 func (r *Repo) lessonFiles() ([]string, error) {
-	ents, _ := os.ReadDir(r.dir("lessons"))
+	d, err := r.files()
+	if err != nil {
+		return nil, err
+	}
+	ents, err := d.listIn(".hindsight/lessons", noLinks)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	var paths []string
 	for _, e := range ents {
 		if n := e.Name(); strings.HasPrefix(n, "L-") && strings.HasSuffix(n, ".md") {
@@ -271,7 +301,15 @@ func relTo(root, p string) string {
 	return p
 }
 
+// lessonErr is loadLessons' error: a lesson or the lessons folder the layer refused is HS020
+// "<file> cannot be read"; a lesson that does not parse is HS030.
 func lessonErr(err error) *HSError {
+	var fr *fileRefused
+	var pe *fs.PathError
+	var herr *HSError
+	if errors.As(err, &fr) || errors.As(err, &pe) || errors.As(err, &herr) {
+		return refusalErr("HS020", "", err)
+	}
 	why := visible(err.Error())
 	// A YAML type error lists one problem per line: each line is escaped on its own and keeps it.
 	var te *yaml.TypeError

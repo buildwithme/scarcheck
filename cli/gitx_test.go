@@ -98,11 +98,12 @@ func TestTestsUseATempHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, _ := os.UserCacheDir()
+	cache, _ := homePath(homeCache, "")
+	config, _ := homePath(homeConfig, "")
 	tmp := filepath.Clean(os.TempDir()) + "/"
 	for name, p := range map[string]string{"HOME": os.Getenv("HOME"), "HS_TEST_HOME": homeDir(),
 		"XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME"), "XDG_CACHE_HOME": os.Getenv("XDG_CACHE_HOME"),
-		"XDG_DATA_HOME": os.Getenv("XDG_DATA_HOME"), "XDG_STATE_HOME": os.Getenv("XDG_STATE_HOME"), "the cache folder": cache} {
+		"XDG_DATA_HOME": os.Getenv("XDG_DATA_HOME"), "XDG_STATE_HOME": os.Getenv("XDG_STATE_HOME"), "the cache folder": cache, "the config folder": config} {
 		if !strings.HasPrefix(p, tmp) || p == u.HomeDir || strings.HasPrefix(p, u.HomeDir+"/") {
 			t.Errorf("%s is %q, not a folder in %s", name, p, tmp)
 		}
@@ -2266,7 +2267,7 @@ func TestCheckFailsOnUnreadableFile(t *testing.T) {
 	tr.write("src/big.js", "import m from \"moment\"\n"+strings.Repeat("// pad\n", 300000)) // about 2 MB
 	tr.git("add", "src/big.js")
 	// A staged object over the cap is skipped and reported, as a binary file is skipped.
-	if code, out := check(tr, 1<<20, "check", "--staged"); code != 0 || !strings.Contains(out, "src/big.js was not checked: it is over 1 MB") {
+	if code, out := check(tr, 1<<20, "check", "--staged"); code != 0 || !strings.Contains(out, "1 file skipped (over 1 MB): src/big.js") {
 		t.Errorf("check --staged with an object over the cap: exit %d\n%s", code, out)
 	}
 
@@ -2317,13 +2318,14 @@ func TestRunnerLimitsAreNotCrashes(t *testing.T) {
 		putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n")
 		putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 		t.Setenv("HOME", t.TempDir())
+		t.Setenv("HS_TEST_HOME", t.TempDir()) // a fresh crash folder
 		var out, errb bytes.Buffer
 		code := run([]string{"-C", dir, "--no-input", "check"}, &out, &errb)
 		if code != 3 || !strings.Contains(errb.String(), "HS002") || !strings.Contains(errb.String(), c.cause) {
 			t.Errorf("%s: exit %d, want 3 with HS002 naming %q:\n%s%s", c.name, code, c.cause, out.String(), errb.String())
 		}
-		cache, _ := os.UserCacheDir()
-		if ents, _ := os.ReadDir(filepath.Join(cache, "hindsight")); len(ents) > 0 {
+		cache, _ := homePath(homeCache, "")
+		if ents, _ := os.ReadDir(cache); len(ents) > 0 {
 			t.Errorf("%s: a crash report was written: %v", c.name, ents[0].Name())
 		}
 	}
@@ -2360,7 +2362,7 @@ func TestBigStagedFileIsSkipped(t *testing.T) {
 	tr.git("add", "big.txt")
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", tr.root, "--no-input", "check", "--staged"}, &out, &errb)
-	if code != 0 || !strings.Contains(errb.String(), "big.txt was not checked: it is over 64 MB") {
+	if code != 0 || !strings.Contains(errb.String(), "1 file skipped (over 64 MB): big.txt") {
 		t.Errorf("check --staged with a 65 MB staged file: exit %d, want 0 with it skipped:\n%s%s", code, out.String(), errb.String())
 	}
 	out.Reset()
@@ -2886,7 +2888,7 @@ func TestRepoTextCannotForgeLines(t *testing.T) {
 	tr.init("claude-code")
 	target := filepath.Join(filepath.Dir(tr.root), "x"+fakeRaw)
 	putFile(t, target, "mine\n")
-	os.Symlink(target, filepath.Join(tr.root, "CLAUDE.md"))
+	os.Symlink("../x"+fakeRaw, filepath.Join(tr.root, "CLAUDE.md")) // relative: the layer refuses an absolute link first
 	so, se = tr.hs(1, "compile")
 	if !strings.Contains(se, "links outside this repo") {
 		t.Fatalf("positive control: the link out is not refused:\n%s%s", so, se)
@@ -2932,8 +2934,7 @@ func TestRepoTextCannotForgeLines(t *testing.T) {
 	forged(t, "the sync rule warning", so+se)
 
 	// Messages built from an error that holds repo text: a file a check could not read, a crash,
-	// a trust record that could not be written.
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// a trust record that could not be written. The crash report goes to this test's own home.
 	var out, errb bytes.Buffer
 	u := &UI{out: &out, err: &errb, ascii: false}
 	u.PrintError(cantRunErr(&Lesson{ID: "L-001"}, fmt.Errorf("%w %s: %w", errTreeRead, "a"+fakeRaw+".js", errors.New("broke"))))
@@ -3016,8 +3017,8 @@ exec '`+f.bin+`' "$@"`))
 	if s := out.String() + errb.String(); code != 3 || !strings.Contains(s, "HS002") || !strings.Contains(s, "git stopped halfway through a file") || strings.Contains(s, "No repeats") {
 		t.Errorf("check --staged with a staged file git could not hand over: exit %d, want 3 with HS002:\n%s", code, s)
 	}
-	cache, _ := os.UserCacheDir()
-	if ents, _ := os.ReadDir(filepath.Join(cache, "hindsight")); len(ents) > 0 {
+	cache, _ := homePath(homeCache, "") // the fixture's home, fresh for this test
+	if ents, _ := os.ReadDir(cache); len(ents) > 0 {
 		t.Errorf("a crash report was written: %v", ents[0].Name())
 	}
 }
@@ -3027,8 +3028,7 @@ func TestBatchReaderDeadlineIsHS002(t *testing.T) {
 	old := gitBatchTimeout
 	t.Cleanup(func() { gitBatchTimeout = old })
 	gitBatchTimeout = 500 * time.Millisecond
-	t.Setenv("XDG_CACHE_HOME", t.TempDir()) // the crash folder on Linux, empty for this test
-	f := newFixture(t)
+	f := newFixture(t) // its home holds the crash folder, empty for this test
 	dir := filepath.Join(t.TempDir(), "r")
 	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n", ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
 	putFile(t, filepath.Join(dir, "a.js"), "import m from \"moment\"\n")
@@ -3041,8 +3041,8 @@ exec '`+f.bin+`' "$@"`))
 	if s := errb.String(); code != 3 || !strings.Contains(s, "HS002") || !strings.Contains(s, "git took longer than 0.5 s") {
 		t.Errorf("a batch reader past its deadline: exit %d, want 3 with HS002:\n%s%s", code, out.String(), s)
 	}
-	cache, _ := os.UserCacheDir()
-	if ents, _ := os.ReadDir(filepath.Join(cache, "hindsight")); len(ents) > 0 {
+	cache, _ := homePath(homeCache, "") // the fixture's home, fresh for this test
+	if ents, _ := os.ReadDir(cache); len(ents) > 0 {
 		t.Errorf("a crash report was written: %v", ents[0].Name())
 	}
 }

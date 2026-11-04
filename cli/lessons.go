@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -278,7 +280,7 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 		}
 		l.Status, l.ArchivedReason = "archived", reason
 		if err := r.saveLesson(l); err != nil {
-			return nil, internalErr(err)
+			return nil, repoWriteErr(err)
 		}
 		u.Out("%s Archived %s %s", u.sym("✓"), l.ID, visibleSource(l.Rule))
 		u.Out("  Leaves rules files at the next compile, checks stop.")
@@ -295,7 +297,7 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 		l.Status = "draft"
 	}
 	if err := r.saveLesson(l); err != nil {
-		return nil, internalErr(err)
+		return nil, repoWriteErr(err)
 	}
 	u.Out("%s Restored %s as %s", u.sym("✓"), l.ID, l.Status)
 	u.Hint("hs compile to put it back in rules files")
@@ -315,17 +317,20 @@ var agentFiles = []struct {
 	{"copilot", "Copilot", []string{".github/copilot-instructions.md"}},
 }
 
-// detectAgents lists the agents whose files exist in the repo or the home folder,
-// with display names. hs init and hs hooks install both use it.
+// detectAgents lists the agents whose files exist in the repo (links followed inside it) or the
+// home folder, with display names. A file the layer refuses does not count. hs init and hs hooks
+// install both use it.
 func detectAgents(root string) (targets, names []string) {
-	home, _ := os.UserHomeDir()
+	d, _ := (&Repo{Root: root}).files()
 	for _, a := range agentFiles {
 		for _, p := range a.paths {
-			full := filepath.Join(root, p)
-			if strings.HasPrefix(p, "~/") {
-				full = filepath.Join(home, p[2:])
+			var err error
+			if rel, ok := strings.CutPrefix(p, "~/"); ok {
+				_, err = statHome(homeAgent, rel)
+			} else {
+				_, err = d.statIn(p, inRepoLinks)
 			}
-			if fileExists(full) {
+			if err == nil {
 				targets, names = append(targets, a.target), append(names, a.name)
 				break
 			}
@@ -348,7 +353,8 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	if herr != nil {
 		return nil, herr
 	}
-	if fileExists(filepath.Join(root, ".hindsight", "config.toml")) {
+	d, _ := (&Repo{Root: root}).files()
+	if _, err := d.statIn(".hindsight/config.toml", noLinks); err == nil {
 		r, herr := openRepo(root)
 		if herr != nil {
 			return nil, herr
@@ -360,6 +366,8 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(files), "lesson", "lessons"))
 		u.Hint("Missing a hook? hs hooks status")
 		return map[string]any{"created": false}, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, refusalErr("HS020", "", err)
 	}
 	branch := "" // a detached HEAD has none
 	if ref, err := git(root, "symbolic-ref", "--quiet", "HEAD"); err == nil {
@@ -416,18 +424,24 @@ suggest = "on"         # "off" stops lesson suggestions at the end of agent turn
 fail = "open"          # "closed" blocks agent commands when hs cannot check them
 agent_allow = false
 `, repoName, strings.Join(quoted, ", "))
-	if err := os.MkdirAll(filepath.Join(root, ".hindsight", "lessons"), 0o755); err != nil {
-		return nil, internalErr(err)
+	// Every target is judged before the first write, so a refused one leaves nothing half set up.
+	for _, t := range initTargets {
+		if err := initTarget(d, t.rel, t.dir); err != nil {
+			return nil, refusalErr("HS020", "", err)
+		}
 	}
-	writeAtomic(filepath.Join(root, ".hindsight", "lessons", ".gitkeep"), nil, 0o644)
-	if err := writeAtomic(filepath.Join(root, ".hindsight", "config.toml"), []byte(cfg), 0o644); err != nil {
-		return nil, internalErr(err)
+	if err := d.mkdirIn(".hindsight/lessons", 0o755); err != nil {
+		return nil, repoWriteErr(err)
 	}
-	if err := writeAtomic(filepath.Join(root, ".hindsight", ".gitignore"), []byte("state/\ncache/\nconfig.local.toml\n"), 0o644); err != nil {
-		return nil, internalErr(err) // without it, prompts and commands in state/ could be committed
+	d.writeIn(".hindsight/lessons/.gitkeep", nil, 0o644, noLinks)
+	if err := d.writeIn(".hindsight/config.toml", []byte(cfg), 0o644, noLinks); err != nil {
+		return nil, repoWriteErr(err)
+	}
+	if err := d.writeIn(".hindsight/.gitignore", []byte("state/\ncache/\nconfig.local.toml\n"), 0o644, noLinks); err != nil {
+		return nil, repoWriteErr(err) // without it, prompts and commands in state/ could be committed
 	}
 	if err := ensureDir(&Repo{Root: root}, ".hindsight/state"); err != nil {
-		return nil, internalErr(err)
+		return nil, repoWriteErr(err)
 	}
 	u.Out("%s %-12s .hindsight/config.toml, .hindsight/lessons/", u.sym("✓"), "Created")
 	r, herr := openRepo(root)
@@ -455,7 +469,7 @@ agent_allow = false
 					l := &Lesson{ID: fmt.Sprintf("L-%03d", n+i), Rule: fr.rule, Scope: "repo", Status: "draft", LearnedBy: gitUser(root),
 						Body: "Imported from " + fr.where + "."}
 					if err := r.saveLesson(l); err != nil {
-						return nil, internalErr(err)
+						return nil, repoWriteErr(err)
 					}
 				}
 				u.Out("%s %-12s %s · they stay out of rules files until verified", u.sym("✓"), "Imported", plural(len(found), "draft", "drafts"))
@@ -500,16 +514,46 @@ agent_allow = false
 	return map[string]any{"created": true, "targets": targets, "repo": repoName}, nil
 }
 
+// initTargets are what hs init makes, each a folder or a file.
+var initTargets = []struct {
+	rel string
+	dir bool
+}{{".hindsight", true}, {".hindsight/lessons", true}, {".hindsight/lessons/.gitkeep", false}, {".hindsight/config.toml", false},
+	{".hindsight/.gitignore", false}, {".hindsight/state", true}, {".hindsight/state/.gitignore", false}}
+
+// initTarget: rel, by noLinks, is missing or already the kind hs init makes there.
+func initTarget(d *repoDir, rel string, dir bool) error {
+	fi, err := d.statIn(rel, noLinks)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case dir && !fi.IsDir():
+		return &fileRefused{rel, reasonOpen(syscall.ENOTDIR)}
+	case !dir && !fi.Mode().IsRegular():
+		return &fileRefused{rel, reasonNotRegular}
+	}
+	return nil
+}
+
 type foundRule struct{ rule, where string }
 
-// existingRules finds bullet lines in rules files, outside the Hindsight block.
+// existingRules finds bullet lines in rules files, outside the Hindsight block. Each is read with
+// inRepoLinks, up to 1 MB; a folder (.clinerules can be one) is skipped silently, a refused file
+// with a warning.
 // shortcut: bullets only; upgrade to headings and paragraphs if imports miss real rules.
 func existingRules(root string) []foundRule {
 	var out []foundRule
 	seen := map[string]bool{}
+	d, _ := (&Repo{Root: root}).files()
 	for _, file := range []string{"CLAUDE.md", "AGENTS.md", ".clinerules", ".github/copilot-instructions.md"} {
-		data, err := os.ReadFile(filepath.Join(root, file))
+		data, err := d.readIn(file, 1<<20, inRepoLinks)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
+			continue
+		}
 		if err != nil {
+			noteRefused(err)
 			continue
 		}
 		in := false

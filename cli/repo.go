@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,23 +101,29 @@ func openRepo(dir string) (*Repo, *HSError) {
 	if herr != nil {
 		return nil, herr
 	}
-	if _, err := os.Stat(filepath.Join(root, ".hindsight", "config.toml")); err != nil {
-		return nil, &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
-			Why: "There is no .hindsight/ in " + visible(tilde(root)) + ".",
-			Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
-	}
 	r := &Repo{Root: root, Cfg: defaultConfig()}
+	d, err := r.files()
+	if err != nil {
+		return nil, refusalErr("HS030", ".hindsight/config.toml", err)
+	}
 	agentAllow := false
 	for _, f := range []string{"config.toml", "config.local.toml"} {
 		if f == "config.local.toml" {
 			agentAllow = r.Cfg.Guards.AgentAllow
 		}
-		p := r.dir(f)
-		if _, err := os.Stat(p); err != nil {
+		b, err := d.readIn(".hindsight/"+f, 256<<10, noLinks)
+		switch {
+		case f == "config.toml" && errors.Is(err, fs.ErrNotExist):
+			return nil, &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
+				Why: "There is no .hindsight/ in " + visible(tilde(root)) + ".",
+				Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
+		case errors.Is(err, fs.ErrNotExist):
 			continue
+		case err != nil:
+			return nil, refusalErr("HS030", "", err)
 		}
 		// Decoding the local file over the shared one overrides only the keys it sets.
-		if _, err := toml.DecodeFile(p, &r.Cfg); err != nil {
+		if _, err := toml.Decode(string(b), &r.Cfg); err != nil {
 			return nil, &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " does not parse",
 				Why: visible(err.Error()), Fix: []string{"Fix that line, then run this again"}}
 		}
@@ -126,8 +134,9 @@ func openRepo(dir string) (*Repo, *HSError) {
 	return r, nil
 }
 
+// tilde shows a path under the home folder of the user record as ~/...; $HOME is not read.
 func tilde(p string) string {
-	if h, err := os.UserHomeDir(); err == nil && h != "" && (p == h || strings.HasPrefix(p, h+string(filepath.Separator))) {
+	if h := homeDir(); h != "" && (p == h || strings.HasPrefix(p, h+string(filepath.Separator))) {
 		return "~" + strings.TrimPrefix(p, h)
 	}
 	return p
@@ -320,6 +329,9 @@ func (r *Repo) logEvent(e Event) {
 // private (0600) and the state folder ignores itself even if .hindsight/.gitignore is gone.
 // After a memory stop it writes nothing.
 func appendJSONL(r *Repo, rel string, v any) error {
+	if err := memoryStopped(); err != nil {
+		return err
+	}
 	d, err := r.files()
 	if err != nil {
 		return err
@@ -328,54 +340,52 @@ func appendJSONL(r *Repo, rel string, v any) error {
 	return d.appendIn(rel, append(b, '\n'))
 }
 
-// ensureDir creates rel; under .hindsight/state it also drops a "*" .gitignore at the state root.
-// When both are there it writes nothing; otherwise, after a memory stop, it refuses.
+// ensureDir creates rel with noLinks, 0700; under .hindsight/state it also drops a "*" .gitignore
+// at the state root. When both are there it makes nothing; after a memory stop it refuses.
 func ensureDir(r *Repo, rel string) error {
-	dir := filepath.Join(r.Root, filepath.FromSlash(rel))
-	if err := stateLink(filepath.Join(dir, "x")); err != nil { // before MkdirAll, which follows links
+	d, err := r.files()
+	if err != nil {
 		return err
 	}
-	gi := ""
-	slash := filepath.ToSlash(dir)
-	if i := strings.Index(slash, ".hindsight/state"); i >= 0 {
-		gi = filepath.Join(filepath.FromSlash(slash[:i+len(".hindsight/state")]), ".gitignore")
-		if err := stateLink(gi); err != nil {
-			return err
-		}
-	}
-	if fi, err := os.Stat(dir); err == nil && fi.IsDir() && (gi == "" || fileExists(gi)) {
-		return nil
-	}
-	if err := memoryStopped(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if gi != "" && !fileExists(gi) {
-		return os.WriteFile(gi, []byte("# Local only: prompts, commands and hook logs. Never commit.\n*\n"), 0o600)
-	}
-	return nil
+	return d.mkdirIn(rel, 0o700)
 }
 
-// readJSONL calls fn for each line that decodes; bad lines are skipped.
+// readJSONL calls fn for each line that decodes; bad lines are skipped. A refused file reads as
+// empty, with a warning in a typed command; it is read up to its size at the open.
 func readJSONL[T any](r *Repo, rel string, fn func(T)) {
 	d, err := r.files()
 	if err != nil {
 		return
 	}
-	f, err := d.openIn(rel, 64<<20)
+	f, err := d.openIn(rel, maxStream)
 	if err != nil {
+		noteRefused(err)
 		return
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	sc.Buffer(make([]byte, 64*1024), maxLine)
 	for sc.Scan() {
 		var v T
 		if json.Unmarshal(sc.Bytes(), &v) == nil {
 			fn(v)
 		}
+	}
+}
+
+// noteRefused hands refusedWarn a file a reader treats as missing because the layer refused it,
+// a folder included; a missing file says nothing.
+func noteRefused(err error) {
+	if refusedWarn == nil {
+		return
+	}
+	var fr *fileRefused
+	var pe *fs.PathError
+	switch {
+	case errors.As(err, &fr):
+		refusedWarn(fr.Rel, fr.Reason)
+	case errors.Is(err, syscall.EISDIR) && errors.As(err, &pe):
+		refusedWarn(pe.Path, "is a folder")
 	}
 }
 
@@ -398,8 +408,15 @@ type workTree struct {
 }
 
 func (w workTree) Files() ([]string, error) { return w.files, nil }
+
+// Read reads a work-tree file of at most the batch reader's cap by checkRead: links followed
+// inside the repo, a path into .hindsight missing.
 func (w workTree) Read(p string) ([]byte, error) {
-	return os.ReadFile(filepath.Join(w.root, filepath.FromSlash(p)))
+	d, err := (&Repo{Root: w.root}).files()
+	if err != nil {
+		return nil, err
+	}
+	return d.readIn(p, int64(gitOutCap), checkRead)
 }
 
 // objTree reads blobs from the object database, for a commit or the index.
@@ -407,14 +424,128 @@ type objTree struct {
 	root  string
 	files []string
 	blobs map[string]string // path -> object name
+	modes map[string]string // path -> git mode of every entry, in a check's tree, which follows its links; nil in a fill, which reads them raw
+	dirs  map[string]bool   // the folders modes implies, made at the first link
 	batch *gitBatch
 	until time.Time // a replay fill's deadline for the batch reader; zero outside a fill
 }
 
 func (o *objTree) Files() ([]string, error) { return o.files, nil }
 
-// Read streams blobs through one long-lived `git cat-file --batch`.
+// Read streams blobs through one long-lived `git cat-file --batch`. In a check's tree a link
+// entry is read as the entry it names.
 func (o *objTree) Read(p string) ([]byte, error) {
+	if o.modes != nil {
+		var err error
+		if p, err = o.resolve(p); err != nil {
+			return nil, err
+		}
+	}
+	return o.object(p)
+}
+
+// maxTreeLink is the longest link target a tree's link entry may hold, as Linux allows.
+const maxTreeLink = 4095
+
+// resolve is the entry p names, its link entries followed by the inRepoLinks rules against every
+// entry of the tree: relative targets only, .. from the link's folder and never above the top, at
+// most 40 links, no part like .git. A path whose first part is exactly .hindsight, a folder, a
+// submodule or no entry at all is not a file (os.ErrNotExist or EISDIR, which a check does not
+// count); every other refusal is a fileRefused, which it counts.
+func (o *objTree) resolve(p string) (string, error) {
+	refuse := func(reason string) (string, error) { return "", &fileRefused{p, reason} }
+	q := strings.Split(p, "/")
+	if len(q) > maxParts {
+		return refuse(reasonTooMany)
+	}
+	if slices.ContainsFunc(q, func(s string) bool { return s == "" || s == "." || s == ".." }) {
+		return refuse(reasonOpen(syscall.EINVAL)) // as the work tree's walk refuses them in a path it is given
+	}
+	var done []string
+	links, steps := 0, 0
+	for len(q) > 0 {
+		part := q[0]
+		q = q[1:]
+		if steps++; steps > maxSteps {
+			return refuse(reasonTooMany)
+		}
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if len(done) == 0 {
+				return refuse(reasonLeaves) // above the top, even if the path comes back
+			}
+			done = done[:len(done)-1]
+			continue
+		}
+		if likeGit(part) {
+			return refuse(reasonGit)
+		}
+		if len(done) == 0 && part == ".hindsight" {
+			return "", os.ErrNotExist // hs's own folder: skipped, as the work tree skips it
+		}
+		cur := path.Join(path.Join(done...), part)
+		mode, ok := o.modes[cur]
+		switch {
+		case mode == "120000":
+			if links++; links > maxLinks {
+				return refuse(reasonTooMany)
+			}
+			b, err := o.object(cur)
+			if errors.Is(err, errObjectTooBig) || err == nil && (len(b) == 0 || len(b) > maxTreeLink) {
+				return refuse(reasonBadLink)
+			}
+			if err != nil {
+				return "", err
+			}
+			if b[0] == '/' {
+				return refuse(reasonAbsLink)
+			}
+			if q = append(strings.Split(string(b), "/"), q...); len(q)+len(done) > maxParts {
+				return refuse(reasonTooMany)
+			}
+		case mode == "160000":
+			return "", os.ErrNotExist // a submodule names a commit of another repo: like a folder, it holds no text
+		case ok:
+			done = append(done, part)
+			if slices.ContainsFunc(q, func(s string) bool { return s != "" && s != "." }) {
+				return refuse(reasonOpen(syscall.ENOTDIR)) // a file used as a folder, as the work tree refuses it
+			}
+		case o.isDir(cur):
+			done = append(done, part)
+		default:
+			if slices.Contains(q, "..") {
+				return refuse(reasonBadLink) // as resolveLink: nothing to go up from
+			}
+			return "", os.ErrNotExist
+		}
+	}
+	r := path.Join(done...)
+	if _, ok := o.modes[r]; !ok {
+		return "", &fs.PathError{Op: "read", Path: p, Err: syscall.EISDIR} // the top or a folder
+	}
+	return r, nil
+}
+
+// isDir: some entry of the tree lies below p.
+func (o *objTree) isDir(p string) bool {
+	if o.dirs == nil {
+		o.dirs = map[string]bool{}
+		for e := range o.modes {
+			for i := strings.LastIndexByte(e, '/'); i > 0; i = strings.LastIndexByte(e[:i], '/') {
+				if o.dirs[e[:i]] {
+					break
+				}
+				o.dirs[e[:i]] = true
+			}
+		}
+	}
+	return o.dirs[p]
+}
+
+// object reads the entry p's object as it is, a link's target text included.
+func (o *objTree) object(p string) ([]byte, error) {
 	obj, ok := o.blobs[p]
 	if !ok {
 		return nil, os.ErrNotExist
@@ -448,38 +579,48 @@ func commitTree(root, rev string) (*objTree, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &objTree{root: root, blobs: map[string]string{}}
+	t := &objTree{root: root, blobs: map[string]string{}, modes: map[string]string{}}
 	for _, rec := range strings.Split(out, "\x00") {
-		// "<mode> blob <sha>\t<path>"
+		// "<mode> blob <sha>\t<path>", or "160000 commit <sha>\t<path>" for a submodule
 		meta, path, ok := strings.Cut(rec, "\t")
 		if !ok {
 			continue
 		}
-		f := strings.Fields(meta)
-		if len(f) == 3 && f[1] == "blob" {
-			t.files = append(t.files, path)
-			t.blobs[path] = f[2]
+		if f := strings.Fields(meta); len(f) == 3 {
+			t.modes[path] = f[0]
+			if f[1] == "blob" {
+				t.files = append(t.files, path)
+				t.blobs[path] = f[2]
+			}
 		}
 	}
 	return t, nil
 }
 
-// indexTree is the staged content, as it will be committed.
+// indexTree is the staged content, as it will be committed. only filters the files a check reads,
+// not the entries, so a staged link resolves against the whole index.
 func indexTree(root string, only map[string]bool) (*objTree, error) {
 	out, err := git(root, "ls-files", "-s", "-z")
 	if err != nil {
 		return nil, err
 	}
-	t := &objTree{root: root, blobs: map[string]string{}}
+	t := &objTree{root: root, blobs: map[string]string{}, modes: map[string]string{}}
 	for _, rec := range strings.Split(out, "\x00") {
 		meta, path, ok := strings.Cut(rec, "\t")
-		if !ok || (only != nil && !only[path]) {
+		if !ok {
 			continue
 		}
+		f := strings.Fields(meta)
+		if len(f) != 3 {
+			continue
+		}
+		t.modes[path] = f[0]
 		// A submodule (160000) names a commit in another repo: like a folder, it holds no text.
-		if f := strings.Fields(meta); len(f) == 3 && f[0] != "160000" {
-			t.files = append(t.files, path)
+		if f[0] != "160000" {
 			t.blobs[path] = f[1]
+			if only == nil || only[path] {
+				t.files = append(t.files, path)
+			}
 		}
 	}
 	return t, nil
@@ -534,9 +675,19 @@ func short(sha string) string {
 	return sha
 }
 
+// nextLessonNumber is past every lesson file and every id the sync state names. A listing or a
+// sync.json that is there but refused stops the caller, since a number could be used twice; its
+// error names that file.
 func nextLessonNumber(r *Repo) (int, error) {
+	d, err := r.files()
+	if err != nil {
+		return 0, withRel(".hindsight/lessons", err)
+	}
 	n := 0
-	ents, _ := os.ReadDir(r.dir("lessons"))
+	ents, err := d.listIn(".hindsight/lessons", noLinks)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, withRel(".hindsight/lessons", err)
+	}
 	for _, e := range ents {
 		name := strings.TrimSuffix(e.Name(), ".md")
 		if v, err := strconv.Atoi(strings.TrimPrefix(name, "L-")); err == nil && v > n {
@@ -546,8 +697,11 @@ func nextLessonNumber(r *Repo) (int, error) {
 	// Also past every id this repo has seen on the server, personal ones included:
 	// their files live outside .hindsight/lessons.
 	var st syncState
-	if b, err := os.ReadFile(r.dir("state", "sync.json")); err == nil {
+	switch b, err := d.readIn(".hindsight/state/sync.json", 4<<20, noLinks); {
+	case err == nil:
 		json.Unmarshal(b, &st)
+	case !errors.Is(err, fs.ErrNotExist):
+		return 0, withRel(".hindsight/state/sync.json", err)
 	}
 	if st.MaxID > n { // an id this checkout's sync has seen (or below next_id) is not reused
 		n = st.MaxID
@@ -560,6 +714,17 @@ func nextLessonNumber(r *Repo) (int, error) {
 		}
 	}
 	return n + 1, nil
+}
+
+// withRel gives an error that names no file the name rel, so refusalErr shows it.
+func withRel(rel string, err error) error {
+	var fr *fileRefused
+	var pe *fs.PathError
+	var herr *HSError
+	if errors.As(err, &fr) || errors.As(err, &pe) || errors.As(err, &herr) {
+		return err
+	}
+	return &fs.PathError{Op: "read", Path: rel, Err: err}
 }
 
 // insideRoot resolves p (resolveLink) and reports whether the file it names is root or below it,

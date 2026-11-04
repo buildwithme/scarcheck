@@ -285,7 +285,7 @@ func TestMemoryGuardStopsGit(t *testing.T) {
 	start := time.Now()
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "check", "--staged"}, &out, &errb)
-	if d := time.Since(start); code != 0 || d > 3*time.Second || !strings.Contains(errb.String(), "big.js was not checked: it is over 64 MB") {
+	if d := time.Since(start); code != 0 || d > 3*time.Second || !strings.Contains(errb.String(), "1 file skipped (over 64 MB): big.js") {
 		t.Errorf("staged 3 GB commit: exit %d after %s, want it skipped within 3 s:\n%s%s", code, d, out.String(), errb.String())
 	}
 	for _, n := range kills() {
@@ -670,7 +670,7 @@ exit 0`, helper, 3*gb)))
 	saveBackup(sr, settings, nil, false, []byte("{}\n"))
 	putFile(t, settings, "{}\n")
 	// A lesson the server deleted, in the repo and in the personal folder: a pull deletes both.
-	sdir, _ := filepath.EvalSymlinks(t.TempDir())
+	sdir, _ := filepath.EvalSymlinks(fakeRepo(t))
 	lp := filepath.Join(sdir, ".hindsight", "lessons", "L-002.md")
 	putFile(t, lp, "---\nid: L-002\n"+mistakeLesson+"---\n")
 	lb, _ := os.ReadFile(lp)
@@ -679,7 +679,7 @@ exit 0`, helper, 3*gb)))
 		t.Fatal(err)
 	}
 	l.Path = lp
-	xdg := os.Getenv("XDG_CONFIG_HOME") // personalDir's base, changed below for the key check
+	xdg, testHome := os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HS_TEST_HOME") // personalDir's base, changed below for the key check
 	personal := filepath.Join(personalDir("acme"), "L-001.md")
 	putFile(t, personal, "---\nid: L-001\n"+mistakeLesson+"---\n")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -699,19 +699,21 @@ exit 0`, helper, 3*gb)))
 			local: map[string]*Lesson{"L-002": l}, seen: map[string]*wireLesson{}, goneThere: map[string]bool{}, recreate: map[string]bool{}, gone: map[string]bool{}, noCopy: map[string]bool{}}
 	}
 	// appendJSONL's own gate: its folder and .gitignore are there, so ensureDir writes nothing.
-	pre := filepath.Join(t.TempDir(), ".hindsight", "state")
+	pre := filepath.Join(fakeRepo(t), ".hindsight", "state")
 	putFile(t, filepath.Join(pre, ".gitignore"), "*\n")
 	gitMemoryErr(nil)
 	base := t.TempDir()
 	p := filepath.Join(base, "f")
 	t.Setenv("GITHUB_STEP_SUMMARY", p)
+	// The state writers get a repo, so only the memory stop refuses them; nothing may appear under its .hindsight.
+	stateRepo := fakeRepo(t)
 	for name, write := range map[string]func() error{
 		"writeAtomic": func() error { return writeAtomic(p, []byte("x"), 0o644) },
 		"writeHook":   func() error { return writeHook(p, "", []byte("x"), 0o755) },
 		"appendJSONL": func() error {
-			return appendJSONL(&Repo{Root: base}, ".hindsight/state/events.jsonl", Event{Type: "caught"})
+			return appendJSONL(&Repo{Root: stateRepo}, ".hindsight/state/events.jsonl", Event{Type: "caught"})
 		},
-		"ensureDir":  func() error { return ensureDir(&Repo{Root: base}, ".hindsight/state") },
+		"ensureDir":  func() error { return ensureDir(&Repo{Root: stateRepo}, ".hindsight/state") },
 		"removeFile": func() error { return removeFile(keep) },
 		"writeStepSummary": func() error {
 			writeStepSummary(nil, "stats")
@@ -724,6 +726,10 @@ exit 0`, helper, 3*gb)))
 		if ents, _ := os.ReadDir(base); len(ents) > 0 {
 			t.Errorf("%s wrote %s after a memory stop", name, ents[0].Name())
 			os.RemoveAll(filepath.Join(base, ents[0].Name()))
+		}
+		if _, err := os.Lstat(filepath.Join(stateRepo, ".hindsight")); err == nil {
+			t.Errorf("%s made .hindsight in the repo after a memory stop", name)
+			os.RemoveAll(filepath.Join(stateRepo, ".hindsight"))
 		}
 		if _, err := os.Lstat(keep); err != nil {
 			t.Errorf("%s removed a file after a memory stop", name)
@@ -749,12 +755,13 @@ exit 0`, helper, 3*gb)))
 		t.Errorf("hs sync after a memory stop: %v, repo copy there %v, personal copy there %v", herr, fileExists(lp), fileExists(personal))
 	}
 	// No crash report, no allow key, no settings folder: the memory error is what ended the command.
-	t.Setenv("HOME", t.TempDir()) // no crash report and no key there yet (os.UserCacheDir, os.UserConfigDir)
+	t.Setenv("HS_TEST_HOME", t.TempDir()) // no crash report and no key there yet
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	cache, _ := os.UserCacheDir()
-	if herr := internalErr(errors.New("broke")); herr.Code != "HS002" || fileExists(filepath.Join(cache, "hindsight")) {
-		t.Errorf("internalErr after a memory stop: %s, crash folder there %v", herr.Message, fileExists(filepath.Join(cache, "hindsight")))
+	cache, _ := homePath(homeCache, "")
+	if herr := internalErr(errors.New("broke")); herr.Code != "HS002" || fileExists(cache) {
+		t.Errorf("internalErr after a memory stop: %s, crash folder there %v", herr.Message, fileExists(cache))
 	}
 	if key := allowKey(); key != nil || fileExists(allowKeyPath()) {
 		t.Errorf("allowKey made a key after a memory stop")
@@ -783,6 +790,7 @@ exit 0`, helper, 3*gb)))
 	}
 	// Positive control: with the error gone, the same pull deletes both copies.
 	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("HS_TEST_HOME", testHome)
 	if herr := newPull().pull(false, ""); herr != nil || fileExists(lp) || fileExists(personal) {
 		t.Errorf("positive control: the pull once the command is over: %v, repo copy there %v, personal copy there %v", herr, fileExists(lp), fileExists(personal))
 	}
@@ -2298,7 +2306,8 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 		outside := filepath.Join(tmp, "outside", name)
 		putFile(t, outside, content)
 		os.MkdirAll(filepath.Join(dir, linkDir), 0o755)
-		os.Symlink(filepath.Join(tmp, "away"), filepath.Join(dir, linkDir, "sub"))
+		away, _ := filepath.Rel(filepath.Join(dir, linkDir), filepath.Join(tmp, "away"))
+		os.Symlink(away, filepath.Join(dir, linkDir, "sub")) // relative: the layer refuses an absolute link first
 		link := filepath.Join(dir, linkDir, name)
 		if err := os.Symlink("sub/../outside/"+name, link); err != nil {
 			t.Fatal(err)

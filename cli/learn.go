@@ -20,12 +20,13 @@ const version = "0.1.0-dev"
 
 // evalAt runs code checks against a commit: blobs from the object database, each command in a
 // fill of the commit's files (fill.go), never in the person's working tree. It also returns the
-// files skipped for being over the batch reader's cap, and what the fills left out.
-func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string, []skippedFile, error) {
+// files its checks skipped (a link the tree's rules refuse, an object over the batch reader's cap),
+// and what the fills left out.
+func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippedFile, []skippedFile, error) {
 	sigs := watchSignals()
 	defer signal.Stop(sigs)
 	// failed returns shown unless raw is a cancel: Ctrl-C can kill the list's or the reader's git before the handler sets the flag, and the caller would save a draft
-	failed := func(raw, shown error) ([]Finding, []string, []skippedFile, error) {
+	failed := func(raw, shown error) ([]Finding, []skippedFile, []skippedFile, error) {
 		stopIfSignalled(&fill{}, raw, sigs)
 		return nil, nil, nil, shown
 	}
@@ -71,7 +72,7 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []string
 		}
 		out = append(out, fs...)
 	}
-	return out, cr.tooBig, skippedOf(skips), nil
+	return out, cr.skips, skippedOf(skips), nil
 }
 
 // listErr is commitTree's failure, sorted like listTree's: it comes before any check reads the commit, so no check kind is a way out.
@@ -195,11 +196,11 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 	}
 	tmp := *l
 	warned := map[string]bool{}
-	tooBig := func(files []string) {
+	tooBig := func(files []skippedFile) {
 		for _, f := range files {
-			if !warned[f] {
-				warned[f] = true
-				warnTooBig(u, []string{f})
+			if !warned[f.Path] {
+				warned[f.Path] = true
+				warnSkippedFile(u, f)
 			}
 		}
 	}
@@ -638,7 +639,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if len(checks) == 0 || f.has("draft") {
 		l.Status, l.ProposedChecks = "draft", checks
 		if err := saveUncancelled(r, l); err != nil {
-			return nil, internalErr(err)
+			return nil, repoWriteErr(err)
 		}
 		why := "Saved without verifying (--draft)."
 		if len(checks) == 0 {
@@ -673,7 +674,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if herr != nil {
 		l.Status, l.ProposedChecks = "draft", append(checks, unproven...)
 		if err := saveUncancelled(r, l); err != nil {
-			return nil, internalErr(err)
+			return nil, repoWriteErr(err)
 		}
 		fix := slices.Clone(herr.Fix) // a replay or a check that could not run keeps its own way out (a fill's HS002, HS012, HS015, the tool's)
 		if len(fix) == 0 {
@@ -688,7 +689,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		u.Warn("Guard "+visibleSource(c.Arg())+" stays proposed", "There is no recorded session command to replay it against, so it does not block yet.")
 	}
 	if err := saveUncancelled(r, l); err != nil {
-		return nil, internalErr(err)
+		return nil, repoWriteErr(err)
 	}
 	warnTrust(u, l.ID, r.trust(checks)) // the user saw and approved these commands
 	if cand != nil {
@@ -869,7 +870,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	l.Status, l.Proof = "verified", proof
 	l.ReviewAfter = time.Now().AddDate(0, 0, 90).Format("2006-01-02")
 	if err := saveUncancelled(r, l); err != nil {
-		return nil, internalErr(err)
+		return nil, repoWriteErr(err)
 	}
 	warnTrust(u, l.ID, r.trust(l.Checks))
 	u.Out("%s %s verified · review after %s", u.sym("✓"), l.ID, l.ReviewAfter)

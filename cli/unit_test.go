@@ -135,7 +135,7 @@ func TestGrepCheckAndAllow(t *testing.T) {
 		"b.ts": "// hs:allow L-010 legacy date parsing\nconst d = moment()\n",
 		"c.ts": "const d = moment() // hs:allow L-010\n",
 	}
-	dir := t.TempDir()
+	dir := fakeRepo(t)
 	var names []string
 	for n, s := range files {
 		os.WriteFile(filepath.Join(dir, n), []byte(s), 0o644)

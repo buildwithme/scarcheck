@@ -63,10 +63,11 @@ type checkRun struct {
 	findings   []Finding
 	skipped    []Skipped
 	allowed    []Allowed
-	cantRun    []Skipped // a check that could not run (missing tool, timeout)
-	untrusted  []Skipped // command checks not yet trusted on this machine; Reason is the command
-	readErr    error     // the first file that could not be read (errTreeRead): the run fails
-	tooBig     []string  // staged or committed files over the batch reader's cap, skipped, once each
+	cantRun    []Skipped     // a check that could not run (missing tool, timeout)
+	untrusted  []Skipped     // command checks not yet trusted on this machine; Reason is the command
+	readErr    error         // the first file that could not be read (errTreeRead): the run fails
+	skips      []skippedFile // files the layer or the tree refused, or over the cap: skipped and counted, once each
+	skipSeen   map[string]bool
 	lessonsOK  int
 }
 
@@ -114,9 +115,33 @@ func (cr *checkRun) run(l *Lesson) {
 }
 
 // errTreeRead marks a file the run could not read (a batch reader past its deadline, a broken
-// stream). Skipping it would let a commit with that file pass. An object over the batch reader's
-// cap is skipped instead, as a binary file is, and reported.
+// stream). Skipping it would let a commit with that file pass. A file the layer refuses (a link
+// out of the repo, a FIFO, one that cannot be opened) or an object over the batch reader's cap is
+// skipped instead, as a binary file is, and counted.
 var errTreeRead = errors.New("cannot read")
+
+// skipReason is why a check skips a file it could not read, and false for an error that fails the run.
+func skipReason(err error) (string, bool) {
+	var fr *fileRefused
+	switch {
+	case errors.As(err, &fr):
+		return fr.Reason, true
+	case errors.Is(err, errObjectTooBig):
+		return reasonOver(int64(gitOutCap)), true
+	}
+	return "", false
+}
+
+// skip counts f once, with the first reason it was skipped for.
+func (cr *checkRun) skip(f, reason string) {
+	if cr.skipSeen == nil {
+		cr.skipSeen = map[string]bool{}
+	}
+	if !cr.skipSeen[f] {
+		cr.skipSeen[f] = true
+		cr.skips = append(cr.skips, skippedFile{f, reason})
+	}
+}
 
 func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 	base := Finding{Lesson: l.ID, Rule: l.Rule, Check: c.Kind(), Fix: l.Fix()}
@@ -148,11 +173,9 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
 				continue // deleted, or a folder (a submodule, a nested repo)
 			}
-			if errors.Is(err, errObjectTooBig) {
-				cr.skipped = append(cr.skipped, Skipped{l.ID, c.Kind(), f + " is over " + sizeText(gitOutCap) + ", so it was not read"})
-				if !slices.Contains(cr.tooBig, f) {
-					cr.tooBig = append(cr.tooBig, f)
-				}
+			if reason, ok := skipReason(err); ok {
+				cr.skipped = append(cr.skipped, Skipped{l.ID, c.Kind(), f + " " + reason + ", so it was not read"})
+				cr.skip(f, reason)
 				continue
 			}
 			if err != nil {
@@ -559,7 +582,17 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	if cr.readErr != nil {
 		return nil, internalErr(cr.readErr)
 	}
-	warnTooBig(g.ui, cr.tooBig)
+	// In CI a counted skip fails the check, unless --allow-skip: a file nobody read must not pass.
+	var skipErr *HSError
+	if len(cr.skips) > 0 {
+		line := skipLine(cr.skips)
+		if ci && !f.has("allow-skip") {
+			skipErr = &HSError{Code: "HS016", Exit: 1, Message: plural(len(cr.skips), "file", "files") + " could not be checked", Why: line,
+				Fix: []string{"Make them regular files inside the repo, or allow skips: --allow-skip"}}
+		} else {
+			g.ui.Warn(line, "")
+		}
+	}
 	elapsed := time.Since(start)
 	if cr.staged {
 		for _, fd := range cr.findings {
@@ -574,7 +607,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 
 	data := map[string]any{"scope": scope, "lessons_checked": cr.lessonsOK, "files_checked": len(files),
 		"duration_ms": elapsed.Milliseconds(), "repeats": nonNil(cr.findings), "skipped": nonNil(append(cr.skipped, cr.cantRun...)),
-		"allowed": nonNil(cr.allowed)}
+		"allowed": nonNil(cr.allowed), "skipped_files": nonNil(cr.skips)}
 
 	for _, s := range cr.untrusted {
 		fix := "Read it, then run it once: hs lessons verify " + s.Lesson
@@ -631,10 +664,19 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		} else if grep {
 			g.ui.Hint("Meant it? Put // hs:allow %s <reason> on the line above", firstGrep(cr.findings))
 		}
+		if skipErr != nil {
+			return data, skipErr
+		}
 		return data, &HSError{Exit: 1, Code: "", Message: ""}
 	}
 	if herr2 != nil {
+		if skipErr != nil {
+			g.ui.Warn(skipErr.Why, "") // one error: the check that could not run comes first
+		}
 		return data, herr2
+	}
+	if skipErr != nil {
+		return data, skipErr
 	}
 	if !g.ui.quiet {
 		g.ui.Out("%s No repeats · %s", g.ui.sym("✓"), stats)
@@ -668,17 +710,46 @@ func writeStepSummary(fs []Finding, stats string) {
 			fmt.Fprintf(&b, "| %s | %s | %s |\n", f.Lesson, cell.Replace(where), cell.Replace(f.Rule))
 		}
 	}
-	if fh, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-		fh.WriteString(b.String())
-		fh.Close()
-	}
+	appendOutside(p, []byte(b.String())) // a FIFO, a link or a folder there gets nothing
 }
 
-// warnTooBig names the files a check skipped for being over the batch reader's cap.
-func warnTooBig(u *UI, files []string) {
-	for _, f := range files {
-		u.Warn(visible(f)+" was not checked: it is over "+sizeText(gitOutCap), "Hindsight reads files up to "+sizeText(gitOutCap)+"; a bigger one is skipped, like a binary file.")
+// skipCauses name a skip's reason in the skip line; any other reason drops its leading "is ".
+var skipCauses = map[string]string{reasonNotRegular: "not a regular file", reasonAbsLink: "an absolute link",
+	reasonLeaves: "a link out of the repo", reasonBadLink: "a link hs cannot read", reasonGit: "into the repo's git folder",
+	reasonHS: "a link into .hindsight", reasonTooMany: "too many parts or links"}
+
+func skipCause(reason string) string {
+	if c, ok := skipCauses[reason]; ok {
+		return c
 	}
+	return strings.TrimPrefix(reason, "is ")
+}
+
+// skipLine is the one line for the files a check skipped: how many, their causes, and the first 5.
+func skipLine(skips []skippedFile) string {
+	var causes, names []string
+	for _, s := range skips {
+		if c := skipCause(s.Reason); !slices.Contains(causes, c) {
+			causes = append(causes, c)
+		}
+		if len(names) < 5 {
+			names = append(names, visible(s.Path))
+		}
+	}
+	line := plural(len(skips), "file", "files") + " skipped (" + strings.Join(causes, ", ") + "): " + strings.Join(names, ", ")
+	if len(skips) > 5 {
+		line += fmt.Sprintf(" and %d more", len(skips)-5)
+	}
+	return line
+}
+
+// warnSkippedFile is hs learn's and hs lessons verify's line for a file a replay's check did not read.
+func warnSkippedFile(u *UI, s skippedFile) {
+	why := "Hindsight reads only regular files inside the repo, links followed inside it; this one was skipped."
+	if strings.HasPrefix(s.Reason, "is over ") {
+		why = "Hindsight reads files up to " + sizeText(gitOutCap) + "; a bigger one is skipped, like a binary file."
+	}
+	u.Warn(visible(s.Path)+" was not checked: it "+visible(s.Reason), why)
 }
 
 // warnTrust says when a trust record could not be written, so the next check's
@@ -688,7 +759,8 @@ func warnTrust(u *UI, id string, err error) {
 		return
 	}
 	fix := "Then run hs lessons verify " + id
-	if errors.Is(err, errStateLink) {
+	var fr *fileRefused
+	if errors.Is(err, errStateLink) || errors.As(err, &fr) && fr.Reason == reasonHSLink {
 		fix = "Delete the link, then run hs lessons verify " + id
 	}
 	u.Warn("This machine could not record that you trust the command", visible(err.Error())+"\n"+fix)

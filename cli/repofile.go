@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1545,38 +1547,33 @@ const (
 
 var errNoHome = fmt.Errorf("the home folder is not known: %w", fs.ErrNotExist)
 
-// homePath is the file rel in the folder of kind k; false when that folder is not known.
+// maxLine ends a read of the agent's transcript at a line this long, as readJSONL's scanner does.
+const maxLine = 16 << 20
+
+// homePath is the file rel in the folder of kind k, built from the home folder of the user record
+// only: $HOME and XDG_* are not read, since a repo's agent settings can set them for every hook.
+// False when that home is not known. rel "" is the folder itself.
 func homePath(k homeKind, rel string) (string, bool) {
-	if !filepath.IsLocal(rel) {
+	home := homeDir()
+	if !filepath.IsAbs(home) || rel != "" && !filepath.IsLocal(rel) {
 		return "", false
 	}
+	mac := runtime.GOOS == "darwin"
 	var base string
 	switch k {
 	case homeConfig:
-		d, err := os.UserConfigDir()
-		if err != nil {
-			return "", false
+		base = filepath.Join(home, ".config", "hindsight")
+		if mac {
+			base = filepath.Join(home, "Library", "Application Support", "hindsight")
 		}
-		base = filepath.Join(d, "hindsight")
 	case homePersonal:
-		d := os.Getenv("XDG_CONFIG_HOME")
-		if home, err := os.UserHomeDir(); d == "" && err == nil {
-			d = filepath.Join(home, ".config")
-		}
-		if d == "" {
-			return "", false
-		}
-		base = filepath.Join(d, "hindsight", "personal")
+		base = filepath.Join(home, ".config", "hindsight", "personal") // on every system, as before
 	case homeCache:
-		base = filepath.Join(os.Getenv("HOME"), ".cache", "hindsight")
-		if d, err := os.UserCacheDir(); err == nil {
-			base = filepath.Join(d, "hindsight")
+		base = filepath.Join(home, ".cache", "hindsight")
+		if mac {
+			base = filepath.Join(home, "Library", "Caches", "hindsight")
 		}
 	case homeAgent:
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", false
-		}
 		base = home
 	default:
 		return "", false
@@ -1584,32 +1581,127 @@ func homePath(k homeKind, rel string) (string, bool) {
 	return filepath.Join(base, rel), true
 }
 
+// openRegular opens p as a regular file of at most max bytes (max < 0: any size), without waiting on a FIFO;
+// links are followed unless flags has O_NOFOLLOW. It returns the file's size at the open.
+func openRegular(p string, flags int, max int64) (int, int64, error) {
+	var fd int
+	err := eintr(func() (err error) {
+		fd, err = syscall.Open(p, flags|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o644)
+		return
+	})
+	if err == syscall.ELOOP && flags&syscall.O_NOFOLLOW != 0 {
+		return -1, 0, &fileRefused{p, reasonLink}
+	}
+	if err != nil {
+		return -1, 0, &fs.PathError{Op: "open", Path: p, Err: err}
+	}
+	var st syscall.Stat_t
+	switch err = fstat(fd, &st); {
+	case err != nil:
+		err = &fileRefused{p, reasonOpen(err)}
+	case isDirStat(&st):
+		err = isFolder(p)
+	case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
+		err = &fileRefused{p, reasonNotRegular}
+	case max >= 0 && st.Size > max:
+		err = &fileRefused{p, reasonOver(max)}
+	}
+	if err != nil {
+		syscall.Close(fd)
+		return -1, 0, err
+	}
+	return fd, st.Size, nil
+}
+
+// readHome reads a home file of at most max bytes; links are followed, the person's own folders.
 func readHome(k homeKind, rel string, max int64) ([]byte, error) {
 	p, ok := homePath(k, rel)
 	if !ok {
 		return nil, errNoHome
 	}
-	return os.ReadFile(p)
+	fd, _, err := openRegular(p, syscall.O_RDONLY, max)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(fd)
+	b, err := io.ReadAll(&fileReader{fd: fd, left: max + 1})
+	if err != nil {
+		return nil, &fileRefused{p, reasonOpen(err)}
+	}
+	if int64(len(b)) > max {
+		return nil, &fileRefused{p, reasonOver(max)}
+	}
+	return b, nil
 }
 
+// openHome streams a home file up to its size at the open, at most 64 MB, as openIn does.
 func openHome(k homeKind, rel string) (io.ReadCloser, error) {
 	p, ok := homePath(k, rel)
 	if !ok {
 		return nil, errNoHome
 	}
-	return openOutside(p)
+	fd, size, err := openRegular(p, syscall.O_RDONLY, maxStream)
+	if err != nil {
+		return nil, err
+	}
+	return &fileReader{fd: fd, left: size}, nil
 }
 
-// writeHome makes the missing folders 0700, as the credentials folder is made.
+// writeHome replaces a home file through a temp file with exactly mode, so an older file with a
+// looser mode is tightened; the missing folders are made 0700. A link at the name is followed, so
+// the file it names gets the bytes and the link stays.
 func writeHome(k homeKind, rel string, data []byte, mode os.FileMode) error {
 	p, ok := homePath(k, rel)
 	if !ok {
 		return errNoHome
 	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	return writeAtomic(p, data, mode)
+	real, err := resolveLink(p)
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(real); err == nil && !fi.Mode().IsRegular() {
+		return &fileRefused{real, reasonNotRegular}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := replaceFile(real, data, mode.Perm()); err != nil {
+		return err
+	}
+	wrote++
+	return nil
+}
+
+// replaceFile writes data to a new temp file beside p, sets exactly perm on the open file, syncs it and renames it over p.
+func replaceFile(p string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(p), ".hs-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(perm)
+	}
+	if err == nil {
+		err = f.Sync() // a power cut must not leave an empty file behind the rename
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, p)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 func removeHome(k homeKind, rel string) error {
@@ -1617,7 +1709,12 @@ func removeHome(k homeKind, rel string) error {
 	if !ok {
 		return errNoHome
 	}
-	return removeFile(p)
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	return os.Remove(p)
 }
 
 func statHome(k homeKind, rel string) (fs.FileInfo, error) {
@@ -1628,29 +1725,130 @@ func statHome(k homeKind, rel string) (fs.FileInfo, error) {
 	return os.Stat(p)
 }
 
-// openOutside opens a file outside every repo that the agent names, such as its transcript.
+// openOutside opens a file outside every repo that the agent names, such as its transcript: a
+// regular file only, never waiting on a FIFO, read with no total limit until a line passes 16 MB.
+// The reader also seeks, so a read can go on where the last one stopped.
 func openOutside(p string) (io.ReadCloser, error) {
-	f, err := os.Open(p)
+	fd, _, err := openRegular(p, syscall.O_RDONLY, -1)
 	if err != nil {
 		return nil, err
 	}
-	return f, nil
+	return &lineReader{fd: fd}, nil
 }
 
-// appendOutside appends to a file the CI runner names, such as $GITHUB_STEP_SUMMARY.
-func appendOutside(p string, data []byte) error {
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
+// lineReader reads an open file from off, and ends the read once a line has run past maxLine.
+type lineReader struct {
+	fd   int
+	off  int64
+	line int64 // bytes since the last newline
+}
+
+func (r *lineReader) Read(p []byte) (int, error) {
+	if r.line > maxLine {
+		return 0, io.EOF
 	}
-	_, err = f.Write(data)
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	if left := maxLine + 1 - r.line; int64(len(p)) > left {
+		p = p[:left] // no read jumps past a line's limit unseen
 	}
+	var n int
+	if err := eintr(func() (err error) { n, err = syscall.Pread(r.fd, p, r.off); return }); err != nil {
+		return 0, err
+	}
+	if n <= 0 {
+		return 0, io.EOF
+	}
+	if i := bytes.LastIndexByte(p[:n], '\n'); i >= 0 {
+		r.line = int64(n - 1 - i)
+	} else {
+		r.line += int64(n)
+	}
+	r.off += int64(n)
+	return n, nil
+}
+
+// Seek moves to an offset from the start or from where the read is; a line in progress starts over.
+func (r *lineReader) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekStart:
+	case io.SeekCurrent:
+		offset += r.off
+	default:
+		return r.off, syscall.EINVAL
+	}
+	if offset < 0 {
+		return r.off, syscall.EINVAL
+	}
+	r.off, r.line = offset, 0
+	return offset, nil
+}
+
+func (r *lineReader) Close() error {
+	if r.fd < 0 {
+		return nil
+	}
+	err := syscall.Close(r.fd)
+	r.fd = -1
 	return err
 }
 
-// writeGlobalHook writes a hook in a core.hooksPath the person set in their own global or system config.
+// appendOutside appends to a file the CI runner names, such as $GITHUB_STEP_SUMMARY: made 0644
+// when missing, a regular file only, never through a link at its name and never waiting on a FIFO.
+func appendOutside(p string, data []byte) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	fd, _, err := openRegular(p, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW, -1)
+	if err != nil {
+		return err
+	}
+	err = writeAll(fd, data)
+	if cerr := syscall.Close(fd); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return &fs.PathError{Op: "write", Path: p, Err: err}
+	}
+	return nil
+}
+
+// writeGlobalHook writes a hook in a core.hooksPath the person set in their own global or system
+// config, as writeHookIn does in the repo: exactly mode, never through a link at the name, and
+// with keep the old hook first renamed to keep, which must be free.
 func writeGlobalHook(p, keep string, data []byte, mode os.FileMode) error {
-	return writeHook(p, keep, data, mode)
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	switch fi, err := os.Lstat(p); {
+	case err == nil && fi.Mode()&fs.ModeSymlink != 0:
+		return &fileRefused{p, reasonLink}
+	case err == nil && fi.IsDir():
+		return isFolder(p)
+	case err == nil && !fi.Mode().IsRegular():
+		return &fileRefused{p, reasonNotRegular}
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if keep != "" {
+		if _, err := os.Lstat(keep); err == nil {
+			return &fs.PathError{Op: "rename", Path: keep, Err: syscall.EEXIST}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := os.Rename(p, keep); err != nil {
+			return err
+		}
+		wrote++
+	}
+	if err := replaceFile(p, data, mode.Perm()); err != nil {
+		return err
+	}
+	wrote++
+	return nil
 }
