@@ -349,16 +349,22 @@ type repoTop struct {
 
 // repoDir is the repo's top level, where every read and write under the repo starts.
 type repoDir struct {
-	root string
-	mu   sync.Mutex
-	t    *repoTop
+	root  string
+	mu    sync.Mutex
+	t     *repoTop
+	plain bool  // a workspace root outside git: walked from / by handles, with no repo check
+	fail  error // every call fails with it: a borrowed home that is not the worktree's main checkout
 }
 
 var (
 	repoDirsMu sync.Mutex
 	repoDirs   = map[string]*repoDir{} // Repo.Root -> its layer
 	repoTops   = map[string]*repoTop{} // the top -> its open folder, so each repo is opened once
+	plainDirs  = map[string]*repoDir{} // a workspace root outside git -> its layer
 )
+
+// noGitID stands for the git folders a plain folder's top does not have: no file has it.
+var noGitID = fileID{^uint64(0), ^uint64(0)}
 
 // files is r's layer. Its first call opens the top at once, close to the repo check that found r,
 // and a failure to open it is the error, here and from each later call, which tries again. The
@@ -379,25 +385,123 @@ func (r *Repo) files() (*repoDir, error) {
 	return d, err
 }
 
+// homeOpenSeam runs in homeFiles before a borrowed home is opened (a test seam: nil in production).
+var homeOpenSeam func(home string)
+
 // homeFiles is the layer of r's Home, where every reader and writer of a .hindsight/ path starts:
-// opened as files() opens Root, and the same handle when Home is Root.
+// opened as files() opens Root, and the same handle when Home is Root. A borrowed home is opened by
+// handles from / and its .git, as fstatat shows it, must be the common dir piece 1b checked for
+// Root: a main checkout swapped after openRepo's check is refused, and every call on the layer
+// fails with that refusal (HS002), so no file of the swapped-in folder is read.
 func (r *Repo) homeFiles() (*repoDir, error) {
-	return r.files()
+	if r.Home == "" || r.Home == r.Root {
+		return r.files()
+	}
+	td, err := r.files()
+	if err != nil {
+		return td, err
+	}
+	if homeOpenSeam != nil {
+		homeOpenSeam(r.Home)
+	}
+	hd, err := (&Repo{Root: r.Home}).files()
+	if err != nil || memoryStopped() != nil {
+		return hd, err // after a memory stop nothing is opened, and every write is refused
+	}
+	tt, err := td.ready("")
+	if err != nil {
+		return td, err
+	}
+	ht, err := hd.ready("")
+	if err != nil {
+		return hd, err
+	}
+	if ht.dotGit != tt.common {
+		fail := refuseRepo(tilde(sub(r.Home, ".git")) + " is not the common dir of " + tilde(r.Root))
+		return &repoDir{root: r.Home, fail: fail}, fail
+	}
+	return hd, nil
+}
+
+// checkBorrowed is step 2 of section 1 for a borrowed home h of the worktree r.Root: the person
+// owns the main checkout and its .hindsight, as piece 1b requires of a top, and its .git, not
+// followed, is a folder and the very common dir piece 1b checked for the worktree. The failure is
+// HS002.
+func (r *Repo) checkBorrowed(h pathHome) error {
+	for _, p := range []string{h.home, sub(h.home, ".hindsight")} {
+		if why := ownedByYou(p); why != "" {
+			return refuseRepo(why)
+		}
+	}
+	d, err := r.files()
+	if err != nil {
+		return err
+	}
+	t, err := d.ready("")
+	if err != nil {
+		return err
+	}
+	fi, err := os.Lstat(sub(h.home, ".git"))
+	if st, ok := statOf(fi); err != nil || !ok || !fi.IsDir() || idOf(st) != t.common {
+		return refuseRepo(tilde(sub(h.home, ".git")) + " is not the common dir of " + tilde(r.Root))
+	}
+	return nil
+}
+
+// topID is the identity of the top r's layer opened.
+func (r *Repo) topID() (fileID, error) {
+	d, err := r.files()
+	if err != nil {
+		return fileID{}, err
+	}
+	t, err := d.ready("")
+	if err != nil {
+		return fileID{}, err
+	}
+	return t.top, nil
 }
 
 // rootFiles is the layer of a workspace root's top, opened as files() opens a repo's, without
 // .hindsight: inside a git repo after piece 1b's check on top, outside git walked from / by handles
 // (section 3 of docs/specs/workspace.md).
 func rootFiles(top string) (*repoDir, error) {
-	return (&Repo{Root: top}).files()
+	if _, err := gitRepoOf(top); !errors.Is(err, errOutsideRepo) {
+		return (&Repo{Root: top}).files()
+	}
+	repoDirsMu.Lock()
+	d := plainDirs[top]
+	if d == nil {
+		d = &repoDir{root: top, plain: true}
+		plainDirs[top] = d
+	}
+	repoDirsMu.Unlock()
+	if memoryStopped() != nil {
+		return d, nil
+	}
+	_, err := d.ready("")
+	return d, err
 }
 
 // ready opens the top once, after piece 1b's repo check; rel is the file a failure is reported for.
 func (d *repoDir) ready(rel string) (*repoTop, error) {
+	if d.fail != nil {
+		return nil, d.fail
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.t != nil {
 		return d.t, nil
+	}
+	if d.plain {
+		t, err := openPlain(d.root)
+		if err != nil {
+			if rel == "" {
+				rel = tilde(d.root)
+			}
+			return nil, &fileRefused{rel, reasonOpen(err)}
+		}
+		d.t = t
+		return t, nil
 	}
 	g, err := gitRepoOf(d.root)
 	if err != nil {
@@ -437,6 +541,25 @@ func openTop(g gitRepo) (*repoTop, error) {
 			syscall.Close(t.commonFd)
 		}
 		return nil, err
+	}
+	return t, nil
+}
+
+// openPlain opens a folder outside git as a top: walked from / with no link on the way, and with no
+// git folder for a walk to stay out of.
+func openPlain(p string) (*repoTop, error) {
+	fd, err := openPath(p)
+	if err != nil {
+		return nil, err
+	}
+	var st syscall.Stat_t
+	if err := fstat(fd, &st); err != nil {
+		syscall.Close(fd)
+		return nil, err
+	}
+	t := &repoTop{path: p, fd: fd, commonFd: -1, top: idOf(&st), dotGit: noGitID, git: noGitID, common: noGitID}
+	if statAt(fd, ".hindsight", &st) == nil && isDirStat(&st) {
+		t.hs, t.hasHS = idOf(&st), true
 	}
 	return t, nil
 }
@@ -968,35 +1091,14 @@ func (w *walk) read(max int64) ([]byte, error) {
 // replace writes data to a new temp file in the result's folder, sets perm on the open file, syncs it and renames it over the name.
 func (w *walk) replace(data []byte, perm uint32) error {
 	dir := w.dir()
-	var tmp string
-	var fd int
-	var err error
-	for range 100 {
-		tmp = ".hs-tmp-" + strconv.FormatUint(rand.Uint64(), 36)
-		if fd, err = openAt(dir, tmp, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY|syscall.O_NOFOLLOW, 0o600); err != syscall.EEXIST {
-			break
-		}
-	}
+	tmp, err := w.temp(data, perm)
 	if err != nil {
-		return &fs.PathError{Op: "create", Path: w.rel, Err: err}
+		return err
 	}
-	err = writeAll(fd, data)
-	if err == nil {
-		err = eintr(func() error { return syscall.Fchmod(fd, perm) })
+	if repoFileSeam != nil {
+		repoFileSeam(w.rel)
 	}
-	if err == nil {
-		err = eintr(func() error { return rawFsync(fd) }) // a power cut must not leave an empty file behind the rename
-	}
-	if cerr := syscall.Close(fd); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		if repoFileSeam != nil {
-			repoFileSeam(w.rel)
-		}
-		err = renameAt(dir, tmp, w.name)
-	}
-	if err != nil {
+	if err := renameAt(dir, tmp, w.name); err != nil {
 		unlinkAt(dir, tmp)
 		return &fs.PathError{Op: "write", Path: w.rel, Err: err}
 	}
@@ -1148,7 +1250,85 @@ func (d *repoDir) writeIn(rel string, data []byte, mode os.FileMode, rule linkRu
 // writeIn writes one, linked to the name with linkat, then removed. A name that exists is
 // fs.ErrExist; a disk that refuses hard links fails (section 9 of docs/specs/workspace.md).
 func (d *repoDir) createIn(rel string, data []byte, mode os.FileMode) error {
-	return &fileRefused{rel, reasonOpen(errors.ErrUnsupported)}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	w, err := d.walkIn(rel, noLinks, walkOpts{mk: true})
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	switch {
+	case w.exists && isDirStat(&w.st):
+		return isFolder(rel)
+	case w.exists:
+		return &fs.PathError{Op: "create", Path: rel, Err: syscall.EEXIST}
+	}
+	dir := w.dir()
+	tmp, err := w.temp(data, uint32((mode &^ umask).Perm()))
+	if err != nil {
+		return err
+	}
+	if repoFileSeam != nil {
+		repoFileSeam(rel)
+	}
+	var lerr error
+	if repoLinkSeam != nil {
+		lerr = repoLinkSeam(rel)
+	}
+	if lerr == nil {
+		lerr = eintr(func() error { return rawLinkat(dir, tmp, dir, w.name) })
+	}
+	unlinkAt(dir, tmp)
+	switch {
+	case lerr == nil:
+		wrote++
+		return nil
+	case lerr == syscall.EEXIST:
+		return &fs.PathError{Op: "create", Path: rel, Err: syscall.EEXIST}
+	case lerr == syscall.EPERM || lerr == syscall.ENOTSUP || lerr == syscall.EOPNOTSUPP:
+		return &HSError{Code: "HS015", Exit: 1, Message: "This disk cannot create a lesson file without replacing one",
+			Why: visible(rel) + ": the disk refuses a second name for a file (" + errText(lerr) + "), which hs needs so two runs never write one id.",
+			Fix: []string{"Keep the repo on a disk that takes hard links (APFS, ext4), then run this again"}}
+	}
+	return &fs.PathError{Op: "create", Path: rel, Err: lerr}
+}
+
+// repoLinkSeam, when set, is the error createIn's linkat gets instead of making the link (a test seam).
+var repoLinkSeam func(rel string) error
+
+// temp writes data to a new temp file in the result's folder with exactly perm, synced, and gives its name.
+func (w *walk) temp(data []byte, perm uint32) (string, error) {
+	dir := w.dir()
+	var tmp string
+	var fd int
+	var err error
+	for range 100 {
+		tmp = ".hs-tmp-" + strconv.FormatUint(rand.Uint64(), 36)
+		if fd, err = openAt(dir, tmp, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY|syscall.O_NOFOLLOW, 0o600); err != syscall.EEXIST {
+			break
+		}
+	}
+	if err != nil {
+		return "", &fs.PathError{Op: "create", Path: w.rel, Err: err}
+	}
+	err = writeAll(fd, data)
+	if err == nil {
+		err = eintr(func() error { return syscall.Fchmod(fd, perm) })
+	}
+	if err == nil {
+		err = eintr(func() error { return rawFsync(fd) }) // a power cut must not leave an empty file behind the rename or link
+	}
+	if cerr := syscall.Close(fd); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		unlinkAt(dir, tmp)
+		return "", &fs.PathError{Op: "write", Path: w.rel, Err: err}
+	}
+	return tmp, nil
 }
 
 func (d *repoDir) appendIn(rel string, data []byte) error {
@@ -1707,8 +1887,270 @@ type pathHome struct {
 // findHome is step 1 of section 1 for the path p: from its deepest existing part up to the work
 // tree that holds it, then that tree's home. It starts no git process. A refused .hindsight
 // candidate stops the lookup and is the error, naming it.
+//
+// The walk stops where piece 1b's findRepoFrom stops: a file system boundary, a test-build
+// ceiling, a folder that cannot be read, and a folder holding HEAD, objects and refs. Unlike git,
+// it walks past a .git entry git would not count as a repo (an empty or garbage file, a link to
+// nothing), so a planted one leaves the files with the repo whose index tracks them. A work tree
+// with no home of its own goes on up to the next work tree, the outer candidate step 2 decides.
+// A refused candidate at the work tree itself is that tree's own home: openRepo's read of its
+// config names the refusal as it always has.
 func findHome(p string) (pathHome, error) {
-	return pathHome{}, nil
+	abs, err := resolveLink(p)
+	if err != nil {
+		return pathHome{path: p}, nil // a path that cannot be resolved is in no repo hs can open
+	}
+	h := pathHome{path: abs}
+	start := abs
+	for {
+		fi, err := os.Lstat(start)
+		if err == nil {
+			if !fi.IsDir() {
+				start = filepath.Dir(start)
+			}
+			break
+		}
+		if filepath.Dir(start) == start {
+			return h, nil
+		}
+		start = filepath.Dir(start)
+	}
+	ceil := ceilingDirs()
+	var dev uint64
+	for d := start; ; d = filepath.Dir(d) {
+		if d != start && ceil[d] {
+			return h, nil
+		}
+		fi, err := os.Lstat(d)
+		if err != nil {
+			return h, nil
+		}
+		n, ok := fileDevice(fi)
+		if !ok {
+			return h, nil
+		}
+		if d == start {
+			dev = n
+		} else if n != dev {
+			return h, nil
+		}
+		set, refused := hsCandidate(d)
+		if set || refused != nil {
+			h.noted = append(h.noted, d)
+		}
+		kind, gitDir := gitEntry(d)
+		switch {
+		case kind == gitUnreadable:
+			return h, nil
+		case kind == gitCounts && h.tree == "":
+			h.tree, h.treeID = d, idOfInfo(fi)
+			if err := h.borrow(gitDir); err != nil || h.way == borrowedHome {
+				return h, err
+			}
+			if set || refused != nil {
+				h.way, h.home, h.homeID = ownHome, d, h.treeID
+				return h, nil
+			}
+		case kind == gitCounts: // the next work tree above a tree with no home of its own
+			if refused != nil {
+				return h, refused
+			}
+			if set {
+				h.way, h.home, h.homeID = outerHome, d, idOfInfo(fi)
+			}
+			return h, nil
+		case refused != nil:
+			return h, refused
+		case holdsAll(d, "HEAD", "objects", "refs"):
+			return h, nil
+		}
+		if filepath.Dir(d) == d {
+			return h, nil
+		}
+	}
+}
+
+func idOfInfo(fi fs.FileInfo) fileID {
+	if st, ok := statOf(fi); ok {
+		return idOf(st)
+	}
+	return fileID{}
+}
+
+// hsCandidate judges d/.hindsight as piece 1d's findHindsightRoot did: set when it holds
+// config.toml, walked from / without following a link; any other answer than a missing file is
+// a refused candidate, named in the error.
+func hsCandidate(d string) (set bool, refused error) {
+	if _, err := os.Lstat(sub(d, ".hindsight")); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	_, err := statOutside(sub(d, ".hindsight/config.toml"))
+	var fr *fileRefused
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case errors.As(err, &fr):
+		return false, &fileRefused{tilde(fr.Rel), fr.Reason}
+	}
+	return false, err
+}
+
+// What a folder's .git entry is to step 1.
+const (
+	gitNone       = iota // no entry, or one git would not count: the walk goes on
+	gitUnreadable        // the entry cannot be looked at: the walk stops, as findRepoFrom's does
+	gitCounts            // git counts it as a repo: the folder is a work tree
+)
+
+// gitEntry judges d/.git by git's is_git_directory rule: a folder, or a file whose gitdir: line
+// names a folder, that holds HEAD, with objects and refs in it or in the folder its commondir
+// names. gitDir is that folder.
+func gitEntry(d string) (kind int, gitDir string) {
+	p := sub(d, ".git")
+	fi, err := os.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return gitNone, ""
+	case err != nil:
+		return gitUnreadable, ""
+	case fi.Mode()&fs.ModeSymlink != 0:
+		if fi, err = os.Stat(p); err != nil {
+			return gitNone, "" // a link to nothing
+		}
+		if fi.IsDir() && isGitDir(p) {
+			return gitCounts, p // piece 1b refuses the link in step 2
+		}
+		return gitNone, ""
+	case fi.IsDir():
+		if isGitDir(p) {
+			return gitCounts, p
+		}
+	case fi.Mode().IsRegular():
+		if g, err := readPathFile(p, d, "gitdir: "); err == nil && isGitDir(g) {
+			return gitCounts, g
+		}
+	}
+	return gitNone, ""
+}
+
+// isGitDir: g holds HEAD, and objects and refs are folders in g or in the folder its commondir names.
+func isGitDir(g string) bool {
+	if _, err := os.Lstat(sub(g, "HEAD")); err != nil {
+		return false
+	}
+	base := g
+	if _, err := os.Lstat(sub(g, "commondir")); err == nil {
+		cd, err := readPathFile(sub(g, "commondir"), g, "")
+		if err != nil {
+			return false
+		}
+		base = cd
+	}
+	for _, n := range []string{"objects", "refs"} {
+		if fi, err := os.Stat(sub(base, n)); err != nil || !fi.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// borrow makes h's work tree borrow its main checkout's home when the tree is a linked worktree
+// (its git folder g is <common>/worktrees/<id>, whose commondir names <common>), the common dir is
+// named .git beside a folder M that holds .hindsight/config.toml, and that repo is not bare. A
+// refused candidate at M is the error. A worktree of a bare repo, of a --separate-git-dir checkout
+// and of a submodule borrow nothing.
+func (h *pathHome) borrow(g string) error {
+	if _, err := os.Lstat(sub(g, "commondir")); err != nil || filepath.Base(filepath.Dir(g)) != "worktrees" {
+		return nil
+	}
+	common := filepath.Dir(filepath.Dir(g))
+	if cd, err := readPathFile(sub(g, "commondir"), g, ""); err != nil || !sameFile(cd, common) {
+		return nil
+	}
+	cfi, err := os.Lstat(common)
+	if err != nil || !cfi.IsDir() || filepath.Base(common) != ".git" || bareRepo(common) {
+		return nil
+	}
+	m := filepath.Dir(common)
+	set, refused := hsCandidate(m)
+	if refused != nil {
+		return refused
+	}
+	mfi, err := os.Lstat(m)
+	if !set || err != nil {
+		return nil
+	}
+	h.way, h.home, h.homeID = borrowedHome, m, idOfInfo(mfi)
+	h.common, h.commonID, h.worktree = common, idOfInfo(cfi), filepath.Base(g)
+	return nil
+}
+
+// bareRepo: the config in the git folder g sets core.bare to true, read as git reads a boolean
+// (includes are not followed). A config that cannot be read counts as bare, so nothing is borrowed.
+func bareRepo(g string) bool {
+	fd, _, err := openRegular(sub(g, "config"), syscall.O_RDONLY|syscall.O_NOFOLLOW, 1<<20)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	defer syscall.Close(fd)
+	b, err := io.ReadAll(&fileReader{fd: fd, left: 1 << 20})
+	if err != nil {
+		return true
+	}
+	return setsBare(string(b))
+}
+
+// setsBare reads core.bare from a git config's text: the last one in a [core] section wins.
+func setsBare(cfg string) bool {
+	bare, inCore := false, false
+	for _, line := range strings.Split(cfg, "\n") {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(s, "[") {
+			end := strings.IndexByte(s, ']')
+			if end < 0 {
+				inCore = false
+				continue
+			}
+			inCore = strings.EqualFold(strings.TrimSpace(s[1:end]), "core")
+			s = strings.TrimSpace(s[end+1:])
+		}
+		if !inCore {
+			continue
+		}
+		key, val, hasVal := strings.Cut(s, "=")
+		if !hasVal {
+			key, _, _ = strings.Cut(strings.NewReplacer(";", "#").Replace(key), "#")
+		}
+		if !strings.EqualFold(strings.TrimSpace(key), "bare") {
+			continue
+		}
+		bare = !hasVal || gitTrue(val)
+	}
+	return bare
+}
+
+// gitTrue is a git config boolean's value: true, yes, on or a number that is not 0, any case,
+// after its comment and quotes are dropped.
+func gitTrue(v string) bool {
+	quoted, end := false, len(v)
+	for i, c := range v {
+		if c == '"' {
+			quoted = !quoted
+		} else if !quoted && (c == '#' || c == ';') {
+			end = i
+			break
+		}
+	}
+	s := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(v[:end], `"`, "")))
+	if n, err := strconv.Atoi(s); err == nil {
+		return n != 0
+	}
+	return s == "true" || s == "yes" || s == "on"
 }
 
 // scannedRepo is one set-up work tree the scan found: its home, with tree the folder found and
@@ -1723,14 +2165,167 @@ type scannedRepo struct {
 // opened by handles from / with no git process. hook: the session-start hook's limits (30 ms, and
 // never from the user folder or a folder above it). stopped: a limit ended it before every folder
 // was seen.
+//
+// Each folder below f is opened from f's handle one part at a time, and each entry is judged by
+// fstatat without following: a link, a file or a FIFO is skipped, never opened, and so is a
+// folder on another device than f and one named like .git, .hindsight or node_modules. A folder
+// that is a repo (its .git counts, or it holds HEAD, objects and refs) is recorded and not
+// entered; it counts when step 1 finds it its own or a borrowed home. Each result's treeID is the
+// folder as fstatat showed it; openScanned requires the repo's top to be that same file.
 func scanRepos(f string, hook bool) (found []scannedRepo, stopped bool, err error) {
-	return nil, false, nil
+	if hook {
+		if home := homeDir(); home == "" || within(home, f) {
+			return nil, false, nil // never from the user folder or a folder above it
+		}
+	}
+	if scanStarted != nil {
+		scanStarted(f)
+	}
+	until := scanClock().Add(scanHookTime)
+	top, err := openPath(f)
+	if err != nil {
+		return nil, false, &fileRefused{tilde(f), reasonOpen(err)}
+	}
+	defer syscall.Close(top)
+	var st syscall.Stat_t
+	if err := fstat(top, &st); err != nil {
+		return nil, false, &fileRefused{tilde(f), reasonOpen(err)}
+	}
+	dev, ok := fileDevice(&statInfo{f, st})
+	if !ok {
+		return nil, false, &fileRefused{tilde(f), reasonOpen(syscall.EINVAL)}
+	}
+	type folder struct {
+		parts []string
+		level int
+	}
+	queue := []folder{{nil, 0}}
+	seen := map[fileID]bool{}
+	for opened := 0; len(queue) > 0; opened++ {
+		if opened >= scanMax || cancelled() || hook && !scanClock().Before(until) {
+			return found, true, nil
+		}
+		q := queue[0]
+		queue = queue[1:]
+		fd := top
+		if len(q.parts) > 0 {
+			if fd, err = openParts(top, q.parts); err != nil {
+				continue // changed or unreadable since its parent was listed: not looked into
+			}
+		}
+		names, err := readNames(fd)
+		if err != nil {
+			if fd != top {
+				syscall.Close(fd)
+			}
+			continue
+		}
+		dir := f
+		for _, p := range q.parts {
+			dir = sub(dir, p)
+		}
+		for _, n := range names {
+			if hook && !scanClock().Before(until) {
+				if fd != top {
+					syscall.Close(fd)
+				}
+				return found, true, nil
+			}
+			if likeGit(n) || likeName(n, ".hindsight", "node_modules") {
+				continue
+			}
+			var cst syscall.Stat_t
+			if statAt(fd, n, &cst) != nil || !isDirStat(&cst) {
+				continue
+			}
+			if d, ok := fileDevice(&statInfo{n, cst}); !ok || d != dev {
+				continue
+			}
+			child, id := sub(dir, n), idOf(&cst)
+			if kind, _ := gitEntry(child); kind == gitCounts || holdsAll(child, "HEAD", "objects", "refs") {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				h, err := findHome(child)
+				switch {
+				case err != nil:
+					found = append(found, scannedRepo{pathHome{path: child, tree: child, treeID: id}, err})
+				case h.tree == child && h.treeID == id && (h.way == ownHome || h.way == borrowedHome):
+					found = append(found, scannedRepo{pathHome: h})
+				}
+				continue
+			} else if kind == gitUnreadable {
+				continue
+			}
+			if q.level+1 < scanLevels {
+				queue = append(queue, folder{append(slices.Clip(q.parts), n), q.level + 1})
+			}
+		}
+		if fd != top {
+			syscall.Close(fd)
+		}
+	}
+	return found, false, nil
+}
+
+// The scan's limits (section 4 of docs/specs/workspace.md): folders below the start that are
+// judged, folders opened and listed, and the session-start hook's time.
+const (
+	scanLevels   = 3
+	scanMax      = 2000
+	scanHookTime = 30 * time.Millisecond
+)
+
+// Test seams.
+var (
+	scanStarted func(f string) // each scan scanRepos starts; nil in production
+	scanClock   = time.Now     // the clock of the session-start hook's 30 ms
+)
+
+// readNames lists the open folder fd by name, sorted in byte order.
+func readNames(fd int) ([]string, error) {
+	lfd, err := openAt(fd, ".", dirFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	syscall.SetNonblock(lfd, false) // so os.NewFile reads it as a plain folder
+	f := os.NewFile(uintptr(lfd), ".")
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // lessonCount is the number of lessons in h's home, from a listing of its .hindsight/lessons/ with
 // no git process (section 2, session start at a folder with no home).
 func lessonCount(h pathHome) (int, error) {
-	return 0, nil
+	if h.home == "" {
+		return 0, nil
+	}
+	p := sub(h.home, ".hindsight/lessons")
+	fd, err := openPath(p)
+	if err == syscall.ENOENT {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, &fileRefused{tilde(p), reasonOpen(err)}
+	}
+	defer syscall.Close(fd)
+	names, err := readNames(fd)
+	if err != nil {
+		return 0, &fileRefused{tilde(p), reasonOpen(err)}
+	}
+	n := 0
+	for _, name := range names {
+		if strings.HasPrefix(name, "L-") && strings.HasSuffix(name, ".md") {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // systemLink is the target of the link at p when it is a system alias, as macOS /var and /tmp are:
@@ -2041,14 +2636,103 @@ func statHome(k homeKind, rel string) (fs.FileInfo, error) {
 // appendHome appends data to the home file rel of kind k: made 0600 when missing, opened with
 // O_APPEND, and flock held around the write, as withLog holds a repo log, since parallel hooks
 // append at once (section 2 of docs/specs/workspace.md, the session record).
+//
+// Missing folders are made 0700. The file is never reached through a link at its name, never a
+// FIFO waited on, and must have one name, since an append writes through every name of a file.
 func appendHome(k homeKind, rel string, data []byte) error {
-	return &fileRefused{rel, reasonOpen(errors.ErrUnsupported)}
+	p, ok := homePath(k, rel)
+	if !ok || rel == "" {
+		return errNoHome
+	}
+	fd, err := func() (int, error) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if err := memoryStopped(); err != nil {
+			return -1, err
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return -1, err
+		}
+		var fd int
+		err := eintr(func() (err error) {
+			fd, err = syscall.Open(p, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
+			return
+		})
+		switch {
+		case err == syscall.ELOOP:
+			return -1, &fileRefused{p, reasonLink}
+		case err != nil:
+			return -1, &fs.PathError{Op: "create", Path: p, Err: err}
+		}
+		var st syscall.Stat_t
+		switch err = fstat(fd, &st); {
+		case err != nil:
+			err = &fileRefused{p, reasonOpen(err)}
+		case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
+			err = &fileRefused{p, reasonNotRegular}
+		case st.Nlink != 1:
+			err = &fileRefused{p, reasonHardLink}
+		}
+		if err != nil {
+			syscall.Close(fd)
+			return -1, err
+		}
+		syscall.Fchmod(fd, 0o600)
+		return fd, nil
+	}()
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd) // the close drops the lock
+	if err := lockLog(fd); err != nil {
+		return &fs.PathError{Op: "lock", Path: p, Err: err}
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	if err := writeAll(fd, data); err != nil {
+		return &fs.PathError{Op: "write", Path: p, Err: err}
+	}
+	return nil
 }
 
 // listHome lists the home folder rel of kind k by name, each entry as fstatat shows it, a link
-// itself, as listIn lists a repo folder.
+// itself, as listIn lists a repo folder. Links on the way to the folder are followed: the
+// person's own folders, as readHome reads them. A missing folder is fs.ErrNotExist.
 func listHome(k homeKind, rel string) ([]fs.DirEntry, error) {
-	return nil, nil
+	p, ok := homePath(k, rel)
+	if !ok {
+		return nil, errNoHome
+	}
+	var fd int
+	err := eintr(func() (err error) {
+		fd, err = syscall.Open(p, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+		return
+	})
+	switch {
+	case err == syscall.ENOENT:
+		return nil, notExist(p)
+	case err != nil:
+		return nil, &fileRefused{p, reasonOpen(err)}
+	}
+	defer syscall.Close(fd)
+	names, err := readNames(fd)
+	if err != nil {
+		return nil, &fileRefused{p, reasonOpen(err)}
+	}
+	out := make([]fs.DirEntry, 0, len(names))
+	for _, n := range names {
+		var st syscall.Stat_t
+		if err := statAt(fd, n, &st); err == syscall.ENOENT {
+			continue // removed while listed
+		} else if err != nil {
+			return nil, &fileRefused{p, reasonOpen(err)}
+		}
+		out = append(out, dirEntry{&statInfo{n, st}})
+	}
+	return out, nil
 }
 
 // openOutside opens a file outside every repo that the agent names, such as its transcript: a

@@ -224,11 +224,11 @@ func (r *Repo) saveLesson(l *Lesson) error {
 	if l.Path == "" {
 		l.Path = r.dir("lessons", l.ID+".md")
 	}
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return err
 	}
-	return d.writeIn(filepath.ToSlash(relTo(r.Root, l.Path)), l.Marshal(), 0o644, noLinks)
+	return d.writeIn(filepath.ToSlash(relTo(r.home(), l.Path)), l.Marshal(), 0o644, noLinks)
 }
 
 // repoWriteErr is a failed write of a repo file (a lesson, what hs init makes): every error of the
@@ -252,12 +252,12 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	if err != nil {
 		return nil, err
 	}
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range files {
-		rel := filepath.ToSlash(relTo(r.Root, p))
+		rel := filepath.ToSlash(relTo(r.home(), p))
 		data, err := d.readIn(rel, 256<<10, noLinks)
 		if err != nil {
 			return nil, err
@@ -279,7 +279,7 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 // nothing. A missing folder holds no lessons; any other listing error is returned, so a file at
 // .hindsight/lessons cannot turn every check off.
 func (r *Repo) lessonFiles() ([]string, error) {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return nil, err
 	}

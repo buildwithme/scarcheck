@@ -58,8 +58,16 @@ type Repo struct {
 	Cfg  Config
 }
 
+// home is the folder that holds .hindsight/: Home, or Root for a Repo made without one.
+func (r *Repo) home() string {
+	if r.Home != "" {
+		return r.Home
+	}
+	return r.Root
+}
+
 func (r *Repo) dir(parts ...string) string {
-	return filepath.Join(append([]string{r.Root, ".hindsight"}, parts...)...)
+	return filepath.Join(append([]string{r.home(), ".hindsight"}, parts...)...)
 }
 
 // git runs one call through the runner (gitx.go) and trims the trailing newlines.
@@ -98,14 +106,51 @@ func repoRoot(dir string) (string, *HSError) {
 	return root, nil
 }
 
-// openRepo finds the git root and its .hindsight folder and loads config.
+// openRepo finds the work tree that holds dir and its Hindsight home (section 1 of
+// docs/specs/workspace.md), runs piece 1b's check there, and loads the home's config. A folder in
+// no set-up repo starts no git process.
 func openRepo(dir string) (*Repo, *HSError) {
-	root, herr := repoRoot(dir)
-	if herr != nil {
-		return nil, herr
+	h, err := findHome(dir)
+	if err != nil {
+		return nil, refusalErr("HS030", "", err)
 	}
-	r := &Repo{Root: root, Home: root, Cfg: defaultConfig()}
-	d, err := r.files()
+	switch {
+	case h.tree == "":
+		return nil, rootFix(errNotGit(dir), dir)
+	case h.way == noHome:
+		return nil, rootFix(notSetUp(h.tree), dir)
+	}
+	// The walk from dir finds the same top unless a .git that step 1 walks past is on the way;
+	// then the check runs at the work tree itself.
+	root, herr := repoRoot(dir)
+	if herr != nil || !sameFile(root, h.tree) {
+		if root, herr = repoRoot(h.tree); herr != nil {
+			return nil, herr
+		}
+	}
+	home := root
+	switch h.way {
+	case outerHome:
+		// Step 2: the outer repo's index tracks the path, so its lessons judge it there.
+		if root, herr = repoRoot(h.home); herr != nil {
+			return nil, herr
+		}
+		out, err := git(root, "ls-files", "-z", "--", filepath.ToSlash(relTo(root, h.path)))
+		if herr := gitHSError(err); herr != nil {
+			return nil, herr
+		}
+		if out == "" {
+			return nil, rootFix(notSetUp(h.tree), dir)
+		}
+		home = root
+	case borrowedHome:
+		if err := (&Repo{Root: root}).checkBorrowed(h); err != nil {
+			return nil, refusalErr("HS002", "", err)
+		}
+		home = h.home
+	}
+	r := &Repo{Root: root, Home: home, Cfg: defaultConfig()}
+	d, err := r.homeFiles()
 	if err != nil {
 		return nil, refusalErr("HS030", ".hindsight/config.toml", err)
 	}
@@ -117,9 +162,7 @@ func openRepo(dir string) (*Repo, *HSError) {
 		b, err := d.readIn(".hindsight/"+f, 256<<10, noLinks)
 		switch {
 		case f == "config.toml" && errors.Is(err, fs.ErrNotExist):
-			return nil, &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
-				Why: "There is no .hindsight/ in " + visible(tilde(root)) + ".",
-				Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
+			return nil, rootFix(notSetUp(home), dir)
 		case errors.Is(err, fs.ErrNotExist):
 			continue
 		case err != nil:
@@ -130,9 +173,155 @@ func openRepo(dir string) (*Repo, *HSError) {
 			return nil, herr
 		}
 	}
-	// agent_allow is a team decision: only the committed file, where a change shows in review, sets it.
-	// An untracked config.local.toml (which an agent could write) cannot turn it on.
-	r.Cfg.Guards.AgentAllow = agentAllow
+	// agent_allow is a team decision: only the committed file, where a change shows in review, sets
+	// it. An untracked config.local.toml (which an agent could write) cannot turn it on, nor can a
+	// config.toml git does not track at HEAD or that differs from HEAD, nor a borrowed home's.
+	r.Cfg.Guards.AgentAllow = agentAllow && h.way != borrowedHome && configAtHead(r.Root)
+	if h.way == borrowedHome {
+		warnUnusedHome(h)
+	}
+	return r, nil
+}
+
+// notSetUp is HS003 for the work tree root.
+func notSetUp(root string) *HSError {
+	return &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
+		Why: "There is no .hindsight/ in " + visible(tilde(root)) + ".",
+		Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
+}
+
+// gitHSError is a runner error as the command's error: the runner's own HSError, or HS002 naming it.
+func gitHSError(err error) *HSError {
+	var herr *HSError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &herr):
+		return herr
+	}
+	return refuseRepo(err.Error())
+}
+
+// configAtHead: git tracks .hindsight/config.toml at HEAD in the work tree root and the file there
+// is unchanged from HEAD. A git call that fails says no.
+func configAtHead(root string) bool {
+	const cfg = ".hindsight/config.toml"
+	if out, err := git(root, "ls-tree", "-z", "HEAD", "--", cfg); err != nil || out == "" {
+		return false
+	}
+	out, err := git(root, "diff", "--name-only", "-z", "HEAD")
+	return err == nil && !slices.Contains(zsplit(out), cfg)
+}
+
+// typedLine is the typed command line without a typed -C, and typedWarn warns as UI.Warn does;
+// run() sets both for a typed command and leaves them nil in a hook. The error at a folder with
+// no home builds its Fix lines from typedLine; typedWarn says what openRepo finds once per process.
+var (
+	typedLine []string
+	typedWarn func(headline, why string)
+)
+
+var (
+	unusedMu     sync.Mutex
+	unusedWarned = map[string]bool{}
+)
+
+// warnUnusedHome warns a typed command once per worktree that its own .hindsight, tracked or not,
+// is not used: nothing written or committed in a worktree replaces its main checkout's lessons.
+func warnUnusedHome(h pathHome) {
+	if typedWarn == nil {
+		return
+	}
+	if _, err := statOutside(sub(h.tree, ".hindsight")); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	unusedMu.Lock()
+	seen := unusedWarned[h.tree]
+	unusedWarned[h.tree] = true
+	unusedMu.Unlock()
+	if !seen {
+		typedWarn(visible(tilde(h.tree))+"/.hindsight is not used: this worktree uses "+visible(tilde(h.home))+"/.hindsight",
+			"A worktree uses its main checkout's lessons and config; change them there.")
+	}
+}
+
+// rootMax is how many set-up repos the error at a folder with no home lists in its Fix.
+const rootMax = 5
+
+// rootFix gives the error at a folder with no home (HS003, or HS002 outside git) a Fix that lists
+// up to 5 set-up repos below dir, one hs -C line each, then how many more; the code and exit stay.
+// With no typed line (a hook), under --staged, or with no set-up repo below, no Fix changes, and
+// under --staged no scan runs.
+func rootFix(herr *HSError, dir string) *HSError {
+	if typedLine == nil || slices.Contains(typedLine, "--staged") {
+		return herr
+	}
+	f, err := resolveLink(dir)
+	if err != nil {
+		return herr
+	}
+	found, stopped, err := scanRepos(f, false)
+	if stopped && typedWarn != nil {
+		typedWarn(fmt.Sprintf("Stopped looking for repos after %d folders; run it in a smaller folder", scanMax), "")
+	}
+	var fix []string
+	n := 0
+	for _, s := range found {
+		if s.err != nil {
+			continue
+		}
+		if n++; n <= rootMax {
+			fix = append(fix, fixLine(s.tree, typedLine))
+		}
+	}
+	if err != nil || n == 0 {
+		return herr
+	}
+	if n > rootMax {
+		fix = append(fix, fmt.Sprintf("and %d more", n-rootMax))
+	}
+	out := *herr
+	out.Fix = fix
+	return &out
+}
+
+// fixLine is a Fix line that runs line in the repo at p: hs -C <p> and line, each argument quoted
+// with shQuote, the whole shown through visibleSource. p is relative to the working folder when it
+// is below it. A path visible would escape gets no runnable line: it is named, with a cd there.
+func fixLine(p string, line []string) string {
+	if wd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(realPath(wd), p); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			p = rel
+		}
+	}
+	if visible(p) != p {
+		return "cd to " + visible(p) + " and run the command there"
+	}
+	parts := []string{"hs", "-C", shQuote(p)}
+	for _, a := range line {
+		parts = append(parts, shQuote(a))
+	}
+	return visibleSource(strings.Join(parts, " "))
+}
+
+// openScanned opens a repo the scan found. Its folder must still be the one the scan saw, before
+// openRepo and as the top openRepo opened, so a folder swapped after the scan is refused (HS002)
+// and never opened under the scanned name.
+func openScanned(s scannedRepo) (*Repo, *HSError) {
+	if s.err != nil {
+		return nil, refusalErr("HS030", "", s.err)
+	}
+	changed := refuseRepo(tilde(s.tree) + " changed after Hindsight found it")
+	if h, err := findHome(s.tree); err != nil || h.tree != s.tree || h.treeID != s.treeID {
+		return nil, changed
+	}
+	r, herr := openRepo(s.tree)
+	if herr != nil {
+		return nil, herr
+	}
+	if id, err := r.topID(); err != nil || id != s.treeID {
+		return nil, changed
+	}
 	return r, nil
 }
 
@@ -328,7 +517,7 @@ func appendJSONL(r *Repo, rel string, v any) error {
 	if err := memoryStopped(); err != nil {
 		return err
 	}
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return err
 	}
@@ -339,7 +528,7 @@ func appendJSONL(r *Repo, rel string, v any) error {
 // ensureDir creates rel with noLinks, 0700; under .hindsight/state it also drops a "*" .gitignore
 // at the state root. When both are there it makes nothing; after a memory stop it refuses.
 func ensureDir(r *Repo, rel string) error {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return err
 	}
@@ -349,7 +538,7 @@ func ensureDir(r *Repo, rel string) error {
 // readJSONL calls fn for each line that decodes; bad lines are skipped. A refused file reads as
 // empty, with a warning in a typed command; it is read up to its size at the open.
 func readJSONL[T any](r *Repo, rel string, fn func(T)) {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return
 	}
@@ -676,7 +865,7 @@ func short(sha string) string {
 // sync.json that is there but refused stops the caller, since a number could be used twice; its
 // error names that file.
 func nextLessonNumber(r *Repo) (int, error) {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return 0, withRel(".hindsight/lessons", err)
 	}

@@ -73,8 +73,27 @@ func TestLocalConfigCannotAllowAgents(t *testing.T) {
 	}
 	tr.write(".hindsight/config.toml", strings.Replace(tr.read(".hindsight/config.toml"), "agent_allow = false", "agent_allow = true", 1))
 	os.Remove(filepath.Join(tr.root, ".hindsight/config.local.toml"))
+	// An uncommitted config.toml is a file an agent could have written: it cannot turn it on.
+	if tr.repo().Cfg.Guards.AgentAllow {
+		t.Fatal("an uncommitted config.toml turned agent_allow on")
+	}
+	if code, _ := preToolUse(tr, "Bash", bashInput("HS_ALLOW=L-001 npm i")); code != 2 {
+		t.Fatal("HS_ALLOW allowed through an uncommitted config.toml")
+	}
+	tr.git("add", ".hindsight/config.toml")
+	if tr.repo().Cfg.Guards.AgentAllow {
+		t.Fatal("a staged config.toml turned agent_allow on")
+	}
+	tr.git("commit", "-qm", "allow agents")
 	if !tr.repo().Cfg.Guards.AgentAllow {
 		t.Fatal("the committed config must still set agent_allow")
+	}
+	if code, se := preToolUse(tr, "Bash", bashInput("HS_ALLOW=L-001 npm i")); code != 0 {
+		t.Fatalf("HS_ALLOW refused with agent_allow committed: exit %d %s", code, se)
+	}
+	tr.write(".hindsight/config.toml", tr.read(".hindsight/config.toml")+"# changed\n")
+	if tr.repo().Cfg.Guards.AgentAllow {
+		t.Fatal("a config.toml changed since HEAD turned agent_allow on")
 	}
 }
 
