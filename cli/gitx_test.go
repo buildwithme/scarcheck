@@ -270,7 +270,8 @@ func processGone(pid int) bool {
 
 // trustedDir is a fresh folder whose whole path passes the runner's ownership walk, for fake
 // git binaries: a TMPDIR under the world-writable /private/tmp fails it. It tries the test home,
-// macOS's per-user temp folder, then the package folder; never the real home.
+// macOS's per-user temp folder, the package folder, then the folder above the test home, TMPDIR
+// and the folder above it; never the real home or /.
 func trustedDir(t *testing.T) string {
 	t.Helper()
 	bases := []string{os.Getenv("HOME")}
@@ -280,9 +281,16 @@ func trustedDir(t *testing.T) string {
 	if wd, err := os.Getwd(); err == nil {
 		bases = append(bases, wd)
 	}
+	// Under umask 002 the test home and a test's TMPDIR are group-writable; their 0700 parents pass.
+	tmp := filepath.Clean(os.TempDir())
+	bases = append(bases, filepath.Dir(os.Getenv("HOME")), tmp, filepath.Dir(tmp))
+	var realHome string
+	if u, err := user.Current(); err == nil {
+		realHome, _ = filepath.EvalSymlinks(u.HomeDir)
+	}
 	for _, base := range bases {
 		base, err := filepath.EvalSymlinks(base)
-		if err != nil || !ownedPath(base) {
+		if err != nil || base == "/" || base == realHome || !ownedPath(base) {
 			continue
 		}
 		dir, err := os.MkdirTemp(base, ".hs-test-")
@@ -390,34 +398,51 @@ func fakeRepo(t *testing.T) string {
 // as "pid cwd".
 func gitCwds(t *testing.T, roots ...string) []string {
 	t.Helper()
-	lsof, err := exec.LookPath("lsof")
-	if err != nil {
-		lsof = "/usr/sbin/lsof"
-	}
-	if _, err := os.Stat(lsof); err != nil {
-		t.Fatal("no lsof, so the test cannot see a git process left behind")
-	}
-	out, err := exec.Command(lsof, "-a", "-c", "git", "-d", "cwd", "-Fpn").Output()
-	if err != nil && len(out) == 0 {
-		return nil // lsof exits 1 when no process matches
-	}
 	var real []string
 	for _, r := range roots {
 		if p, err := filepath.EvalSymlinks(r); err == nil {
 			real = append(real, p)
 		}
 	}
+	under := func(p string) bool {
+		return slices.ContainsFunc(real, func(r string) bool { return p == r || strings.HasPrefix(p, r+"/") })
+	}
 	var found []string
+	lsof, err := exec.LookPath("lsof")
+	if err != nil {
+		lsof = "/usr/sbin/lsof"
+	}
+	if _, err := os.Stat(lsof); err != nil {
+		if runtime.GOOS != "linux" {
+			t.Fatal("no lsof, so the test cannot see a git process left behind")
+		}
+		// Linux images often lack lsof; /proc names each process and its working folder.
+		ents, err := os.ReadDir("/proc")
+		if err != nil {
+			t.Fatalf("no lsof and no /proc, so the test cannot see a git process left behind: %v", err)
+		}
+		for _, e := range ents {
+			if _, err := strconv.Atoi(e.Name()); err != nil {
+				continue
+			}
+			comm, _ := os.ReadFile(filepath.Join("/proc", e.Name(), "comm"))
+			cwd, err := os.Readlink(filepath.Join("/proc", e.Name(), "cwd"))
+			if strings.HasPrefix(string(comm), "git") && err == nil && under(cwd) {
+				found = append(found, e.Name()+" "+cwd)
+			}
+		}
+		return found
+	}
+	out, err := exec.Command(lsof, "-a", "-c", "git", "-d", "cwd", "-Fpn").Output()
+	if err != nil && len(out) == 0 {
+		return nil // lsof exits 1 when no process matches
+	}
 	pid := ""
 	for _, ln := range strings.Split(string(out), "\n") {
 		if p, ok := strings.CutPrefix(ln, "p"); ok {
 			pid = p
-		} else if p, ok := strings.CutPrefix(ln, "n"); ok {
-			for _, r := range real {
-				if p == r || strings.HasPrefix(p, r+"/") {
-					found = append(found, pid+" "+p)
-				}
-			}
+		} else if p, ok := strings.CutPrefix(ln, "n"); ok && under(p) {
+			found = append(found, pid+" "+p)
 		}
 	}
 	return found
@@ -581,8 +606,13 @@ func TestRepoConfigRunsNothing(t *testing.T) {
 	}
 	// x-smudge is left out: none of these commands checks a file out. The runner part still
 	// requires it unwritten.
-	for _, m := range []string{"x-clean", "y", "ab", "up", "z", "w", "fsmonitor", "ext", "textconv", "diffcmd", "gpg", "hook", "hookspath", "sub-s",
-		"cfghook-local", "cfghook-include", "cfghook-global"} {
+	ran := []string{"x-clean", "y", "ab", "up", "z", "w", "fsmonitor", "ext", "textconv", "diffcmd", "gpg", "hook", "hookspath", "sub-s"}
+	if gitAtLeast(t, f, 2, 54) {
+		ran = append(ran, "cfghook-local", "cfghook-include", "cfghook-global")
+	} else {
+		t.Logf("config hooks not controlled: %s has no hook.<name>.command (git 2.54)", f.git(tmp, "version"))
+	}
+	for _, m := range ran {
 		if !written[m] {
 			t.Errorf("positive control: plain git never ran %s, so the fixture proves nothing for it", m)
 		}
@@ -710,6 +740,7 @@ func TestGitNeverLazyFetches(t *testing.T) {
 	tr.git("config", "remote.origin.promisor", "true")
 	cmd := exec.Command("git", "hash-object", "--stdin")
 	cmd.Stdin = strings.NewReader("import m from \"moment\"\n")
+	cmd.Dir = tr.root
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
@@ -1150,6 +1181,9 @@ func TestGitDeadline(t *testing.T) {
 		t.Fatal("positive control: plain git ls-files finished with a FIFO exclude file")
 	case <-time.After(3 * time.Second):
 	}
+	if left := gitCwds(t, dir); !slices.ContainsFunc(left, func(l string) bool { return strings.HasPrefix(l, strconv.Itoa(plain.Process.Pid)+" ") }) {
+		t.Errorf("gitCwds %v misses the waiting plain git %d, so it proves nothing below", left, plain.Process.Pid)
+	}
 	plain.Process.Kill()
 	<-done
 
@@ -1379,7 +1413,11 @@ func TestGitBinarySearch(t *testing.T) {
 	os.Chmod(filepath.Dir(group), 0o775)
 	// A new folder takes its parent's group; the case needs one that may not write.
 	if fi, _ := os.Stat(filepath.Dir(group)); groupMayWrite(fi.Sys().(*syscall.Stat_t).Gid, runtime.GOOS) {
-		if gid := os.Getgid(); groupMayWrite(uint32(gid), runtime.GOOS) {
+		gid := os.Getgid()
+		if groupMayWrite(uint32(gid), runtime.GOOS) && os.Geteuid() == 0 {
+			gid = 1 // root may give the folder any group, and 1 is neither wheel nor admin
+		}
+		if groupMayWrite(uint32(gid), runtime.GOOS) {
 			t.Fatalf("both the folder's group and yours (%d) are wheel or admin, so the group case cannot be built", gid)
 		} else if err := os.Chown(filepath.Dir(group), -1, gid); err != nil {
 			t.Fatal(err)

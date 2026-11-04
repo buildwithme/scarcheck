@@ -890,3 +890,51 @@ func TestFillNeverWritesThroughALink(t *testing.T) {
 	}
 	leftInBox(t, "a planted link", box)
 }
+
+// Check 9 of docs/specs/hands-off-p1d-repo-files.md: a name is folded as APFS does, ligatures, ß, long s and the Kelvin sign included.
+func TestFoldNameAsTheDisk(t *testing.T) {
+	for _, c := range [][2]string{{"conﬁg", "config"}, {"hooKs", "hooks"}, {".hindſight", ".hindsight"}, {"straße", "strasse"},
+		{"STRAẞE", "strasse"}, {"ﬀﬂﬃﬄﬅﬆ", "fffl" + "ffiffl" + "stst"}, {".HINDSIGHT. :x", ".hindsight"}} {
+		if !likeName(c[0], c[1]) {
+			t.Errorf("%q is not taken as %q", c[0], c[1])
+		}
+	}
+	for _, c := range [][2]string{{"configs", "config"}, {"hook", "hooks"}, {".hindsigh", ".hindsight"}, {"strase", "strasse"}, {"x.git", ".git"}} {
+		if likeName(c[0], c[1]) {
+			t.Errorf("%q is taken as %q", c[0], c[1])
+		}
+	}
+}
+
+// Check 9: a link to a missing conﬁg is refused as a link to a missing config is, on any disk.
+func TestFillRefusesALinkToALigatureMarker(t *testing.T) {
+	d := t.TempDir()
+	putFile(t, filepath.Join(d, "A"), "")
+	putFile(t, filepath.Join(d, "conﬁg"), "")
+	_, caseErr := os.Lstat(filepath.Join(d, "a"))
+	if _, err := os.Lstat(filepath.Join(d, "config")); err != nil {
+		// Positive control: APFS that ignores case takes conﬁg as config.
+		if runtime.GOOS == "darwin" && caseErr == nil {
+			t.Errorf("this disk ignores case but keeps conﬁg and config apart")
+		} else {
+			t.Logf("this disk keeps conﬁg and config apart")
+		}
+	}
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	box, _ := fillBox(t)
+	for _, target := range []string{"config", "conﬁg"} {
+		fl, err := fillTree(dir, f.commitOf(dir, tfile{"README.md", "100644", "r\n"}, tfile{"x", "120000", target}))
+		if err != nil {
+			t.Fatalf("x -> %s: %v", target, err)
+		}
+		if !slices.Equal(fl.skips.links, []string{"x"}) {
+			t.Errorf("x -> %s: listed %q, want [x]", target, fl.skips.links)
+		}
+		if _, err := os.Lstat(filepath.Join(fl.dir, "x")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("x -> %s: the refused link is in the fill (%v)", target, err)
+		}
+		fl.done()
+		leftInBox(t, "x -> "+target, box)
+	}
+}

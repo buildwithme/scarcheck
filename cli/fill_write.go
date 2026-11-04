@@ -163,8 +163,16 @@ func likeGit(part string) bool { return likeName(part, ".git", "git~1") }
 func likeName(part string, names ...string) bool {
 	p := foldName(part)
 	for _, pre := range names {
-		if rest, ok := strings.CutPrefix(p, pre); ok {
-			rest = strings.TrimLeft(rest, ". ")
+		n := 0
+		for range utf8.RuneCountInString(pre) {
+			if n == len(p) {
+				break
+			}
+			_, w := utf8.DecodeRuneInString(p[n:])
+			n += w
+		}
+		if strings.EqualFold(p[:n], pre) {
+			rest := strings.TrimLeft(p[n:], ". ")
 			if rest == "" || rest[0] == ':' {
 				return true
 			}
@@ -173,22 +181,20 @@ func likeName(part string, names ...string) bool {
 	return false
 }
 
-// foldName drops the characters HFS+ ignores in names and lowers ASCII letters only; other bytes stay as they are.
+// nameLetters are the characters a disk that ignores case takes as more than one letter, which strings.EqualFold leaves apart.
+var nameLetters = strings.NewReplacer("ß", "ss", "ẞ", "ss", "ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
+
+// foldName drops the characters HFS+ ignores in names and spells out ß and the Latin ligatures; compare its results with strings.EqualFold.
 func foldName(part string) string {
 	b := make([]byte, 0, len(part))
 	for i := 0; i < len(part); {
 		r, n := utf8.DecodeRuneInString(part[i:])
 		if !(r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff) {
-			for _, c := range []byte(part[i : i+n]) {
-				if c >= 'A' && c <= 'Z' {
-					c += 'a' - 'A'
-				}
-				b = append(b, c)
-			}
+			b = append(b, part[i:i+n]...)
 		}
 		i += n
 	}
-	return string(b)
+	return nameLetters.Replace(string(b))
 }
 
 // writeFill makes wt, opens the root on it, then writes folders (links' folders too), files and submodules; the links come later.
