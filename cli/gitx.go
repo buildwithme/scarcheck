@@ -29,13 +29,14 @@ import (
 )
 
 const (
-	gitCallTimeout = 10 * time.Second // each call outside a hook run
-	hookGitBudget  = 2 * time.Second  // all git calls of one hs hook run together
-	maxConfigNames = 256              // filter drivers and config hooks together; more would grow the environment past what macOS allows
+	hookGitBudget  = 2 * time.Second                      // all git calls of one hs hook run together
+	hookRunLimit   = hookGitBudget + 500*time.Millisecond // a whole hs hook run, on the same clock (the hook timer, hooks.go)
+	maxConfigNames = 256                                  // filter drivers and config hooks together; more would grow the environment past what macOS allows
 )
 
 // Test seams: production code never changes them.
 var (
+	gitCallTimeout      = 10 * time.Second // each call outside a hook run
 	gitBatchTimeout     = 60 * time.Second // the batch reader outside a hook run
 	gitOutCap           = 64 << 20         // stdout per call, and per object for the batch reader
 	gitSmallOutCap      = 64 << 10         // stdout of the calls that print a line or a few (gitOutCapFor)
@@ -51,15 +52,38 @@ var (
 	gitModeMu    sync.Mutex
 	hookDeadline time.Time // zero outside a hook run
 	hookPaused   bool      // git is being looked up: the hook's clock stands still
+	gitStruck    bool      // a git call on a repo was stopped at its deadline (strikeGit)
 )
 
 // setHookRun starts (or ends) a hook run: from now, all git calls together get hookGitBudget.
+// Either way a strike is gone, so each run starts clean.
 func setHookRun(on bool) {
 	gitModeMu.Lock()
 	defer gitModeMu.Unlock()
-	hookDeadline, hookPaused = time.Time{}, false
+	hookDeadline, hookPaused, gitStruck = time.Time{}, false, false
 	if on {
 		hookDeadline = time.Now().Add(hookGitBudget)
+	}
+}
+
+// waitHookEnd returns true once a hook run's hookRunLimit is up, on the clock its git runs on,
+// which stands still while git is looked up. It returns false once the run is over.
+func waitHookEnd() bool {
+	for {
+		gitModeMu.Lock()
+		git, paused := hookDeadline, hookPaused
+		gitModeMu.Unlock()
+		if git.IsZero() {
+			return false
+		}
+		left := time.Until(git.Add(hookRunLimit - hookGitBudget))
+		switch {
+		case paused:
+			left = 10 * time.Millisecond
+		case left <= 0:
+			return true
+		}
+		time.Sleep(left)
 	}
 }
 
@@ -117,6 +141,32 @@ func gitTimeErr(name string, batch bool) *HSError {
 		d = gitBatchTimeout
 	}
 	return gitStopped(name, fmt.Sprintf("git took longer than %g s", d.Seconds()))
+}
+
+const gitStrikeWhy = "Hindsight runs no more git in this repo until the command ends."
+
+// strikeGit is one strike: herr, the error of a git call on a repo stopped at its deadline, sets
+// it and says so. From then on every git call on a repo in this process fails at once
+// (gitRepo.usable), so a repo that makes git wait costs one deadline, not one per call.
+func strikeGit(herr *HSError) *HSError {
+	gitModeMu.Lock()
+	gitStruck = true
+	gitModeMu.Unlock()
+	herr.Why += "\n" + gitStrikeWhy
+	return herr
+}
+
+// gitStrikeErr is HS002 for a git call on a repo after the strike; it starts no process.
+func gitStrikeErr() *HSError {
+	herr := gitStopped("", "an earlier git call ran out of time")
+	herr.Why = gitStrikeWhy
+	return herr
+}
+
+func struck() bool {
+	gitModeMu.Lock()
+	defer gitModeMu.Unlock()
+	return gitStruck
 }
 
 func gitSizeErr(name string, limit int) *HSError {
@@ -379,10 +429,14 @@ type gitRepo struct {
 }
 
 // usable is the check before every git process in a repo: no call there was killed for memory,
-// and <top>/.git is still the entry Go checked.
+// no call on a repo was stopped at its deadline (the strike), and <top>/.git is still the entry
+// Go checked.
 func (r *gitRepo) usable() error {
 	if memoryKilledIn(r.common) {
 		return gitMemoryErr(r)
+	}
+	if struck() {
+		return gitStrikeErr()
 	}
 	if fi, err := os.Lstat(sub(r.top, ".git")); err != nil || !os.SameFile(fi, r.dotGit) {
 		return refuseRepo(tilde(sub(r.top, ".git")) + " changed after Hindsight checked it")
@@ -836,14 +890,23 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	errb := &capBuffer{max: gitErrCap}
 	cmd := gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, pin, index, config), wait)
 	cmd.Stdout, cmd.Stderr = out, errb
+	gitLive.Lock()
+	if gitLive.stopped {
+		gitLive.Unlock()
+		return nil, fmt.Errorf("%s: %w", name, errHookOver)
+	}
 	if err := cmd.Start(); err != nil {
+		gitLive.Unlock()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	gitLive.procs[cmd.Process] = true
+	gitLive.Unlock()
 	watch := watchMemory(cmd.Process)
 	if gitStarted != nil {
 		gitStarted(cmd)
 	}
 	err = cmd.Wait()
+	reaped(cmd.Process)
 	watch.end()
 	if ctx.Err() == nil && diedOfCancel(cmd.ProcessState) { // not the SIGTERM of the deadline or the cap
 		gitCancelKill.Store(true)
@@ -854,12 +917,44 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	switch {
 	case out.overCap():
 		return nil, gitSizeErr(name, outCap)
+	case err != nil && ctx.Err() != nil && pin != nil:
+		return nil, strikeGit(gitTimeErr(name, false))
 	case err != nil && ctx.Err() != nil:
-		return nil, gitTimeErr(name, false)
+		return nil, gitTimeErr(name, false) // a version check: a slow candidate must not stop the next one
 	case err != nil:
 		return nil, fmt.Errorf("%s: %w: %s", name, err, cleanStderr(errb.bytes()))
 	}
 	return out.bytes(), nil
+}
+
+// gitLive is every git process this hs started and has not reaped, for the hook timer's kill.
+// The two starts register under its lock, so no start slips in after stopGit.
+var gitLive = struct {
+	sync.Mutex
+	stopped bool // the hook timer ended the run: no git starts
+	procs   map[*os.Process]bool
+}{procs: map[*os.Process]bool{}}
+
+// errHookOver: the hook timer ended the run, so no git and no write starts. Nobody prints it:
+// the timer prints its own line and exits.
+var errHookOver = errors.New("the hook ran out of time (2.5 s)")
+
+// stopGit is the hook timer's end of git: none starts from now, and each one still running is
+// killed (SIGKILL by pid: git stays in hs's process group, so never the group).
+func stopGit() {
+	gitLive.Lock()
+	defer gitLive.Unlock()
+	gitLive.stopped = true
+	for p := range gitLive.procs {
+		p.Kill()
+	}
+}
+
+// reaped drops p from gitLive once its Wait returned.
+func reaped(p *os.Process) {
+	gitLive.Lock()
+	delete(gitLive.procs, p)
+	gitLive.Unlock()
 }
 
 // gitCommand: at the deadline git gets SIGTERM, so it removes its lock files, then SIGKILL after
@@ -974,13 +1069,19 @@ func startGitBatchUntil(dir string, until time.Time) (*gitBatch, error) {
 		var stdout io.ReadCloser
 		if stdout, err = b.cmd.StdoutPipe(); err == nil {
 			b.out = bufio.NewReader(stdout)
-			err = b.cmd.Start()
+			gitLive.Lock()
+			if err = errHookOver; !gitLive.stopped {
+				if err = b.cmd.Start(); err == nil {
+					gitLive.procs[b.cmd.Process] = true
+				}
+			}
+			gitLive.Unlock()
 		}
 	}
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, gitTimeErr("git cat-file --batch", true) // the deadline passed after the check above
+			return nil, strikeGit(gitTimeErr("git cat-file --batch", true)) // the deadline passed after the check above
 		}
 		return nil, fmt.Errorf("git cat-file --batch: %w", err)
 	}
@@ -1054,7 +1155,7 @@ func (b *gitBatch) fail(obj string, err error) error {
 		return kerr
 	}
 	if errors.Is(b.ctx.Err(), context.DeadlineExceeded) {
-		return gitTimeErr("git cat-file --batch", true)
+		return strikeGit(gitTimeErr("git cat-file --batch", true))
 	}
 	herr := &HSError{Code: "HS002", Exit: 3, Message: "git stopped halfway through a file in this repo",
 		Why: visible(strings.TrimSpace("git cat-file --batch: " + err.Error() + " " + cleanStderr(b.errb.bytes()))),
@@ -1093,6 +1194,7 @@ func (b *gitBatch) stop() error {
 		b.stopped = true
 		b.in.Close()
 		b.waitErr = b.cmd.Wait()
+		reaped(b.cmd.Process)
 		b.watch.end()
 		if b.ctx.Err() == nil && diedOfCancel(b.cmd.ProcessState) { // not the SIGTERM of the deadline or an out-of-step answer
 			gitCancelKill.Store(true)
@@ -1227,16 +1329,31 @@ func memoryKilledIn(common string) bool {
 	return memKilled[common]
 }
 
+// writesOff: the hook timer ended the run, so no write starts (stopWrites).
+var writesOff atomic.Bool
+
 // memoryStopped is the guard's error once a call of this command got it, or nil. Every write and
 // remove hs makes checks it first and changes nothing then, so code that drops the error changes
-// nothing before the command exits with it.
+// nothing before the command exits with it. Once the hook timer ended the run, it is errHookOver.
 func memoryStopped() error {
+	if writesOff.Load() {
+		return errHookOver
+	}
 	memMu.Lock()
 	defer memMu.Unlock()
 	if !memHit {
 		return nil
 	}
 	return memoryErr()
+}
+
+// stopWrites is the hook timer's end of writes: none starts from now, and it waits until end for
+// the one in flight, as the Ctrl-C handler does with writeMu.
+func stopWrites(end time.Time) {
+	writesOff.Store(true)
+	for !writeMu.TryLock() && time.Now().Before(end) {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // takeMemoryHit returns the guard's error when a call since the last take got it, and resets.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -1259,11 +1261,107 @@ func cmdHook(g *Global, args []string) (any, *HSError) {
 		fmt.Fprintf(g.ui.err, "hindsight: unknown agent %s in the hook command; allowing\n", visible(args[0]))
 		return nil, nil
 	}
-	code := runHook(args[0], args[1], os.Stdin, g.ui.out, g.ui.err, true)
+	var out, errb bytes.Buffer // the run's output, held until it ends: dropped when the timer ends it
+	if mainRun {
+		hookTimerNow = &hookTimer{}
+		go hookTimerNow.fire(args[0], args[1], g.ui.err)
+	}
+	code := runHook(args[0], args[1], os.Stdin, &out, &errb, true)
+	g.ui.out.Write(out.Bytes())
+	g.ui.err.Write(errb.Bytes())
 	if code != 0 {
 		return nil, &HSError{Exit: code}
 	}
 	return nil, nil
+}
+
+// hookTimer ends an hs hook run at hookRunLimit, whatever the run is doing: an agent that keeps
+// stdin open, or a repo that makes the run slow, cannot hold the agent up. The run and the timer
+// each claim the end once; the first one wins.
+type hookTimer struct {
+	mu    sync.Mutex
+	ended bool
+	repo  *Repo // the run's repo, once its config is read
+}
+
+// hookTimerNow is this process's hook timer, or nil: a test that calls run or runHook, and the
+// self-test of hs hooks install, run without one.
+var hookTimerNow *hookTimer
+
+// claim ends the run for its caller, unless the other side claimed it first. With no timer the
+// run always wins.
+func (t *hookTimer) claim() bool {
+	if t == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	won := !t.ended
+	t.ended = true
+	return won
+}
+
+// setRepo hands the timer the run's repo, its config read, for guards.fail and the hook_error.
+func (t *hookTimer) setRepo(r *Repo) {
+	if t != nil {
+		t.mu.Lock()
+		t.repo = r
+		t.mu.Unlock()
+	}
+}
+
+// fire ends the run once its time is up, unless the run ended first: no git starts and each git
+// still running is killed; a hook_error is logged once the run opened its repo; no write starts,
+// the one in flight given 200 ms with the log; then one line on stderr and the exit.
+func (t *hookTimer) fire(agent, event string, stderr io.Writer) {
+	if !waitHookEnd() || !t.claim() {
+		return
+	}
+	stopGit()
+	t.mu.Lock()
+	r := t.repo
+	t.mu.Unlock()
+	code, line := 0, "Hindsight: this hook ran out of time (2.5 s), so it stopped before it was done."
+	end := time.Now().Add(200 * time.Millisecond)
+	if r != nil {
+		// Before stopWrites, which would refuse it too. A stuck disk holds it up until end at most.
+		logged := make(chan struct{})
+		go func() {
+			r.logEvent(Event{Type: "hook_error", Source: agent, Detail: "ran out of time (2.5 s)"})
+			close(logged)
+		}()
+		select {
+		case <-logged:
+		case <-time.After(time.Until(end)):
+		}
+		if event == "pre-tool-use" && r.Cfg.Guards.Fail == "closed" {
+			code, line = 2, "Hindsight could not check this command in 2.5 s. Ask the user before running it."
+		}
+	}
+	stopWrites(end)
+	fmt.Fprintln(stderr, line)
+	os.Exit(code)
+}
+
+// hookStall, in test builds only, makes a hook run say so on stderr and wait 4 s right after it
+// read its repo's config when HS_TEST_HOOK_STALL is "config"; with "batch" a batch reader it
+// started is live meanwhile, waiting on its stdin for the next object.
+func hookStall(r *Repo, stderr io.Writer) {
+	if !hstestBuild {
+		return
+	}
+	switch os.Getenv("HS_TEST_HOOK_STALL") {
+	case "config":
+	case "batch":
+		if t, err := indexTree(r.Root, nil); err == nil && len(t.files) > 0 {
+			defer t.Close()
+			t.object(t.files[0])
+		}
+	default:
+		return
+	}
+	fmt.Fprintln(stderr, "hstest: this hook run waits 4 s")
+	time.Sleep(4 * time.Second)
 }
 
 // findHindsightRoot walks up from dir, absolute with its links resolved, to a folder with
@@ -1290,8 +1388,13 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 	refusedWarn = nil
 	defer func() { refusedWarn = warn }()
 	var r *Repo
+	timer := hookTimerNow
 	defer func() {
-		if p := recover(); p != nil {
+		p := recover()
+		if !timer.claim() {
+			select {} // the timer ended this run first: it logs, says so and exits
+		}
+		if p != nil {
 			code = 0
 			if r != nil {
 				r.logEvent(Event{Type: "hook_error", Source: agent, Detail: fmt.Sprint(p)})
@@ -1345,6 +1448,8 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 		return 0
 	}
 	r = repo
+	timer.setRepo(r)
+	hookStall(r, stderr)
 	lessons, err := r.loadLessons()
 	if err != nil {
 		panic(err) // a broken lesson file is a hook error: logged, fail open or closed per config

@@ -33,7 +33,12 @@ var commands = map[string]command{
 
 var later = []string{"review", "status", "doctor", "config", "upgrade"}
 
+// mainRun: main started this run, so this is the hs process itself. Only there the hook timer
+// may end an hs hook run (cmdHook); a test that calls run never starts it.
+var mainRun bool
+
 func main() {
+	mainRun = true
 	code := run(os.Args[1:], os.Stdout, os.Stderr)
 	afterCancel()
 	os.Exit(code)

@@ -2693,6 +2693,7 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	for _, msg := range []string{reason(many), strings.SplitN(staged.Message, ": ", 2)[0], staged.Fix[0],
 		strings.TrimSuffix(refuseRepo("").Message, " "), memoryErr().Message, strings.TrimSuffix(gitStopped("", "").Message, ": "),
 		strings.Replace(gitTimeErr("", false).Message, fmt.Sprintf("%g s", gitCallTimeout.Seconds()), "<n> s", 1), reason(hookOut),
+		gitStrikeErr().Message, gitStrikeWhy,
 		reason(gitSizeErr("", gitOutCap), sizeText(gitOutCap), "<n> MB"), repoCheckSlow, entries,
 		strings.ReplaceAll(gc, "`", ""), strings.ReplaceAll(refs, "`", "")} {
 		if msg == "" || !strings.Contains(strings.ToLower(rows["HS002"]), strings.ToLower(msg)) {
@@ -3251,6 +3252,7 @@ func TestBatchReaderEndsAtUntil(t *testing.T) {
 		if err := read(tree); !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, want) {
 			t.Errorf("a read past the deadline: %v, want HS002 with %q", err, want)
 		}
+		setHookRun(false) // that read's deadline struck git; the next case is a command of its own
 	}
 	stopsAt(time.Now().Add(time.Second), "took longer")
 	old := gitBatchTimeout
@@ -3364,6 +3366,9 @@ func TestFillDeadlineInAReadIsHS015(t *testing.T) {
 	_, err := fl.blob("a.txt")
 	isTimeErr("until passed while git ran", err)
 	fl.tree.Close()
+	// Each deadline below strikes git; each case is a command of its own.
+	setHookRun(false)
+	t.Cleanup(func() { setHookRun(false) })
 
 	until = time.Now().Add(time.Second)
 	fl = &fill{tree: &objTree{root: dir, blobs: blobs, until: until}, until: until}
@@ -3389,6 +3394,7 @@ func TestFillDeadlineInAReadIsHS015(t *testing.T) {
 	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "took longer") {
 		t.Errorf("until passed just before the start: %v, want the runner's HS002, not a raw deadline error", err)
 	}
+	setHookRun(false)
 	dir, blobs = repo()
 	until = time.Now().Add(time.Second)
 	late(until)
