@@ -1343,9 +1343,9 @@ func (d *repoDir) mkdirIn(rel string, mode os.FileMode) error {
 
 // --- the hooks folder ---
 
-// hooksDir is the folder git runs hooks from, as gitHooksDir judges it, as names below the top or the common folder.
+// hooksDir is the folder git runs hooks from, as hooksFolder judges it, as names below the top or the common folder.
 type hooksDir struct {
-	dir    string   // the folder gitHooksDir gave, for messages and for a global one's path
+	dir    string   // the folder hooksFolder gave, for messages and for a global one's path
 	parts  []string // the folder's names below its base
 	common bool     // the base is the common folder, outside the top (a linked worktree, a submodule)
 	global bool     // a core.hooksPath of the person's own outside the repo: used by path
