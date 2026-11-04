@@ -845,7 +845,7 @@ func fillChild(t *testing.T, mode string) {
 			time.Sleep(time.Millisecond)
 		}
 		time.Sleep(100 * time.Millisecond)
-		writeAtomic(out+"/late", []byte("x\n"), 0o644)
+		writeGlobalHook(out+"/late", "", []byte("x\n"), 0o644)
 		select {}
 	}
 	if mode == "gitpipe" {

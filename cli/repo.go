@@ -153,84 +153,6 @@ var (
 // shortcut: unix only (syscall.Umask), like the process-group kill in check.go.
 var umask = func() os.FileMode { m := syscall.Umask(0); syscall.Umask(m); return os.FileMode(m) }()
 
-// writeAtomic writes via a temp file in the same folder, then renames.
-// A symlink is followed, so the file it points to is updated and the link stays.
-func writeAtomic(path string, data []byte, mode os.FileMode) error {
-	writeMu.Lock()
-	defer writeMu.Unlock()
-	return writeLocked(path, data, mode)
-}
-
-// writeHook writes a git hook. Unlike writeAtomic it never follows a link at path (the rename
-// replaces the link), and the file gets exactly mode, set on the open file. With keep, the old
-// hook is first renamed to keep, as one step for Ctrl-C.
-func writeHook(path, keep string, data []byte, mode os.FileMode) error {
-	writeMu.Lock()
-	defer writeMu.Unlock()
-	if err := memoryStopped(); err != nil {
-		return err
-	}
-	if keep != "" {
-		if err := os.Rename(path, keep); err != nil {
-			return err
-		}
-		wrote++
-	}
-	return writeTemp(path, data, mode)
-}
-
-func writeLocked(path string, data []byte, mode os.FileMode) error {
-	if err := stateLink(path); err != nil {
-		return err
-	}
-	path, err := resolveLink(path)
-	if err != nil {
-		return err
-	}
-	if st, err := os.Lstat(path); err == nil {
-		mode = st.Mode().Perm()
-	} else {
-		mode &^= umask
-	}
-	return writeTemp(path, data, mode)
-}
-
-// writeTemp writes a temp file in path's folder with mode, then renames it over path. After a
-// memory stop it writes nothing.
-func writeTemp(path string, data []byte, mode os.FileMode) error {
-	if err := memoryStopped(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".hs-tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if _, err = f.Write(data); err == nil {
-		err = f.Chmod(mode)
-	}
-	if err == nil {
-		err = f.Sync() // a power cut must not leave an empty file behind the rename
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if !strings.Contains(filepath.ToSlash(path), "/.hindsight/state/") {
-		wrote++ // the local record is not a file the user asked for
-	}
-	return nil
-}
-
 // removeFile deletes a file hs wrote, unless a memory stop came first.
 func removeFile(path string) error {
 	if err := memoryStopped(); err != nil {
@@ -241,23 +163,6 @@ func removeFile(path string) error {
 
 // errStateLink: a link committed at .hindsight/state, a subfolder or a file in it.
 var errStateLink = errors.New("is a link; .hindsight/state holds only local files")
-
-// stateLink refuses a link anywhere from .hindsight down to path: that folder holds
-// only local files, and a committed state, sessions/ or hook-backups/ link (or one at the
-// file) could point a write at ~/.zshrc or a tracked folder.
-func stateLink(path string) error {
-	p := filepath.ToSlash(path)
-	i := strings.Index(p, "/.hindsight/state/")
-	if i < 0 {
-		return nil
-	}
-	for q := p; len(q) >= i+len("/.hindsight"); q = filepath.ToSlash(filepath.Dir(q)) { // .hindsight itself too
-		if fi, err := os.Lstat(filepath.FromSlash(q)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s %w", q, errStateLink)
-		}
-	}
-	return nil
-}
 
 // resolveLink returns the file p names, every link resolved as the OS resolves it: a ".." after a
 // link goes up from where the link points, not from the text before it, in p as in a link's
@@ -725,39 +630,6 @@ func withRel(rel string, err error) error {
 		return err
 	}
 	return &fs.PathError{Op: "read", Path: rel, Err: err}
-}
-
-// insideRoot resolves p (resolveLink) and reports whether the file it names is root or below it,
-// judged by os.SameFile on each folder above it, not by text, and not in the repo's git dir.
-// Callers read and write the returned path, never p.
-func insideRoot(root, p string) (string, bool) {
-	real, err := resolveLink(p)
-	return real, err == nil && within(real, root) && !inGitDir(root, real)
-}
-
-// inGitDir: real lies in the git dir or common dir of the repo at root, which git owns: a link
-// there would let hs write git's config or a hook git runs. The repo is the one the command
-// opened (gitRepoOf answers from its cache); outside a repo nothing is in a git dir.
-func inGitDir(root, real string) bool {
-	r, err := gitRepoOf(root)
-	return err == nil && (within(real, r.gitDir) || within(real, r.common))
-}
-
-// repoFile is insideRoot that refuses: a committed link must not let hs read or change a file
-// elsewhere on the machine, or in the repo's git dir. name is how the message shows p.
-func repoFile(root, p, name string) (string, *HSError) {
-	real, err := resolveLink(p)
-	if err != nil {
-		return "", &HSError{Code: "HS020", Exit: 1, Message: visible(name) + " cannot be followed, so it was not changed", Why: visible(err.Error())}
-	}
-	if !within(real, root) {
-		return "", outsideRepoErr(name, real)
-	}
-	if inGitDir(root, real) {
-		return "", &HSError{Code: "HS020", Exit: 1, Message: visible(name) + " links into the repo's git folder, so it was not changed",
-			Why: "It points to " + visible(tilde(real)) + ".", Fix: []string{"Replace the link with a file, or point it at a file in the work tree"}}
-	}
-	return real, nil
 }
 
 // realPath resolves symlinks in p, also when p does not exist yet (a file about to be written):

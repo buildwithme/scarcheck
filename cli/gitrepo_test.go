@@ -708,8 +708,11 @@ exit 0`, helper, 3*gb)))
 	// The state writers get a repo, so only the memory stop refuses them; nothing may appear under its .hindsight.
 	stateRepo := fakeRepo(t)
 	for name, write := range map[string]func() error{
-		"writeAtomic": func() error { return writeAtomic(p, []byte("x"), 0o644) },
-		"writeHook":   func() error { return writeHook(p, "", []byte("x"), 0o755) },
+		"writeIn": func() error {
+			d, _ := (&Repo{Root: stateRepo}).files()
+			return d.writeIn(".hindsight/x.md", []byte("x"), 0o644, noLinks)
+		},
+		"writeGlobalHook": func() error { return writeGlobalHook(p, "", []byte("x"), 0o755) },
 		"appendJSONL": func() error {
 			return appendJSONL(&Repo{Root: stateRepo}, ".hindsight/state/events.jsonl", Event{Type: "caught"})
 		},
@@ -785,8 +788,8 @@ exit 0`, helper, 3*gb)))
 		t.Error("uninstall removed the hook after a memory stop")
 	}
 	takeMemoryHit()
-	if err := writeAtomic(p, []byte("x"), 0o644); err != nil {
-		t.Errorf("writeAtomic once the command is over: %v", err)
+	if err := writeGlobalHook(p, "", []byte("x"), 0o755); err != nil {
+		t.Errorf("writeGlobalHook once the command is over: %v", err)
 	}
 	// Positive control: with the error gone, the same pull deletes both copies.
 	t.Setenv("XDG_CONFIG_HOME", xdg)
@@ -2117,8 +2120,8 @@ func TestHooksFolder(t *testing.T) {
 		hook := filepath.Join(dir, ".git", "hooks", "pre-commit")
 		os.Symlink(missing, hook)
 		// Positive control: the write every other file gets follows the link.
-		if err := writeAtomic(hook, []byte("x"), 0o755); err != nil || !exists(missing) {
-			t.Fatalf("positive control: writeAtomic did not write through the link: %v", err)
+		if err := os.WriteFile(hook, []byte("x"), 0o755); err != nil || !exists(missing) {
+			t.Fatalf("positive control: os.WriteFile did not write through the link: %v", err)
 		}
 		os.Remove(missing)
 		_, o := hs(dir, "install", "pre-commit")
@@ -2420,7 +2423,7 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 	}
 }
 
-// resolveLink and writeAtomic find the file the OS opens through a link, also a dangling one
+// resolveLink finds the file the OS opens through a link, also a dangling one
 // whose text goes up past another link, and a part that does not exist yet.
 func TestResolveLinkAsTheOSDoes(t *testing.T) {
 	tmp, _ := filepath.EvalSymlinks(t.TempDir())
@@ -2436,17 +2439,12 @@ func TestResolveLinkAsTheOSDoes(t *testing.T) {
 	if got, err := resolveLink(filepath.Join(tmp, "in", "sub", "new", "file")); err != nil || got != filepath.Join(tmp, "a", "b", "new", "file") {
 		t.Errorf("resolveLink(a missing path below a link) = %q, %v", got, err)
 	}
-	if err := writeAtomic(link, []byte("x"), 0o644); err != nil {
+	// Positive control: the OS writes the dangling link's file where resolveLink says.
+	if err := os.WriteFile(link, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(want); err != nil || string(b) != "x" {
-		t.Errorf("writeAtomic did not write the file the OS opens: %q, %v", b, err)
-	}
-	if fileExists(filepath.Join(tmp, "in", "made")) {
-		t.Error("writeAtomic wrote where the link's text points")
-	}
-	if b, err := os.ReadFile(link); err != nil || string(b) != "x" {
-		t.Errorf("positive control: the OS reads %q, %v through the link", b, err)
+	if b, err := os.ReadFile(want); err != nil || string(b) != "x" || fileExists(filepath.Join(tmp, "in", "made")) {
+		t.Errorf("positive control: the OS wrote %q, %v at %s through the link", b, err, want)
 	}
 	// The path given, not only a link's target, goes up from where sub points.
 	up := filepath.Join(tmp, "in", "sub") + "/../x"
@@ -2455,14 +2453,6 @@ func TestResolveLinkAsTheOSDoes(t *testing.T) {
 	}
 	if err := os.WriteFile(up, []byte("y"), 0o644); err != nil || !fileExists(filepath.Join(tmp, "a", "x")) {
 		t.Errorf("positive control: the OS writes in/sub/../x to a/x: %v", err)
-	}
-	// insideRoot and repoFile judge a dangling link where it resolves, not where its text points.
-	os.Symlink("sub/../gone", filepath.Join(tmp, "in", "dangling"))
-	if real, ok := insideRoot(filepath.Join(tmp, "in"), filepath.Join(tmp, "in", "dangling")); ok || real != filepath.Join(tmp, "a", "gone") {
-		t.Errorf("insideRoot(dangling sub/../gone) = %q, %v; want %q outside", real, ok, filepath.Join(tmp, "a", "gone"))
-	}
-	if _, herr := repoFile(filepath.Join(tmp, "in"), filepath.Join(tmp, "in", "dangling"), "dangling"); herr == nil || !strings.Contains(herr.Message, "links outside this repo") {
-		t.Errorf("repoFile(dangling sub/../gone): %v, want HS020", herr)
 	}
 	os.Symlink("gone/../x", filepath.Join(tmp, "in", "up-a-missing-folder"))
 	if got, err := resolveLink(filepath.Join(tmp, "in", "up-a-missing-folder")); err == nil {

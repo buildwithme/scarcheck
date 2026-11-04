@@ -293,13 +293,12 @@ func TestStateFilesTightenedAndNotCounted(t *testing.T) {
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("events.jsonl is %v, want 0600", fi.Mode().Perm())
 	}
+	d, _ := r.files()
 	before := wrote
-	writeAtomic(r.dir("state", "sessions", "s.json"), []byte("{}"), 0o600)
-	if wrote != before {
-		t.Fatal("a state write counted as a written file")
+	if err := d.writeIn(".hindsight/state/sessions/s.json", []byte("{}"), 0o600, noLinks); err != nil || wrote != before {
+		t.Fatalf("a state write counted as a written file: %v", err)
 	}
-	writeAtomic(filepath.Join(tr.root, "x.md"), []byte("x"), 0o644)
-	if wrote != before+1 {
+	if err := d.writeIn("x.md", []byte("x"), 0o644, inRepoLinks); err != nil || wrote != before+1 {
 		t.Fatal("a repo write was not counted")
 	}
 }
