@@ -551,7 +551,7 @@ func TestAllowancesUnforgeableAndRaceFree(t *testing.T) {
 	stale.MAC = stale.sign(key)
 	other := allowance{Lesson: "L-001", Session: "s2", At: now, Reason: "other session"}
 	other.MAC = other.sign(key)
-	r.withAllowances(func(add func(allowance), _ []allowance) {
+	r.withAllowances(func(add func(allowance)) {
 		for _, a := range append(forged, stale, other) {
 			add(a)
 		}
@@ -569,7 +569,7 @@ func TestAllowancesUnforgeableAndRaceFree(t *testing.T) {
 
 	good := allowance{Lesson: "L-001", Session: "s1", At: now, Reason: "legacy script"}
 	good.MAC = good.sign(key)
-	r.withAllowances(func(add func(allowance), _ []allowance) { add(good) })
+	r.withAllowances(func(add func(allowance)) { add(good) })
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	wins := 0

@@ -94,7 +94,7 @@ func TestEmptyAllowKeyFailsClosed(t *testing.T) {
 	r := tr.repo()
 	a := allowance{Lesson: "L-001", Session: "s"}
 	a.MAC = a.sign(nil) // what an agent can compute when the key is empty
-	r.withAllowances(func(add func(allowance), _ []allowance) { add(a) })
+	r.withAllowances(func(add func(allowance)) { add(a) })
 	h := &hookCtx{r: r, in: hookInput{SessionID: "s"}}
 	if _, ok := h.takeAllowance("L-001"); ok {
 		t.Fatal("a grant signed with an empty key was honored")

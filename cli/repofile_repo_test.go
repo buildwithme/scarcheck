@@ -732,7 +732,7 @@ func TestLearnSaveStaysInTheRepo(t *testing.T) {
 	if !swapped {
 		t.Fatal("the seam never ran: hs learn did not read sync.json after its listing")
 	}
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons/L-001.md cannot be read") {
+	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be read: "+reasonHSLink) {
 		t.Errorf("hs learn with .hindsight/lessons swapped for a link before the save: exit %d, want 1 with HS020:\n%s%s", code, so, se)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(tr.root, "docs")); len(ents) != 1 || tr.read("docs/readme.md") != "docs\n" {

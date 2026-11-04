@@ -252,14 +252,6 @@ var (
 // shortcut: unix only (syscall.Umask), like the process-group kill in check.go.
 var umask = func() os.FileMode { m := syscall.Umask(0); syscall.Umask(m); return os.FileMode(m) }()
 
-// removeFile deletes a file hs wrote, unless a memory stop came first.
-func removeFile(path string) error {
-	if err := memoryStopped(); err != nil {
-		return err
-	}
-	return os.Remove(path)
-}
-
 // resolveLink returns the file p names, every link resolved as the OS resolves it: a ".." after a
 // link goes up from where the link points, not from the text before it, in p as in a link's
 // target. A part that does not exist yet (a file about to be written, a dangling link's target)

@@ -423,7 +423,7 @@ func TestMemoryGuardUnit(t *testing.T) {
 	for _, call := range []func() error{
 		func() error { _, err := runGit(dir, "status", "--porcelain"); return err },
 		func() error { _, err := startGitBatchUntil(dir, time.Time{}); return err },
-		func() error { _, err := gitHooksDir(dir); return err },
+		func() error { _, _, _, err := hooksFolder(dir); return err },
 	} {
 		if err := call(); !errors.As(err, &herr) || !strings.Contains(herr.Message, "more than 1 GB") {
 			t.Errorf("a call after the kill: %v, want the memory error", err)
@@ -718,8 +718,7 @@ exit 0`, helper, 3*gb)))
 		"appendJSONL": func() error {
 			return appendJSONL(&Repo{Root: stateRepo}, ".hindsight/state/events.jsonl", Event{Type: "caught"})
 		},
-		"ensureDir":  func() error { return ensureDir(&Repo{Root: stateRepo}, ".hindsight/state") },
-		"removeFile": func() error { return removeFile(keep) },
+		"ensureDir": func() error { return ensureDir(&Repo{Root: stateRepo}, ".hindsight/state") },
 		"writeStepSummary": func() error {
 			writeStepSummary(nil, "stats")
 			return memoryStopped()
@@ -744,11 +743,11 @@ exit 0`, helper, 3*gb)))
 	if err := appendJSONL(&Repo{Root: filepath.Dir(filepath.Dir(pre))}, ".hindsight/state/events.jsonl", Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
 		t.Errorf("appendJSONL into an existing state folder after a memory stop: %v", err)
 	}
-	if _, err := restoreSettings(sr, settings, settings, []byte("{}\n"), []byte("{}\n")); err == nil || !fileExists(settings) || !fileExists(backupPath(sr, settings)) {
+	if _, err := restoreSettings(sr, settings, []byte("{}\n"), []byte("{}\n")); err == nil || !fileExists(settings) || !fileExists(backupPath(sr, settings)) {
 		t.Errorf("uninstall's restore after a memory stop: %v, settings there %v, backup there %v", err, fileExists(settings), fileExists(backupPath(sr, settings)))
 	}
 	// The allowance log, its folder and .gitignore there already.
-	if err := (&Repo{Root: filepath.Dir(filepath.Dir(pre))}).withAllowances(func(add func(allowance), _ []allowance) { add(allowance{Lesson: "L-001"}) }); err == nil || fileExists(filepath.Join(pre, "allowances.jsonl")) {
+	if err := (&Repo{Root: filepath.Dir(filepath.Dir(pre))}).withAllowances(func(add func(allowance)) { add(allowance{Lesson: "L-001"}) }); err == nil || fileExists(filepath.Join(pre, "allowances.jsonl")) {
 		t.Errorf("withAllowances after a memory stop: %v, log there %v", err, fileExists(filepath.Join(pre, "allowances.jsonl")))
 	}
 	// A reinstall over a settings file changed since install drops its backup, unless a memory stop came first.
@@ -2073,8 +2072,8 @@ func TestHooksFolder(t *testing.T) {
 		if p, err := git(src, "rev-parse", "--git-path", "hooks"); err != nil || p != "../.githooks" {
 			t.Fatalf("positive control: git's hooks folder from src is %q, %v", p, err)
 		}
-		if d, err := gitHooksDir(src); err != nil || d != filepath.Join(r.top, ".githooks") {
-			t.Errorf("gitHooksDir from src: %q, %v; want %s", d, err, filepath.Join(r.top, ".githooks"))
+		if d, _, _, err := hooksFolder(src); err != nil || d != filepath.Join(r.top, ".githooks") {
+			t.Errorf("hooksFolder from src: %q, %v; want %s", d, err, filepath.Join(r.top, ".githooks"))
 		}
 	})
 	t.Run("hooks status reads pre-commit as install does", func(t *testing.T) {

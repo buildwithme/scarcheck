@@ -1274,7 +1274,7 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		one("x.go", "package main\nfunc planted(gitRun func()) { gitRun() }\n"),
 		one("+learn.go", "func planted() { runGit(\"x\"); runCommand(\"\", \"\", 0, nil) }\n"),
 		// The fill reaches git only through listTree and its own reader, also through helpers.
-		one("+fill_links.go", "func planted(f *fill) { gitHooksDir(f.dir) }\n", "fill_links.go:planted uses gitHooksDir"),
+		one("+fill_links.go", "func planted(f *fill) { hooksFolder(f.dir) }\n", "fill_links.go:planted uses hooksFolder"),
 		two("helper.go", "package main\nfunc helper() { runGit(\"x\") }\n", "+fill_write.go", "func planted() { helper() }\n", "fill_write.go:planted uses helper"),
 		two("helper.go", "package main\nfunc h1() string { return h2() }\nfunc h2() string { s, _ := git(\".\", \"x\"); return s }\n",
 			"+fill_write.go", "func planted() { h1() }\n", "fill_write.go:planted uses h1"),
@@ -1393,7 +1393,7 @@ func TestNoOtherProcessStarts(t *testing.T) {
 	// Every helper that reaches git or a command is off limits to the fill.
 	for _, name := range []string{"git", "runGit", "runCommand", "startCommand", "endCommand", "openBrowser", "sshHostName", "commitTree", "indexTree",
 		"gitConfigGet", "gitRepoOf", "gitRepoConfig", "gitRoot", "gitBinary", "gitVersionCheck", "findGit", "gitCandidates",
-		"hasHead", "resolveCommit", "repoRoot", "openRepo", "stagedIndexErr", "gitUser", "gitHooksDir", "fixCommitAfter", "originURL", "gitRun"} {
+		"hasHead", "resolveCommit", "repoRoot", "openRepo", "stagedIndexErr", "gitUser", "hooksFolder", "fixCommitAfter", "originURL", "gitRun"} {
 		rows = append(rows, one("+fill_links.go", "func planted() { _ = "+name+" }\n", "fill_links.go:planted uses "+name))
 	}
 	for _, m := range processMethods {

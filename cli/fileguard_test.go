@@ -15,6 +15,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,8 +81,7 @@ var guardNamed = map[string][]string{
 		"isLink", "sameFile", "ownedByYou"},
 	// the runner's checks of git's binary, its config and the index
 	"gitx.go": {"checkIndexFile", "configOutside", "defaultGitCandidates", "gitPathCheck", "gitRepo.usable", "ownerCheck"},
-	// removeFile deletes in a person's global hooks folder for removeHookIn; the next phase moves it into the layer.
-	"repo.go": {"resolveLink", "realPath", "removeFile"},
+	"repo.go": {"resolveLink", "realPath"},
 	// runCommand hands the fill's lock (an *os.File) to the command it starts.
 	"check.go": {"runCommand"},
 	// isTTY stats stdio.
@@ -304,6 +304,9 @@ func scanPackage(p *scanPkg, named map[string][]string) []string {
 		for _, lists := range []map[string][]string{named, guardCalls} {
 			for file, keys := range lists {
 				if p.files[file] == nil {
+					if _, err := os.Stat(file); err != nil {
+						add("fileguard_test.go lists %s, which is not there", file)
+					}
 					continue
 				}
 				for _, k := range keys {
@@ -526,6 +529,9 @@ func TestFileScanPlanted(t *testing.T) {
 		namedPlanted[f] = keys
 	}
 	namedPlanted["check.go"] = append(slices.Clone(guardNamed["check.go"]), "planted")
+	namedStale := maps.Clone(guardNamed)
+	namedStale["check.go"] = append(slices.Clone(guardNamed["check.go"]), "gone")
+	namedStale["gone.go"] = []string{"gone"}
 	hooks, err := os.ReadFile("hooks.go")
 	if err != nil {
 		t.Fatal(err)
@@ -557,6 +563,8 @@ func TestFileScanPlanted(t *testing.T) {
 		{"check.go", "", `func planted() { os.UserHomeDir() }`, "check.go:planted uses os.UserHomeDir", nil},
 		{"check.go", "", `func planted() { readSmallFile("x") }`, "check.go:planted uses gitrepo.go:readSmallFile, which guardCalls", nil},
 		{"hooks.go", "", `func planted() { os.WriteFile("x", nil, 0o600) }`, "hooks.go:planted uses os.WriteFile", nil},
+		{"check.go", "", "", "fileguard_test.go lists check.go:gone, which is not there", namedStale},
+		{"check.go", "", "", "fileguard_test.go lists gone.go, which is not there", namedStale},
 	}
 	for _, r := range rows {
 		t.Run(r.want, func(t *testing.T) {

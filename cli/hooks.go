@@ -323,12 +323,6 @@ func linkRefused(p string) *hooksRefused {
 	return &hooksRefused{tilde(p) + " is a link; add `hs check --staged` to that hook yourself"}
 }
 
-// gitHooksDir is the folder git runs hooks from, links resolved, as hooksFolder judges it.
-func gitHooksDir(root string) (string, error) {
-	dir, _, _, err := hooksFolder(root)
-	return dir, err
-}
-
 // hooksFolder is the folder git runs hooks from: dir with its links resolved, and gitPath as git
 // gave it (joined to root as text when relative, links not resolved). Without core.hooksPath it is
 // <common dir>/hooks, which must not be a link. A core.hooksPath the person set in their global or
@@ -422,7 +416,7 @@ func hookRefused(r *Repo, h hooksDir, name string, err error) *hooksRefused {
 	return linkRefused(p)
 }
 
-// preCommitRefused is why install and uninstall write nothing in the hooks folder: gitHooksDir's
+// preCommitRefused is why install and uninstall write nothing in the hooks folder: hooksFolder's
 // own refusal, a pre-commit the walk refused, or a link at pre-commit.local. err and local are the
 // reads of pre-commit and pre-commit.local.
 func preCommitRefused(r *Repo, h hooksDir, err, local error) *hooksRefused {
@@ -704,12 +698,11 @@ func saveBackup(r *Repo, p string, orig []byte, hadOurs bool, out []byte) {
 }
 
 // restoreSettings puts settings path p back as it was before install if nothing changed it
-// since; otherwise it writes structured, the file with only Hindsight's entries removed. It
-// writes and removes settings path rp (settingsAt); the backup is keyed by p.
-func restoreSettings(r *Repo, p, rp string, current, structured []byte) (string, error) {
+// since; otherwise it writes structured, the file with only Hindsight's entries removed.
+func restoreSettings(r *Repo, p string, current, structured []byte) (string, error) {
 	b, ok := loadBackup(r, p)
 	removeHookState(r, backupRel(p))
-	s := settingsAt(r, rp)
+	s := settingsAt(r, p)
 	if !ok || b.Written != sha256hex(current) {
 		return "", s.write(structured)
 	}
@@ -794,7 +787,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 				if n == 0 {
 					continue
 				}
-				how, err := restoreSettings(r, p, p, data, root.marshal())
+				how, err := restoreSettings(r, p, data, root.marshal())
 				if err != nil {
 					failed = settingsRefused(r, p, err)
 					continue
@@ -1226,8 +1219,8 @@ const allowanceLog = ".hindsight/state/allowances.jsonl"
 
 // withAllowances runs fn with the allowance log locked (withLog), so a grant is recorded whole
 // while another hook reads the log. A lock it cannot take within 1 s is an error: nothing is
-// recorded. It reads no record: all is always nil, and goes in the next round.
-func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) error {
+// recorded.
+func (r *Repo) withAllowances(fn func(add func(allowance))) error {
 	d, err := r.files()
 	if err != nil {
 		return err
@@ -1238,7 +1231,7 @@ func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) err
 			if err := addAllowance(add, a); err != nil {
 				werr = err
 			}
-		}, nil)
+		})
 		return werr
 	})
 }
@@ -1976,7 +1969,7 @@ func (h *hookCtx) userPromptSubmit() int {
 		}
 		a := allowance{Lesson: id, Session: h.in.SessionID, At: time.Now().UTC(), Reason: reason}
 		a.MAC = a.sign(key)
-		if err := h.r.withAllowances(func(add func(allowance), _ []allowance) { add(a) }); err != nil {
+		if err := h.r.withAllowances(func(add func(allowance)) { add(a) }); err != nil {
 			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (%v), so nothing was allowed.\n", id, err)
 			return 0
 		}

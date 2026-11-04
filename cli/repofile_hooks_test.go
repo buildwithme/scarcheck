@@ -286,8 +286,8 @@ func TestHooksPathFolderLinkNamed(t *testing.T) {
 	os.MkdirAll(filepath.Join(tr.root, "scripts", "hooks"), 0o755)
 	symlink(t, "scripts/hooks", filepath.Join(tr.root, ".githooks"))
 	tr.git("config", "core.hooksPath", ".githooks")
-	if d, err := gitHooksDir(tr.root); err != nil || !strings.HasSuffix(d, "/scripts/hooks") {
-		t.Fatalf("positive control: gitHooksDir accepts the in-repo link: %q, %v", d, err)
+	if d, _, _, err := hooksFolder(tr.root); err != nil || !strings.HasSuffix(d, "/scripts/hooks") {
+		t.Fatalf("positive control: hooksFolder accepts the in-repo link: %q, %v", d, err)
 	}
 	code, o := hkRun(tr.root, "hooks", "install", "pre-commit")
 	if code != 0 || !strings.Contains(o, ".githooks is a link; add `hs check --staged` to that hook yourself") || strings.Contains(o, "scripts/hooks/pre-commit is a link") {
@@ -333,7 +333,7 @@ func blockRepo(t *testing.T) (*testRepo, *Repo, allowance) {
 	}
 	g := allowance{Lesson: "L-001", Session: "s", At: time.Now().UTC(), Reason: "legacy"}
 	g.MAC = g.sign(key)
-	if err := r.withAllowances(func(add func(allowance), _ []allowance) { add(g) }); err != nil {
+	if err := r.withAllowances(func(add func(allowance)) { add(g) }); err != nil {
 		t.Fatal(err)
 	}
 	return tr, r, g
@@ -678,7 +678,7 @@ func TestAllowanceLogBigLogNoMemory(t *testing.T) {
 		t.Errorf("takeAllowance over 300000 records: used %v, the heap grew %d MB; want the grant and under 24 MB", ok, grew>>20)
 	}
 	record := func() {
-		err = r.withAllowances(func(add func(allowance), _ []allowance) { add(allowance{Lesson: "L-001"}) })
+		err = r.withAllowances(func(add func(allowance)) { add(allowance{Lesson: "L-001"}) })
 	}
 	if grew := peakHeap(record); err != nil || grew > 24<<20 {
 		t.Errorf("recording a grant in a log of 300000 records: %v, the heap grew %d MB; want under 24 MB", err, grew>>20)
@@ -745,8 +745,8 @@ func TestHooksPathThroughALinkIsNotGlobal(t *testing.T) {
 	symlink(t, ".git/hooks", filepath.Join(tr.root, ".githooks")) // an agent's swap
 	tr.git("config", "core.hooksPath", filepath.Join(code, ".githooks"))
 	hook := filepath.Join(tr.root, ".git", "hooks", "pre-commit")
-	if d, err := gitHooksDir(tr.root); err != nil || !strings.HasSuffix(d, "/.git/hooks") {
-		t.Fatalf("positive control: gitHooksDir takes the folder as in the repo: %q, %v", d, err)
+	if d, _, _, err := hooksFolder(tr.root); err != nil || !strings.HasSuffix(d, "/.git/hooks") {
+		t.Fatalf("positive control: hooksFolder takes the folder as in the repo: %q, %v", d, err)
 	}
 	if h, err := hooksDirOf(tr.repo()); err == nil || h.global {
 		t.Errorf("hooksDirOf: %+v, %v; want a refusal, never a folder used by path", h, err)
