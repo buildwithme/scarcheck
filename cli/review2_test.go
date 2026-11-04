@@ -97,6 +97,36 @@ func TestLocalConfigCannotAllowAgents(t *testing.T) {
 	}
 }
 
+// An edit that the index hides from git's diff (update-index --assume-unchanged or --skip-worktree,
+// which an agent can run) cannot turn agent_allow on: the committed file must set it too.
+func TestAgentAllowSeesHiddenEdits(t *testing.T) {
+	for _, bit := range []string{"--assume-unchanged", "--skip-worktree"} {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.git("add", ".hindsight/config.toml")
+		tr.git("commit", "-qm", "config")
+		tr.git("update-index", bit, ".hindsight/config.toml")
+		tr.write(".hindsight/config.toml", strings.Replace(tr.read(".hindsight/config.toml"), "agent_allow = false", "agent_allow = true", 1))
+		if tr.repo().Cfg.Guards.AgentAllow {
+			t.Errorf("%s: an edit git's diff does not see turned agent_allow on", bit)
+		}
+		if code, _ := preToolUse(tr, "Bash", bashInput("HS_ALLOW=L-001 npm i")); code != 2 {
+			t.Errorf("%s: HS_ALLOW allowed through a hidden edit", bit)
+		}
+
+		// Guard: committed with agent_allow = true and unchanged, it stays on under the same bit.
+		tr = newTestRepo(t)
+		tr.init("claude-code")
+		tr.write(".hindsight/config.toml", strings.Replace(tr.read(".hindsight/config.toml"), "agent_allow = false", "agent_allow = true", 1))
+		tr.git("add", ".hindsight/config.toml")
+		tr.git("commit", "-qm", "allow agents")
+		tr.git("update-index", bit, ".hindsight/config.toml")
+		if !tr.repo().Cfg.Guards.AgentAllow {
+			t.Errorf("%s: the committed config must still set agent_allow", bit)
+		}
+	}
+}
+
 // --- R-S2: a bad allow key allows nothing ---
 
 func TestEmptyAllowKeyFailsClosed(t *testing.T) {

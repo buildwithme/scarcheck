@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,6 +156,7 @@ func openRepo(dir string) (*Repo, *HSError) {
 		return nil, refusalErr("HS030", ".hindsight/config.toml", err)
 	}
 	agentAllow := false
+	var shared []byte // config.toml as read
 	for _, f := range []string{"config.toml", "config.local.toml"} {
 		if f == "config.local.toml" {
 			agentAllow = r.Cfg.Guards.AgentAllow
@@ -167,6 +169,8 @@ func openRepo(dir string) (*Repo, *HSError) {
 			continue
 		case err != nil:
 			return nil, refusalErr("HS030", "", err)
+		case f == "config.toml":
+			shared = b
 		}
 		// Decoding the local file over the shared one overrides only the keys it sets.
 		if herr := decodeConfig(f, b, &r.Cfg); herr != nil {
@@ -176,7 +180,7 @@ func openRepo(dir string) (*Repo, *HSError) {
 	// agent_allow is a team decision: only the committed file, where a change shows in review, sets
 	// it. An untracked config.local.toml (which an agent could write) cannot turn it on, nor can a
 	// config.toml git does not track at HEAD or that differs from HEAD, nor a borrowed home's.
-	r.Cfg.Guards.AgentAllow = agentAllow && h.way != borrowedHome && configAtHead(r.Root)
+	r.Cfg.Guards.AgentAllow = agentAllow && h.way != borrowedHome && configAtHead(r.Root, shared)
 	if h.way == borrowedHome {
 		warnUnusedHome(h)
 	}
@@ -202,15 +206,26 @@ func gitHSError(err error) *HSError {
 	return refuseRepo(err.Error())
 }
 
-// configAtHead: git tracks .hindsight/config.toml at HEAD in the work tree root and the file there
-// is unchanged from HEAD. A git call that fails says no.
-func configAtHead(root string) bool {
+// configAtHead: b, the config.toml read, is byte for byte the file git tracks at HEAD in the work
+// tree root, read from the object database. A diff would not do: it trusts the index's
+// assume-unchanged and skip-worktree bits, which an agent can set to hide its edit. A git call
+// that fails says no.
+func configAtHead(root string, b []byte) bool {
 	const cfg = ".hindsight/config.toml"
-	if out, err := git(root, "ls-tree", "-z", "HEAD", "--", cfg); err != nil || out == "" {
+	out, err := git(root, "ls-tree", "-z", "-l", "HEAD", "--", cfg)
+	recs := zsplit(out)
+	if err != nil || len(recs) != 1 {
 		return false
 	}
-	out, err := git(root, "diff", "--name-only", "-z", "HEAD")
-	return err == nil && !slices.Contains(zsplit(out), cfg)
+	meta, p, _ := strings.Cut(recs[0], "\t")
+	f := strings.Fields(meta) // "<mode> blob <id> <size>"
+	if p != cfg || len(f) != 4 || f[0] == "120000" || f[1] != "blob" || f[3] != strconv.Itoa(len(b)) {
+		return false
+	}
+	t := &objTree{root: root, blobs: map[string]string{cfg: f[2]}}
+	defer t.Close()
+	head, err := t.object(cfg)
+	return err == nil && bytes.Equal(head, b)
 }
 
 // typedLine is the typed command line without a typed -C, and typedWarn warns as UI.Warn does;

