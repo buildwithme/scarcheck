@@ -163,6 +163,7 @@ func likeGit(part string) bool { return likeName(part, ".git", "git~1") }
 func likeName(part string, names ...string) bool {
 	p := foldName(part)
 	for _, pre := range names {
+		pre = foldName(pre)
 		n := 0
 		for range utf8.RuneCountInString(pre) {
 			if n == len(p) {

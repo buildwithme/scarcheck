@@ -272,28 +272,11 @@ func processGone(pid int) bool {
 // trustedDir is a fresh folder whose whole path passes the runner's ownership walk, for fake
 // git binaries: a TMPDIR under the world-writable /private/tmp fails it. It tries the test home,
 // macOS's per-user temp folder, the package folder, then the folder above the test home, TMPDIR
-// and the folder above it; never the real home or /.
+// and the folder above a group-writable TMPDIR; never a relative path, the real home or /.
 func trustedDir(t *testing.T) string {
 	t.Helper()
-	bases := []string{os.Getenv("HOME")}
-	if d := userTempDir(); d != "" {
-		bases = append(bases, d)
-	}
-	if wd, err := os.Getwd(); err == nil {
-		bases = append(bases, wd)
-	}
-	// Under umask 002 the test home and a test's TMPDIR are group-writable; their 0700 parents pass.
-	tmp := filepath.Clean(os.TempDir())
-	bases = append(bases, filepath.Dir(os.Getenv("HOME")), tmp, filepath.Dir(tmp))
-	var realHome string
-	if u, err := user.Current(); err == nil {
-		realHome, _ = filepath.EvalSymlinks(u.HomeDir)
-	}
+	bases := trustedBases()
 	for _, base := range bases {
-		base, err := filepath.EvalSymlinks(base)
-		if err != nil || base == "/" || base == realHome || !ownedPath(base) {
-			continue
-		}
 		dir, err := os.MkdirTemp(base, ".hs-test-")
 		if err != nil {
 			continue
@@ -303,6 +286,40 @@ func trustedDir(t *testing.T) string {
 	}
 	t.Fatalf("no folder in %v whose whole path only root or you can change; fake git binaries need one", bases)
 	return ""
+}
+
+// trustedBases are trustedDir's candidates in its order, links resolved, each one passing the walk.
+func trustedBases() []string {
+	bases := []string{os.Getenv("HOME")}
+	if d := userTempDir(); d != "" {
+		bases = append(bases, d)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		bases = append(bases, wd)
+	}
+	// Under umask 002 the test home and a test's TMPDIR are group-writable; their 0700 parents pass.
+	// A world-writable TMPDIR is shared, and so may its parent be.
+	tmp := filepath.Clean(os.TempDir())
+	bases = append(bases, filepath.Dir(os.Getenv("HOME")), tmp)
+	if fi, err := os.Stat(tmp); err == nil && fi.Mode().Perm()&0o022 == 0o020 {
+		bases = append(bases, filepath.Dir(tmp))
+	}
+	var realHome string
+	if u, err := user.Current(); err == nil {
+		realHome, _ = filepath.EvalSymlinks(u.HomeDir)
+	}
+	var kept []string
+	for _, base := range bases {
+		if !filepath.IsAbs(base) {
+			continue
+		}
+		base, err := filepath.EvalSymlinks(base)
+		if err != nil || base == "/" || base == realHome || !ownedPath(base) {
+			continue
+		}
+		kept = append(kept, base)
+	}
+	return kept
 }
 
 // userTempDir is macOS's per-user temp folder, or "" (a seam).
@@ -368,6 +385,71 @@ func TestFakeGitsStayOutOfTheRealHome(t *testing.T) {
 	t.Cleanup(func() { userTempDir = old })
 	if dir := trustedDir(t); !strings.HasPrefix(dir, pkg+"/") {
 		t.Errorf("trustedDir made %s, not in the package folder %s", dir, pkg)
+	}
+}
+
+// trustedDir's candidates are absolute, never / or the real home, and a TMPDIR's parent only
+// when TMPDIR fails for group write: a world-writable TMPDIR is shared, so its parent may be too.
+func TestTrustedDirCandidates(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	realHome, err := filepath.EvalSymlinks(u.HomeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(trustedDir(t), "owned")
+	group, world, cwd := filepath.Join(parent, "group"), filepath.Join(parent, "world"), filepath.Join(parent, "cwd")
+	for d, mode := range map[string]os.FileMode{parent: 0o700, group: 0o775, world: 0o777, cwd: 0o700} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(wd) })
+	old := userTempDir
+	userTempDir = func() string { return "/tmp" }
+	t.Cleanup(func() { userTempDir = old })
+
+	// A relative HOME or TMPDIR, as three tests set, would resolve against the owned working folder.
+	for _, c := range []struct {
+		home, tmpdir, cwd string
+		parent            bool
+	}{
+		{"/tmp", group, "/tmp", true}, {realHome, group, "/tmp", true}, {"/tmp", world, "/tmp", false},
+		{realHome, world, "/tmp", false}, {"", "rel", cwd, false}, {"rel", "", cwd, false},
+	} {
+		if err := os.Chdir(c.cwd); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", c.home)
+		t.Setenv("TMPDIR", c.tmpdir)
+		bases := trustedBases()
+		for _, b := range bases {
+			if !filepath.IsAbs(b) || b == "/" || b == realHome {
+				t.Errorf("HOME=%q TMPDIR=%q: candidate %q", c.home, c.tmpdir, b)
+			}
+		}
+		if slices.Contains(bases, parent) != c.parent {
+			t.Errorf("HOME=%q TMPDIR=%q: the parent of TMPDIR is a candidate: %v, want %v (%v)", c.home, c.tmpdir, !c.parent, c.parent, bases)
+		}
+	}
+	// With the test home, the per-user temp folder and the working folder all failing, a
+	// group-writable TMPDIR's owned parent is used.
+	if err := os.Chdir("/tmp"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "/tmp")
+	t.Setenv("TMPDIR", group)
+	if dir := trustedDir(t); filepath.Dir(dir) != parent {
+		t.Errorf("trustedDir made %s, not in %s", dir, parent)
 	}
 }
 
@@ -607,17 +689,22 @@ func TestRepoConfigRunsNothing(t *testing.T) {
 	}
 	// x-smudge is left out: none of these commands checks a file out. The runner part still
 	// requires it unwritten.
-	ran := []string{"x-clean", "y", "ab", "up", "z", "w", "fsmonitor", "ext", "textconv", "diffcmd", "gpg", "hook", "hookspath", "sub-s"}
-	if gitAtLeast(t, f, 2, 54) {
-		ran = append(ran, "cfghook-local", "cfghook-include", "cfghook-global")
-	} else {
-		t.Logf("config hooks not controlled: %s has no hook.<name>.command (git 2.54)", f.git(tmp, "version"))
-	}
-	for _, m := range ran {
+	for _, m := range []string{"x-clean", "y", "ab", "up", "z", "w", "fsmonitor", "ext", "textconv", "diffcmd", "gpg", "hook", "hookspath", "sub-s"} {
 		if !written[m] {
 			t.Errorf("positive control: plain git never ran %s, so the fixture proves nothing for it", m)
 		}
 	}
+	t.Run("config hooks", func(t *testing.T) {
+		f := &fixture{t: t, bin: f.bin, home: f.home, env: f.env}
+		if !gitAtLeast(t, f, 2, 54) {
+			t.Skipf("config hooks not controlled: %s has no hook.<name>.command (git 2.54)", f.git(tmp, "version"))
+		}
+		for _, m := range []string{"cfghook-local", "cfghook-include", "cfghook-global"} {
+			if !written[m] {
+				t.Errorf("positive control: plain git never ran %s, so the fixture proves nothing for it", m)
+			}
+		}
+	})
 	if written["nameless"] {
 		t.Error("git ran a filter with no name")
 	}

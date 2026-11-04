@@ -894,7 +894,7 @@ func TestFillNeverWritesThroughALink(t *testing.T) {
 // Check 9 of docs/specs/hands-off-p1d-repo-files.md: a name is folded as APFS does, ligatures, ß, long s and the Kelvin sign included.
 func TestFoldNameAsTheDisk(t *testing.T) {
 	for _, c := range [][2]string{{"conﬁg", "config"}, {"hooKs", "hooks"}, {".hindſight", ".hindsight"}, {"straße", "strasse"},
-		{"STRAẞE", "strasse"}, {"ﬀﬂﬃﬄﬅﬆ", "fffl" + "ffiffl" + "stst"}, {".HINDSIGHT. :x", ".hindsight"}} {
+		{"STRAẞE", "strasse"}, {"strasse", "straße"}, {"STRASSE", "STRAẞE"}, {"ﬀﬂﬃﬄﬅﬆ", "fffl" + "ffiffl" + "stst"}, {".HINDSIGHT. :x", ".hindsight"}} {
 		if !likeName(c[0], c[1]) {
 			t.Errorf("%q is not taken as %q", c[0], c[1])
 		}

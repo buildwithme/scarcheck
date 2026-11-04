@@ -397,7 +397,9 @@ func TestMemoryGuardUnit(t *testing.T) {
 	const grow = 3 * gb
 	allocTime := 3 * time.Second
 	if runtime.GOOS == "linux" {
-		allocTime = 6 * time.Second // dirtying 1.5 GB takes seconds in a busy Linux VM; the kill bound catches a late guard
+		// Dirtying 1.5 GB takes seconds in a busy Linux VM. The real limit is the kill-size check
+		// below: a guard that stops the helper past 1.5 GB fails it however fast it ran.
+		allocTime = 6 * time.Second
 	}
 	useGitCandidates(t, fakeGit(t, fmt.Sprintf("exec '%s' alloc %d", helper, grow)))
 	dir := fakeRepo(t)
@@ -1834,15 +1836,17 @@ func TestNormalLayoutsWork(t *testing.T) {
 
 	f.git(plain, "worktree", "add", "-q", at("wt-abs"))
 	listsTheMistake(t, "a linked worktree", at("wt-abs"))
-	if gitAtLeast(t, f, 2, 48) {
+	t.Run("a linked worktree with relative paths", func(t *testing.T) {
+		f := &fixture{t: t, bin: f.bin, home: f.home, env: f.env}
+		if !gitAtLeast(t, f, 2, 48) {
+			t.Skipf("skipped the worktree with relative paths: %s has no worktree.useRelativePaths (git 2.48)", f.git(tmp, "version"))
+		}
 		f.git(plain, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", at("wt-rel"))
 		if b, _ := os.ReadFile(filepath.Join(at("wt-rel"), ".git")); strings.HasPrefix(strings.TrimPrefix(string(b), "gitdir: "), "/") {
 			t.Errorf("worktree.useRelativePaths wrote an absolute path: %s", b)
 		}
 		listsTheMistake(t, "a linked worktree with relative paths", at("wt-rel"))
-	} else {
-		t.Logf("skipped the worktree with relative paths: %s has no worktree.useRelativePaths (git 2.48)", f.git(tmp, "version"))
-	}
+	})
 
 	f.git(tmp, "clone", "-q", "--bare", plain, at("bare.git"))
 	f.git(at("bare.git"), "worktree", "add", "-q", at("wt-bare"))
