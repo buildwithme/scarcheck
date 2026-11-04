@@ -323,31 +323,40 @@ func linkRefused(p string) *hooksRefused {
 	return &hooksRefused{tilde(p) + " is a link; add `hs check --staged` to that hook yourself"}
 }
 
-// gitHooksDir is the folder git runs hooks from, links resolved. Without core.hooksPath it is
-// <common dir>/hooks, which must not be a link. A core.hooksPath the person set in their global
-// or system config by an absolute or ~/ path is trusted; any other (repo scope, or relative)
-// must resolve inside the repo, or the result is a *hooksRefused. A part of the path that exists
-// but does not resolve (a link to nothing, a file) is refused too: nothing could be written there.
+// gitHooksDir is the folder git runs hooks from, links resolved, as hooksFolder judges it.
 func gitHooksDir(root string) (string, error) {
+	dir, _, _, err := hooksFolder(root)
+	return dir, err
+}
+
+// hooksFolder is the folder git runs hooks from: dir with its links resolved, and gitPath as git
+// gave it (joined to root as text when relative, links not resolved), from one git call, so the
+// value walked is the value judged. Without core.hooksPath it is <common dir>/hooks, which must
+// not be a link. A core.hooksPath the person set in their global or system config by an absolute
+// or ~/ path is their own (own); any other (repo scope, or relative) must resolve inside the repo,
+// or the result is a *hooksRefused. A part of the path that exists but does not resolve (a link
+// to nothing, a file) is refused too: nothing could be written there.
+func hooksFolder(root string) (dir, gitPath string, own bool, err error) {
 	r, err := gitRepoOf(root)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	out, err := runGit(root, hooksPathArgs...)
 	if exitCode(err) == 1 {
 		d := sub(r.common, "hooks")
 		if isLink(d) {
-			return "", linkRefused(d)
+			return "", "", false, linkRefused(d)
 		}
-		return d, nil
+		return d, d, false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	scope, value, _ := strings.Cut(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	own = (scope == "global" || scope == "system") && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/"))
 	d, err := git(root, "rev-parse", "--git-path", "hooks")
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	if !strings.HasPrefix(d, "/") {
 		d = sub(root, d) // git prints it relative to the folder the call ran in
@@ -360,23 +369,20 @@ func gitHooksDir(root string) (string, error) {
 		if err != nil {
 			if fi, lerr := os.Lstat(head); lerr == nil {
 				if fi.Mode()&os.ModeSymlink != 0 {
-					return "", linkRefused(head)
+					return "", "", false, linkRefused(head)
 				}
-				return "", &hooksRefused{tilde(head) + " is not a folder; add `hs check --staged` to that hook yourself"}
+				return "", "", false, &hooksRefused{tilde(head) + " is not a folder; add `hs check --staged` to that hook yourself"}
 			}
 			continue
 		}
 		rest := segs[i:]
 		dir := strings.Join(append([]string{real}, rest...), "/")
-		if (scope == "global" || scope == "system") && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/")) {
-			return dir, nil // the person's own choice
+		if !own && (slices.Contains(rest, "..") || !within(real, r.top)) {
+			return "", "", false, &hooksRefused{hooksPathOutside}
 		}
-		if slices.Contains(rest, "..") || !within(real, r.top) {
-			return "", &hooksRefused{hooksPathOutside}
-		}
-		return dir, nil
+		return dir, d, own, nil
 	}
-	return "", &hooksRefused{hooksPathOutside}
+	return "", "", false, &hooksRefused{hooksPathOutside}
 }
 
 // hookLink: the hooks walk refused a link, or a hooks folder of the person's own was opened
@@ -422,31 +428,6 @@ func preCommitRefused(r *Repo, d *repoDir, h hooksDir, err, local error) *hooksR
 
 // maxHookFile: a hook file over 1 MB is not one hs wrote, and hs does not read it.
 const maxHookFile = 1 << 20
-
-var errHookTooBig = errors.New("is over 1 MB")
-
-// readHook reads a hook file without following a link at it or waiting on a FIFO.
-func readHook(p string) ([]byte, error) {
-	return readRegular(p, syscall.O_NOFOLLOW)
-}
-
-// readRegular reads a regular file of at most maxHookFile, opened with flags and without waiting
-// on a FIFO.
-func readRegular(p string, flags int) ([]byte, error) {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|flags, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return nil, errors.New(p + " is not a regular file")
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxHookFile+1))
-	if err == nil && len(b) > maxHookFile {
-		return nil, fmt.Errorf("%s %w", p, errHookTooBig)
-	}
-	return b, err
-}
 
 func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	u := g.ui
@@ -614,8 +595,6 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 	return true, nil
 }
 
-func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
-
 // hookBackup is a settings file as it was before the first install, so uninstall can put it
 // back byte for byte when nobody changed it since. Kept in .hindsight/state/hook-backups/.
 // It is signed with this user's allow key: a backup committed to git or planted by someone
@@ -778,11 +757,10 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 	}
 	bin := ""
 	if f.has("absolute-path") {
-		exe, err := os.Executable()
-		if err != nil {
+		var err error
+		if bin, err = runningBinary(); err != nil {
 			return nil, internalErr(err)
 		}
-		bin, _ = filepath.EvalSymlinks(exe)
 	}
 	if sub == "uninstall" {
 		// Keep going past a file that cannot be changed; fail at the end only if it held our hooks.
@@ -894,6 +872,17 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		}
 	}
 	return nil, nil
+}
+
+// runningBinary is the path of the hs binary that runs, its links resolved, for --absolute-path;
+// "" when they cannot be resolved, so the hooks run hs from PATH.
+func runningBinary() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	bin, _ := filepath.EvalSymlinks(exe)
+	return bin, nil
 }
 
 func scopesOf(agent string) []string {
@@ -1217,33 +1206,30 @@ func (a allowance) sign(key []byte) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// withAllowances runs fn with the allowance log locked (withLog), so two parallel tool calls never
-// use the same grant. A lock it cannot take within 1 s is an error: no grant is used or recorded.
-// fn reads the records of the file it locked, never the path again.
+const allowanceLog = ".hindsight/state/allowances.jsonl"
+
+// withAllowances runs fn with the allowance log locked (withLog), so a grant is recorded whole
+// while another hook reads the log. A lock it cannot take within 1 s is an error: nothing is
+// recorded. It reads no record: all is always nil, and goes in the next round.
 func (r *Repo) withAllowances(fn func(add func(allowance), all []allowance)) error {
 	d, err := r.files()
 	if err != nil {
 		return err
 	}
-	return d.withLog(".hindsight/state/allowances.jsonl", func(records io.Reader, add func([]byte) error) error {
-		var all []allowance
-		sc := bufio.NewScanner(records)
-		sc.Buffer(make([]byte, 64*1024), 16*1024*1024) // a longer line ends the read, as readJSONL does
-		for sc.Scan() {
-			var a allowance
-			if json.Unmarshal(sc.Bytes(), &a) == nil {
-				all = append(all, a)
-			}
-		}
+	return d.withLog(allowanceLog, func(_ io.Reader, add func([]byte) error) error {
 		var werr error
 		fn(func(a allowance) {
-			b, _ := json.Marshal(a)
-			if err := add(append(b, '\n')); err != nil {
+			if err := addAllowance(add, a); err != nil {
 				werr = err
 			}
-		}, all)
+		}, nil)
 		return werr
 	})
+}
+
+func addAllowance(add func([]byte) error, a allowance) error {
+	b, _ := json.Marshal(a)
+	return add(append(b, '\n'))
 }
 
 func cmdHook(g *Global, args []string) (any, *HSError) {
@@ -1457,27 +1443,52 @@ func (h *hookCtx) toolPaths() []string {
 	return out
 }
 
-// namedRel is tool path p below the top as the tool named it: the folders above are matched with
-// the top where the OS resolves them, the names below stay text, so a link there is refused by the
-// read instead of followed. A ".." in p gives nothing: where it leads depends on the links before it.
+// namedRel is tool path p below the top as the tool named it, matched with the top as text; the
+// names below stay text, so a link there is refused by the read instead of followed. On the way to
+// the top only a system alias is followed (systemLink, as macOS /var and /tmp): any other link, a
+// link's target with "..", or a ".." in p gives nothing, since where it leads depends on links an
+// agent can change.
 func (h *hookCtx) namedRel(p string) (string, bool) {
 	if !filepath.IsAbs(p) {
-		p = sub(h.in.Cwd, p)
+		p = sub(h.in.Cwd, p) // the cwd has its links resolved
 	}
-	var segs []string
-	for _, s := range strings.Split(p, "/") {
-		switch s {
-		case "", ".":
-		case "..":
+	top := h.r.Root
+	todo := strings.Split(p, "/")
+	cur := ""
+	for links := 0; len(todo) > 0; {
+		s := todo[0]
+		todo = todo[1:]
+		switch {
+		case s == "" || s == ".":
+			continue
+		case s == "..":
 			return "", false
-		default:
-			segs = append(segs, s)
+		case cur == top:
+			rel := []string{s}
+			for _, s := range todo {
+				switch s {
+				case "", ".":
+				case "..":
+					return "", false
+				default:
+					rel = append(rel, s)
+				}
+			}
+			return strings.Join(rel, "/"), true
 		}
-	}
-	for i := len(segs) - 1; i >= 0; i-- {
-		if realPath("/"+strings.Join(segs[:i], "/")) == h.r.Root {
-			return strings.Join(segs[i:], "/"), true
+		next := cur + "/" + s
+		if strings.HasPrefix(top+"/", next+"/") {
+			cur = next // on the way to the top, as text
+			continue
 		}
+		target, ok := systemLink(next)
+		if links++; !ok || links > maxLinks {
+			return "", false
+		}
+		if strings.HasPrefix(target, "/") {
+			cur = ""
+		}
+		todo = append(strings.Split(target, "/"), todo...)
 	}
 	return "", false
 }
@@ -1521,31 +1532,53 @@ func (h *hookCtx) editedFiles(addedOnly bool) []string {
 	return out
 }
 
-// takeAllowance uses up the newest valid grant for lesson id in this session, if any.
+// takeAllowance uses up the newest valid grant for lesson id in this session, if any. It reads the
+// log it locked one record at a time and keeps only those grants, so a big log costs no memory;
+// a log it cannot read to its end (a line over 16 MB) uses no grant, since the record that used
+// one may be past that line.
 func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
 	key := allowKey()
 	if key == nil {
 		return "", false
 	}
-	h.r.withAllowances(func(add func(allowance), all []allowance) {
-		used := map[string]bool{}
-		for _, a := range all {
-			if a.Used != "" {
-				used[a.Used] = true
-			}
-		}
-		for i := len(all) - 1; i >= 0; i-- {
-			a := all[i]
-			if a.Lesson != id || a.Session != h.in.SessionID || a.MAC == "" || used[a.MAC] || time.Since(a.At) > 10*time.Minute {
+	d, err := h.r.files()
+	if err != nil {
+		return "", false
+	}
+	d.withLog(allowanceLog, func(records io.Reader, add func([]byte) error) error {
+		var kept []allowance      // valid grants for id in this session not used yet, oldest first
+		used := map[string]bool{} // grants of kept that a record used, so a copy of one counts for nothing
+		sc := bufio.NewScanner(records)
+		sc.Buffer(make([]byte, 64*1024), maxLine)
+		for sc.Scan() {
+			var a allowance
+			if json.Unmarshal(sc.Bytes(), &a) != nil {
 				continue
 			}
-			if !hmac.Equal([]byte(a.MAC), []byte(a.sign(key))) {
-				continue // not written by user-prompt-submit
+			if a.Used != "" {
+				if i := slices.IndexFunc(kept, func(k allowance) bool { return k.MAC == a.Used }); i >= 0 {
+					kept = slices.Delete(kept, i, i+1)
+					used[a.Used] = true
+				}
+				continue
 			}
-			add(allowance{Used: a.MAC})
-			reason, ok = a.Reason, true
-			return
+			if a.Lesson != id || a.Session != h.in.SessionID || a.MAC == "" || used[a.MAC] || time.Since(a.At) > 10*time.Minute ||
+				slices.ContainsFunc(kept, func(k allowance) bool { return k.MAC == a.MAC }) {
+				continue
+			}
+			if hmac.Equal([]byte(a.MAC), []byte(a.sign(key))) { // else not written by user-prompt-submit
+				kept = append(kept, a)
+			}
 		}
+		if err := sc.Err(); err != nil || len(kept) == 0 {
+			return err
+		}
+		a := kept[len(kept)-1]
+		if err := addAllowance(add, allowance{Used: a.MAC}); err != nil {
+			return err
+		}
+		reason, ok = a.Reason, true
+		return nil
 	})
 	return reason, ok
 }
@@ -1785,11 +1818,6 @@ func (h *hookCtx) preToolUse() int {
 				return h.refuse(stateMsg)
 			}
 		}
-		for _, f := range h.editedFiles(false) {
-			if strings.HasPrefix(foldKey(f), ".hindsight/state/") {
-				return h.refuse(stateMsg)
-			}
-		}
 	}
 	if isShell {
 		for _, l := range h.lessons {
@@ -1848,7 +1876,7 @@ func (h *hookCtx) postToolUse() int {
 	// the edit, to a file the agent's sandbox denies, would show that file's lines to the agent.
 	for _, p := range h.toolPaths() {
 		f, ok := h.namedRel(p)
-		if !ok || managedFiles[f] || skipPath(f) {
+		if !ok || skippedEdit(f) {
 			continue
 		}
 		data, err := d.readIn(f, 1<<20, noLinks)
@@ -1890,6 +1918,21 @@ func (h *hookCtx) postToolUse() int {
 		}
 	}
 	return 0
+}
+
+// skippedEdit: post-tool-use checks no file in .hindsight/ and no managed rules file, their names
+// folded as a disk that ignores letter case folds them (.HINDSIGHT/lessons/L-1.md, claude.md).
+func skippedEdit(f string) bool {
+	k := foldKey(f)
+	if strings.HasPrefix(k, ".hindsight/") {
+		return true
+	}
+	for m := range managedFiles {
+		if foldKey(m) == k {
+			return true
+		}
+	}
+	return false
 }
 
 var promptAllowRe = regexp.MustCompile(`(?i)hs:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)

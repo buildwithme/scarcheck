@@ -51,11 +51,11 @@ func parseTranscript(path string, offset int64, turnsSoFar int) (transcriptChunk
 	var codexEvents, codexItems []Turn
 	n := turnsSoFar
 	for {
-		line, err := transcriptLine(rd)
+		line, size, err := transcriptLine(rd, f)
 		if err != nil {
-			break // a partial last line is read again next time; a line over 16 MB ends the read
+			break // a partial last line is read again next time
 		}
-		ch.offset += int64(len(line))
+		ch.offset += size
 		var raw map[string]json.RawMessage
 		if json.Unmarshal(line, &raw) != nil {
 			continue
@@ -123,17 +123,31 @@ func parseTranscript(path string, offset int64, turnsSoFar int) (transcriptChunk
 // maxTranscriptLine: the agent writes the transcript, so a line is held only up to 16 MB, as readJSONL does.
 const maxTranscriptLine = 16 << 20
 
-// transcriptLine is the next whole line, its newline included; a line past maxTranscriptLine is bufio.ErrTooLong.
-func transcriptLine(rd *bufio.Reader) ([]byte, error) {
+// transcriptLine is the next whole line of rd, which reads f, its newline included, and its
+// length. A line past maxTranscriptLine is read to its newline without being held and comes back
+// as nil, so the offset moves past it and the next stop goes on after it. openOutside's reader
+// ends the read inside such a line; a seek starts it again there.
+func transcriptLine(rd *bufio.Reader, f io.Reader) ([]byte, int64, error) {
 	var line []byte
+	var n, since int64 // since: bytes read since the reader last started
 	for {
 		frag, err := rd.ReadSlice('\n')
-		if len(line)+len(frag) > maxTranscriptLine {
-			return nil, bufio.ErrTooLong
+		n += int64(len(frag))
+		since += int64(len(frag))
+		if n <= maxTranscriptLine {
+			line = append(line, frag...)
+		} else {
+			line = nil
 		}
-		line = append(line, frag...)
+		if s, ok := f.(io.Seeker); ok && err == io.EOF && n > maxTranscriptLine && since > 0 {
+			if _, err := s.Seek(0, io.SeekCurrent); err == nil {
+				rd.Reset(f)
+				since = 0
+				continue
+			}
+		}
 		if err != bufio.ErrBufferFull {
-			return line, err
+			return line, n, err
 		}
 	}
 }

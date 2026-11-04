@@ -86,11 +86,8 @@ var guardNamed = map[string][]string{
 	"check.go": {"runCommand"},
 	// isTTY stats stdio.
 	"ui.go": {"isTTY"},
-	// gitHooksDir is piece 1b's hooks folder check. cmdHooks resolves the hs binary's path; the
-	// next phase moves that into a small helper and narrows this to it. fileExists has only test
-	// callers and goes in the next phase, as do readHook and readRegular once their tests no longer
-	// call them.
-	"hooks.go": {"allowKey", "lockedFile", "gitHooksDir", "cmdHooks", "fileExists", "readHook", "readRegular"},
+	// hooksFolder is piece 1b's hooks folder check. runningBinary resolves the hs binary's path.
+	"hooks.go": {"allowKey", "lockedFile", "hooksFolder", "runningBinary"},
 }
 
 // guardCalls are the functions of the exempt files and named functions other code may use, by file.
@@ -99,11 +96,11 @@ var guardCalls = map[string][]string{
 		"repoDir.writeIn", "repoDir.appendIn", "repoDir.withLog", "repoDir.removeIn", "repoDir.mkdirIn", "repoDir.readHookIn",
 		"repoDir.resolveHookIn", "repoDir.writeHookIn", "repoDir.removeHookIn", "repoDir.renameHookIn", "hooksDirOf", "refusalErr",
 		"reasonOpen", "reasonOver", "homePath", "readHome", "writeHome", "removeHome", "statHome", "openOutside", "appendOutside",
-		"statOutside"},
+		"statOutside", "systemLink"},
 	"home.go":            {"homeDir"},
 	"gitrepo.go":         {"findRepo", "isLink", "sameFile", "within"},
 	"repo.go":            {"resolveLink", "realPath"},
-	"hooks.go":           {"allowKey", "lockedFile", "cmdHooks"},
+	"hooks.go":           {"allowKey", "lockedFile", "hooksFolder", "runningBinary"},
 	"check.go":           {"runCommand"},
 	"ui.go":              {"isTTY"},
 	"gitx.go":            {"checkIndexFile", "configOutside", "defaultGitCandidates", "gitPathCheck", "gitRepo.usable"},

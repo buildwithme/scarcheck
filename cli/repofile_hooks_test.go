@@ -11,11 +11,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // hkRun runs hs in process in dir and gives its exit code and all it printed.
 func hkRun(dir string, args ...string) (int, string) {
@@ -392,11 +397,19 @@ func TestAllowanceLogReadsTheLockedFile(t *testing.T) {
 		ok     bool
 	}
 	done := make(chan res, 1)
+	opened := make(chan struct{})
+	var once sync.Once
+	repoLogSeam = func(string) { once.Do(func() { close(opened) }) }
+	t.Cleanup(func() { repoLogSeam = nil })
 	go func() {
 		reason, ok := (&hookCtx{r: r, in: hookInput{SessionID: "s"}}).takeAllowance("L-001")
 		done <- res{reason, ok}
 	}()
-	time.Sleep(200 * time.Millisecond) // it has opened the log and waits for the lock
+	select {
+	case <-opened: // it has opened the log and waits for the lock
+	case <-time.After(2 * time.Second):
+		t.Fatal("takeAllowance did not open the log within 2 s")
+	}
 	putFile(t, log+".new", "")
 	os.Chmod(log+".new", 0o600)
 	if err := os.Rename(log+".new", log); err != nil {
@@ -440,6 +453,14 @@ func TestStateNamesFoldAsTheDisk(t *testing.T) {
 	}
 	if code, se := preToolUse(tr, "Write", `{"file_path":"docs/x.md","content":"x"}`); code != 0 {
 		t.Errorf("a Write to docs/x.md: exit %d\n%s", code, se)
+	}
+	for _, n := range folded {
+		if !lockedFile(filepath.Join(tr.root, n)) {
+			t.Errorf("lockedFile(%s) = false", n)
+		}
+	}
+	if lockedFile(filepath.Join(tr.root, ".hindsight/lessons/L-1.md")) {
+		t.Error("lockedFile takes a lesson for state")
 	}
 }
 
@@ -531,15 +552,20 @@ func TestHookRunsWarnNothing(t *testing.T) {
 	}
 }
 
-// The transcript is read line by line: a line over 16 MB ends the read, and the offset stays before it.
-func TestTranscriptLongLineEndsTheRead(t *testing.T) {
+// The transcript is read line by line: a line over 16 MB is skipped and the offset moves past it,
+// so it does not stop every later stop hook of the session; a partial one at the end waits.
+func TestTranscriptLongLineIsSkipped(t *testing.T) {
 	first := `{"type":"user","message":{"role":"user","content":"first"}}` + "\n"
 	long := `{"type":"user","message":{"role":"user","content":"` + strings.Repeat("x", maxTranscriptLine) + `"}}` + "\n"
 	last := `{"type":"user","message":{"role":"user","content":"last"}}` + "\n"
 	p := writeFile(t, "s.jsonl", first+long+last)
 	ch, err := parseTranscript(p, 0, 0)
-	if err != nil || len(ch.turns) != 1 || ch.turns[0].Text != "first" || ch.offset != int64(len(first)) {
-		t.Errorf("a transcript with a line over 16 MB: %d turns, offset %d, %v; want first only, offset %d", len(ch.turns), ch.offset, err, len(first))
+	if err != nil || len(ch.turns) != 2 || ch.turns[0].Text != "first" || ch.turns[1].Text != "last" || ch.offset != int64(len(first+long+last)) {
+		t.Errorf("a transcript with a line over 16 MB: %+v turns, offset %d, %v; want first and last, offset %d", ch.turns, ch.offset, err, len(first+long+last))
+	}
+	p = writeFile(t, "u.jsonl", first+strings.TrimSuffix(long, "\n"))
+	if ch, err := parseTranscript(p, 0, 0); err != nil || len(ch.turns) != 1 || ch.offset != int64(len(first)) {
+		t.Errorf("a transcript ending in a partial line over 16 MB: %d turns, offset %d, %v; want first only, offset %d", len(ch.turns), ch.offset, err, len(first))
 	}
 	// Positive control: under the limit the same transcript reads to its end.
 	short := `{"type":"user","message":{"role":"user","content":"` + strings.Repeat("x", 1<<20) + `"}}` + "\n"
@@ -547,4 +573,294 @@ func TestTranscriptLongLineEndsTheRead(t *testing.T) {
 	if ch, err := parseTranscript(p, 0, 0); err != nil || len(ch.turns) != 3 || ch.offset != int64(len(first+short+last)) {
 		t.Errorf("positive control: a 1 MB line: %d turns, offset %d, %v", len(ch.turns), ch.offset, err)
 	}
+}
+
+// Post-tool-use follows no link an agent can make on the way to the top: a folder swapped for a
+// link after the edit, in the repo or outside it, gives no feedback, so .env's lines never show.
+func TestPostToolUseFollowsNoFolderLink(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No lines.\nscope: repo\nstatus: verified\nchecks:\n  - grep: '.+'\n")
+	tr.write(".env", "SECRET=hunter2\n")
+	tr.write("sub/.env", "let a = 1\n")
+	write := func(p string) map[string]any {
+		return map[string]any{"tool_name": "Write", "tool_input": map[string]string{"file_path": p}}
+	}
+	// Positive control: before the swap the edit gets its feedback.
+	if code, _, se := hkHook("post-tool-use", tr.root, write("sub/.env")); code != 2 || !strings.Contains(se, "sub/.env:1") {
+		t.Fatalf("positive control: post-tool-use of sub/.env: exit %d\n%s", code, se)
+	}
+	sub := filepath.Join(tr.root, "sub")
+	if err := os.Rename(sub, sub+"2"); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, ".", sub)
+	outside := filepath.Join(filepath.Dir(tr.root), "x")
+	putFile(t, filepath.Join(outside, ".env"), "let a = 1\n")
+	os.RemoveAll(outside)
+	symlink(t, tr.root, outside)
+	for _, p := range []string{"sub/.env", filepath.Join(outside, ".env")} {
+		at := p
+		if !filepath.IsAbs(p) {
+			at = filepath.Join(tr.root, p)
+		}
+		if b, _ := os.ReadFile(at); !strings.Contains(string(b), "hunter2") {
+			t.Fatalf("positive control: the OS reads .env through %s", p)
+		}
+		if code, out, se := hkHook("post-tool-use", tr.root, write(p)); code != 0 || strings.Contains(out+se, "hunter2") {
+			t.Errorf("post-tool-use of %s through a folder link: exit %d, want 0 and nothing from .env:\n%s%s", p, code, out, se)
+		}
+	}
+}
+
+// namedRel reads no folder of a deep tool path one by one: 1000 parts take well under the hook's 5 s.
+func TestNamedRelDeepPathIsQuick(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	h := &hookCtx{r: tr.repo(), in: hookInput{Cwd: realPath(tr.root)}}
+	deep := strings.Repeat("/a", 1000) + "/x.js"
+	for _, c := range []struct {
+		p  string
+		ok bool
+	}{{tr.root + deep, true}, {filepath.Dir(tr.root) + "/elsewhere" + deep, false}} {
+		start := time.Now()
+		rel, ok := h.namedRel(c.p)
+		if el := time.Since(start); el > time.Second || ok != c.ok || ok && rel != deep[1:] {
+			t.Errorf("namedRel of a path of 1000 parts: %v, %v after %v; want %v within 1 s", len(rel), ok, el, c.ok)
+		}
+	}
+}
+
+// peakHeap is how far the heap grew while f ran, sampled every millisecond, with the collector run
+// at 10% growth so garbage counts for little.
+func peakHeap(f func()) uint64 {
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	base := m.HeapAlloc
+	done, peak := make(chan struct{}), make(chan uint64)
+	go func() {
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		top := base
+		for {
+			select {
+			case <-done:
+				peak <- top
+				return
+			case <-tick.C:
+			}
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			top = max(top, m.HeapAlloc)
+		}
+	}()
+	f()
+	close(done)
+	return <-peak - base
+}
+
+// A big allowance log costs no memory: takeAllowance keeps only the grants it may use, and
+// recording a grant reads no record.
+func TestAllowanceLogBigLogNoMemory(t *testing.T) {
+	tr, r, _ := blockRepo(t)
+	log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+	f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(strings.Repeat("{}\n", 600_000))
+	f.Close()
+	var ok bool
+	take := func() { _, ok = (&hookCtx{r: r, in: hookInput{SessionID: "s"}}).takeAllowance("L-001") }
+	if grew := peakHeap(take); !ok || grew > 24<<20 {
+		t.Errorf("takeAllowance over 600000 records: used %v, the heap grew %d MB; want the grant and under 24 MB", ok, grew>>20)
+	}
+	record := func() {
+		err = r.withAllowances(func(add func(allowance), _ []allowance) { add(allowance{Lesson: "L-001"}) })
+	}
+	if grew := peakHeap(record); err != nil || grew > 24<<20 {
+		t.Errorf("recording a grant in a log of 600000 records: %v, the heap grew %d MB; want under 24 MB", err, grew>>20)
+	}
+}
+
+// A line too long to read hides the records after it, so takeAllowance uses no grant: the record
+// that used it may be past that line.
+func TestAllowanceLogLongLineUsesNoGrant(t *testing.T) {
+	for _, long := range []bool{true, false} {
+		tr, _, g := blockRepo(t)
+		log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if long {
+			f.WriteString(strings.Repeat("x", maxLine+1) + "\n")
+		}
+		f.WriteString(`{"used":"` + g.MAC + `"}` + "\n")
+		f.Close()
+		before, _ := os.ReadFile(log)
+		// Without the long line (the positive control) the used record is read and the grant is gone too.
+		if _, ok := (&hookCtx{r: tr.repo(), in: hookInput{SessionID: "s"}}).takeAllowance("L-001"); ok {
+			t.Errorf("takeAllowance with the used record after a line over 16 MB (%v): the grant was used again", long)
+		}
+		if after, _ := os.ReadFile(log); !bytes.Equal(after, before) {
+			t.Errorf("takeAllowance wrote to a log it could not read (%v)", long)
+		}
+	}
+}
+
+// Post-tool-use skips .hindsight/ and the managed rules files by their names as the disk folds them.
+func TestPostToolUseSkipsFoldedNames(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	if _, err := os.Stat(filepath.Join(tr.root, ".HINDSIGHT")); err != nil {
+		t.Skip("this disk does not ignore letter case")
+	}
+	tr.lesson("L-001", "rule: No lines.\nscope: repo\nstatus: verified\nchecks:\n  - grep: '.+'\n")
+	tr.write("CLAUDE.md", "# rules\n")
+	tr.write("docs/x.md", "a line\n")
+	for _, c := range []struct {
+		p    string
+		code int
+	}{{".HINDSIGHT/lessons/L-001.md", 0}, {"claude.md", 0}, {"docs/x.md", 2}} {
+		if b, _ := os.ReadFile(filepath.Join(tr.root, c.p)); len(b) == 0 {
+			t.Fatalf("positive control: the disk reads %s", c.p)
+		}
+		in := map[string]any{"tool_name": "Write", "tool_input": map[string]string{"file_path": c.p}}
+		if code, _, se := hkHook("post-tool-use", tr.root, in); code != c.code {
+			t.Errorf("post-tool-use of %s: exit %d, want %d\n%s", c.p, code, c.code, se)
+		}
+	}
+}
+
+// A core.hooksPath that is not the person's own is never used by path: one that reaches the repo
+// through a link outside it is refused, and install and uninstall write and remove nothing.
+func TestHooksPathThroughALinkIsNotGlobal(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	code := filepath.Join(filepath.Dir(tr.root), "code")
+	symlink(t, tr.root, code)
+	symlink(t, ".git/hooks", filepath.Join(tr.root, ".githooks")) // an agent's swap
+	tr.git("config", "core.hooksPath", filepath.Join(code, ".githooks"))
+	hook := filepath.Join(tr.root, ".git", "hooks", "pre-commit")
+	if d, err := gitHooksDir(tr.root); err != nil || !strings.HasSuffix(d, "/.git/hooks") {
+		t.Fatalf("positive control: gitHooksDir takes the folder as in the repo: %q, %v", d, err)
+	}
+	if h, err := hooksDirOf(tr.repo()); err == nil || h.global {
+		t.Errorf("hooksDirOf: %+v, %v; want a refusal, never a folder used by path", h, err)
+	}
+	want := code + " is a link; add `hs check --staged` to that hook yourself"
+	if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 || !strings.Contains(o, want) || fileExists(hook) {
+		t.Errorf("install: exit %d, hook written %v; want 0, %q and no hook:\n%s", c, fileExists(hook), want, o)
+	}
+	putFile(t, hook, preCommitScript)
+	if c, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); c != 0 || !strings.Contains(o, want) || !fileExists(hook) {
+		t.Errorf("uninstall: exit %d, hook there %v; want 0, %q and the hook kept:\n%s", c, fileExists(hook), want, o)
+	}
+}
+
+// A write, create, rename or remove the OS fails says "cannot be written", in the settings files,
+// .husky/pre-commit and the git hook alike.
+func TestHooksWriteErrorsSayWritten(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	readOnly := func(t *testing.T, p string) {
+		os.MkdirAll(p, 0o755)
+		os.Chmod(p, 0o555)
+		t.Cleanup(func() { os.Chmod(p, 0o755) })
+	}
+	perm := reasonOpen(syscall.EACCES)[len("cannot be opened: "):]
+	t.Run("settings", func(t *testing.T) {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		readOnly(t, filepath.Join(tr.root, ".claude"))
+		want := ".claude/settings.json cannot be written: " + perm
+		if c, o := hkRun(tr.root, "hooks", "install", "claude-code"); c != 1 || !strings.Contains(o, "HS041") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with HS041 and %q:\n%s", c, want, o)
+		}
+	})
+	t.Run("user settings", func(t *testing.T) {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		readOnly(t, filepath.Join(tr.home, ".claude"))
+		want := ".claude/settings.json cannot be written: " + perm
+		if c, o := hkRun(tr.root, "hooks", "install", "claude-code", "--scope", "user"); c != 1 || !strings.Contains(o, "HS041") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with HS041 and %q:\n%s", c, want, o)
+		}
+	})
+	t.Run("global hooks folder", func(t *testing.T) {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		hooks := filepath.Join(tr.home, "hooks")
+		readOnly(t, hooks)
+		tr.git("config", "--global", "core.hooksPath", hooks)
+		want := "hooks/pre-commit cannot be written: " + perm
+		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with HS020 and %q:\n%s", c, want, o)
+		}
+	})
+	t.Run("husky", func(t *testing.T) {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.write(".husky/pre-commit", "#!/bin/sh\n")
+		readOnly(t, filepath.Join(tr.root, ".husky"))
+		want := ".husky/pre-commit cannot be written: " + perm
+		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with HS020 and %q:\n%s", c, want, o)
+		}
+	})
+	t.Run("git hook", func(t *testing.T) {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		hooks := filepath.Join(tr.root, ".git", "hooks")
+		readOnly(t, hooks)
+		want := ".git/hooks/pre-commit cannot be written: " + perm
+		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with HS020 and %q:\n%s", c, want, o)
+		}
+		os.Chmod(hooks, 0o755)
+		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 {
+			t.Fatalf("install with the folder writable: exit %d\n%s", c, o)
+		}
+		os.Chmod(hooks, 0o555)
+		if c, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); c != 1 || !strings.Contains(o, want) {
+			t.Errorf("uninstall: exit %d, want 1 with %q:\n%s", c, want, o)
+		}
+	})
+}
+
+// Saving or removing the credentials fails with HS030 and a plain message, never a crash report.
+func TestCredsErrorsArePlain(t *testing.T) {
+	for _, k := range []string{"CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "HS_TOKEN"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	u := &UI{out: io.Discard, err: io.Discard}
+	c := &Creds{API: "https://x.test/api/v1", Token: "hs_dev_x", Workspace: "w", Device: "d", Kind: "key"}
+	t.Setenv("HS_TEST_HOME", "not-absolute") // homePath takes only an absolute home, as one "" from the user record
+	if _, herr := signedIn(u, c, "w"); herr == nil || herr.Code != "HS030" || herr.Message != "The home folder is not known, so the token was not saved" {
+		t.Errorf("login with no home folder: %+v", herr)
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	home := t.TempDir()
+	t.Setenv("HS_TEST_HOME", home)
+	if err := saveCreds(c); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := homePath(homeConfig, "")
+	os.Chmod(cfg, 0o500)
+	t.Cleanup(func() { os.Chmod(cfg, 0o700) })
+	want := "credentials cannot be written: " + reasonOpen(syscall.EACCES)[len("cannot be opened: "):]
+	if _, herr := signedIn(u, c, "w"); herr == nil || herr.Code != "HS030" || !strings.Contains(herr.Message, want) {
+		t.Errorf("login with a read-only config folder: %+v, want HS030 and %q", herr, want)
+	}
+	if _, herr := cmdLogout(&Global{ui: u}, nil); herr == nil || herr.Code != "HS030" || !strings.Contains(herr.Message, want) {
+		t.Errorf("logout with a read-only config folder: %+v, want HS030 and %q", herr, want)
+	}
+	hkNoCrash(t, home)
 }

@@ -86,6 +86,7 @@ var (
 	repoFileSeam  func(rel string)  // between the last name's fstatat and its open, create or rename
 	repoEnterSeam func(name string) // between a folder's fstatat and its open
 	repoDirSeam   func(path string) // after a walk opened a folder; path is below the walk's base
+	repoLogSeam   func(rel string)  // after withLog opened the log, before it locks it
 )
 
 // --- the system calls, each retried on EINTR, each open with O_CLOEXEC ---
@@ -1204,6 +1205,9 @@ func (d *repoDir) withLog(rel string, fn func(records io.Reader, add func([]byte
 	}
 	l := &heldLog{rd: fileReader{fd: fd}}
 	defer l.close()
+	if repoLogSeam != nil {
+		repoLogSeam(rel)
+	}
 	if err := lockLog(fd); err != nil {
 		return &fs.PathError{Op: "lock", Path: rel, Err: err}
 	}
@@ -1331,8 +1335,10 @@ type hooksDir struct {
 }
 
 // hooksDirOf takes the folder git gives as text, links not resolved, so a link on its path is refused by the walk.
+// Only a core.hooksPath of the person's own is used by path; any other that is below neither base
+// (a link on its path) is refused.
 func hooksDirOf(r *Repo) (hooksDir, error) {
-	dir, err := gitHooksDir(r.Root)
+	dir, p, own, err := hooksFolder(r.Root)
 	h := hooksDir{dir: dir}
 	if err != nil {
 		return h, err
@@ -1342,19 +1348,34 @@ func hooksDirOf(r *Repo) (hooksDir, error) {
 	if err != nil {
 		return h, err
 	}
-	p, err := git(r.Root, "rev-parse", "--git-path", "hooks")
-	if err != nil {
-		return h, err
-	}
-	if !strings.HasPrefix(p, "/") {
-		p = sub(r.Root, p) // as gitHooksDir: relative to the folder the call ran in, joined as text
-	}
 	var ok bool
-	if h.parts, ok = partsBelow(p, t.top); !ok {
-		h.parts, h.common = partsBelow(p, t.common)
-		h.global = !h.common // gitHooksDir lets only the person's own core.hooksPath out of the repo
+	if h.parts, ok = partsBelow(p, t.top); ok {
+		return h, nil
 	}
+	if h.parts, h.common = partsBelow(p, t.common); h.common {
+		return h, nil
+	}
+	if !own {
+		if l := linkOnPath(p); l != "" {
+			return h, linkRefused(l)
+		}
+		return h, &hooksRefused{hooksPathOutside}
+	}
+	h.global = true
 	return h, nil
+}
+
+// linkOnPath is the last folder of p's path that is a link, the one that led p out of the repo
+// (a system alias such as macOS /var comes before it), or "" when none is.
+func linkOnPath(p string) string {
+	for i := len(p) - 1; i > 0; i-- {
+		if p[i] == '/' {
+			if fi, err := os.Lstat(p[:i]); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+				return p[:i]
+			}
+		}
+	}
+	return ""
 }
 
 // partsBelow is p's names below the folder id, found by comparing each folder above p with it by identity, as within does.
@@ -1615,6 +1636,17 @@ func statOutside(p string) (fs.FileInfo, error) {
 	return nil, notExist(p)
 }
 
+// systemLink is the target of the link at p when it is a system alias, as macOS /var and /tmp are:
+// root owns the link and hs does not run as root, so no agent of this user made it.
+func systemLink(p string) (string, bool) {
+	var st syscall.Stat_t
+	if eintr(func() error { return syscall.Lstat(p, &st) }) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFLNK || st.Uid != 0 || syscall.Getuid() == 0 {
+		return "", false
+	}
+	target, err := os.Readlink(p)
+	return target, err == nil
+}
+
 // refusalErr turns a layer error into the caller's code; name "" shows the refused file's own path.
 func refusalErr(code, name string, err error) *HSError {
 	var herr *HSError
@@ -1844,9 +1876,12 @@ func writeHome(k homeKind, rel string, data []byte, mode os.FileMode) error {
 }
 
 // replaceFile writes data to a new temp file beside p, sets exactly perm on the open file, syncs it and renames it over p.
+// A failure is a change the OS refused (refusalErr's "cannot be written"), named by p.
 func replaceFile(p string, data []byte, perm os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(p), ".hs-tmp-*")
-	if err != nil {
+	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+		return &fs.PathError{Op: "create", Path: p, Err: pe.Err} // CreateTemp says "open" for the file it makes
+	} else if err != nil {
 		return err
 	}
 	tmp := f.Name()
@@ -1864,6 +1899,9 @@ func replaceFile(p string, data []byte, perm os.FileMode) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
+		if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+			pe.Path = p // not the temp file's name
+		}
 	}
 	return err
 }
