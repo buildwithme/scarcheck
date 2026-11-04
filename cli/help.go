@@ -125,7 +125,9 @@ Flags
   --lesson <id>       Only these lessons (repeatable)
   --fix               Apply the lesson's rewrite where it has one
   --ci                Strict: no prompts, every check kind, a check
-                      that cannot run fails, annotations on GitHub
+                      that cannot run or a file that could not be
+                      checked fails, annotations on GitHub
+  --allow-skip        In CI, warn about those two instead of failing
   --format <fmt>      text, json, github, sarif, junit
   --timeout <ms>      Per check (default 3000)
 

@@ -4,22 +4,27 @@ package main
 // end: each runs the hs binary as an agent or a person would, in a repo with a fresh test home
 // (newTestRepo), and asserts its time limit, its exit code, its error code, the peak memory of the
 // agent hooks, and that no crash report appears. Every refusal has a positive control that shows
-// the attack works without hs.
+// the attack works without hs. Then hs check's own rows: a damaged repo, the CI step summary, a
+// check that cannot run in CI, the trust warning and the help text.
 
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // hookPeak is the most memory an agent hook may use on a bad repo file (check 3).
@@ -30,19 +35,64 @@ type e2eRun struct {
 	code int
 	out  string // stdout, then stderr
 	took time.Duration
-	peak uint64 // the child's max RSS, in bytes
+	peak uint64 // the max RSS of the program the spawner started, in bytes
 	hung bool   // still running at its limit, then killed
+}
+
+// spawnResult names the file a spawner writes its child's exit code and max RSS to. The spawner
+// is this test binary started anew, and its child is the program measured: on Linux, Go starts a
+// child with vfork and the kernel folds the parent's memory high-water mark into the child's at
+// exec, so a program started straight from this test binary would report the test binary's peak.
+const spawnResult = "HS_E2E_SPAWN_RESULT"
+
+// The spawner ends with syscall.Exit: os.Exit in a -race build sleeps a second first (GORACE
+// atexit_sleep_ms), which every run would take.
+func init() {
+	p := os.Getenv(spawnResult)
+	if p == "" {
+		return
+	}
+	os.Unsetenv(spawnResult)
+	cmd := exec.Command(os.Args[1], os.Args[2:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); cmd.ProcessState == nil {
+		fmt.Fprintln(os.Stderr, "spawner:", err)
+		syscall.Exit(125)
+	}
+	maxrss := int64(0)
+	if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
+		maxrss = int64(ru.Maxrss)
+	}
+	if err := os.WriteFile(p, fmt.Appendf(nil, "%d %d", cmd.ProcessState.ExitCode(), maxrss), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "spawner:", err)
+		syscall.Exit(125)
+	}
+	syscall.Exit(0)
 }
 
 // hsE2E runs the hstest build of hs in dir with args and stdin, in the test's environment, so the
 // child's home is the one newTestRepo set. A run still going after limit is killed and marked hung.
 func hsE2E(t *testing.T, limit time.Duration, dir, stdin string, args ...string) e2eRun {
 	t.Helper()
-	cmd := exec.Command(hsBinary(t, true), args...)
+	return spawnE2E(t, limit, dir, stdin, append([]string{hsBinary(t, true)}, args...)...)
+}
+
+// spawnE2E runs argv through a spawner in a process group of its own, so a run past its limit is
+// killed with everything it started.
+func spawnE2E(t *testing.T, limit time.Duration, dir, stdin string, argv ...string) e2eRun {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := filepath.Join(t.TempDir(), "spawned")
+	cmd := exec.Command(self, argv...)
+	cmd.Env = append(os.Environ(), spawnResult+"="+result)
 	cmd.Dir, cmd.Stdin = dir, strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = 2 * time.Second // a git hs started may hold the output pipes after a kill
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 2 * time.Second
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -54,25 +104,30 @@ func hsE2E(t *testing.T, limit time.Duration, dir, stdin string, args ...string)
 	case <-done:
 	case <-time.After(limit):
 		r.hung = true
-		cmd.Process.Kill()
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 	}
 	r.took = time.Since(start)
 	r.code = cmd.ProcessState.ExitCode()
 	r.out = stdout.String() + stderr.String()
-	if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
-		r.peak = uint64(ru.Maxrss)
-		if runtime.GOOS != "darwin" {
-			r.peak *= 1024 // kilobytes everywhere but macOS
+	var code int
+	var maxrss uint64
+	if b, err := os.ReadFile(result); err == nil {
+		if _, err := fmt.Sscan(string(b), &code, &maxrss); err == nil {
+			r.code, r.peak = code, maxrss
+			if runtime.GOOS != "darwin" {
+				r.peak *= 1024 // kilobytes everywhere but macOS
+			}
 		}
 	}
 	return r
 }
 
-// lean fails unless r's peak memory was measured and is under hookPeak.
+// lean fails unless r's peak memory was measured and is under hookPeak. A run killed at its limit
+// has no peak; want says it hung.
 func (r e2eRun) lean(t *testing.T, what string) {
 	t.Helper()
-	if r.peak == 0 || r.peak >= hookPeak {
+	if !r.hung && (r.peak == 0 || r.peak >= hookPeak) {
 		t.Errorf("%s used %d bytes at its peak, want more than 0 and under 100 MB", what, r.peak)
 	}
 }
@@ -767,4 +822,222 @@ func TestE2EAllowanceLogLocked(t *testing.T) {
 	// Positive control: with the lock free, the grant lets the same command through.
 	syscall.Flock(int(holder.Fd()), syscall.LOCK_UN)
 	e2eHook(t, 3*time.Second, tr.root, "pre-tool-use", npm).want(t, "positive control: pre-tool-use with the log free", 0)
+}
+
+// The peak a run reports is the spawned program's own, in bytes. This test binary first raises its
+// own high-water mark past 256 MB, as the full suite does; then dd, which reads 32 MB into one
+// buffer, must show at least 32 MB and less than 32 MB plus hookPeak. A unit taken wrong is off
+// by 1024, and a program started straight from this binary on Linux shows this binary's 256 MB.
+func TestE2EPeakIsTheChildsOwn(t *testing.T) {
+	const child, parent = 32 << 20, 256 << 20
+	dd, err := exec.LookPath("dd")
+	if err != nil {
+		t.Skip("no dd on this machine")
+	}
+	b, err := syscall.Mmap(-1, 0, parent, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(b); i += os.Getpagesize() {
+		b[i] = 1
+	}
+	syscall.Munmap(b)
+	r := spawnE2E(t, 10*time.Second, t.TempDir(), "", dd, "if=/dev/zero", "of=/dev/null", "bs="+strconv.Itoa(child), "count=1")
+	r.want(t, "dd of 32 MB", 0)
+	if r.peak < child || r.peak >= child+hookPeak {
+		t.Errorf("dd of 32 MB used %d bytes at its peak, want at least %d and under %d", r.peak, child, child+hookPeak)
+	}
+}
+
+// Check 3, the config rows: a config.toml of 250 KB nested to the end, or a config.local.toml that
+// only opens tables, is refused before TOML decodes it, whose memory grows with the square of the
+// depth. hs check stops within 1 s with HS030; each agent hook ends within 1 s, exit 0, under 100 MB.
+func TestE2ENestedConfig(t *testing.T) {
+	// Positive control: at 1000 levels, 4 KB, the decoder allocates over 64 MB.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var v map[string]any
+	toml.Decode("zz = "+strings.Repeat("{b=", 1000)+"1"+strings.Repeat("}", 1000), &v)
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n < 64<<20 {
+		t.Errorf("positive control: toml.Decode of 1000 levels allocated %d bytes", n)
+	}
+	for _, c := range []struct{ file, text string }{
+		{"config.toml", "zz = " + strings.Repeat("{b=", 64000) + "1" + strings.Repeat("}", 64000) + "\n"},
+		{"config.local.toml", "a = " + strings.Repeat("{b=", 85000) + "\n"},
+	} {
+		t.Run(c.file, func(t *testing.T) {
+			tr := newTestRepo(t)
+			tr.init("claude-code")
+			tr.lesson("L-001", npmLesson)
+			tr.write("src/a.js", "const a = 1\n")
+			putFile(t, filepath.Join(tr.root, ".hindsight", c.file), c.text)
+			transcript := e2eTranscript(t, tr)
+			for _, h := range []struct {
+				event  string
+				fields map[string]any
+			}{
+				{"pre-tool-use", bashTool("npm i left-pad")},
+				{"post-tool-use", writeTool(filepath.Join(tr.root, "src/a.js"))},
+				{"stop", map[string]any{"transcript_path": transcript}},
+			} {
+				r := e2eHook(t, time.Second, tr.root, h.event, h.fields)
+				r.want(t, h.event, 0)
+				r.lean(t, h.event)
+			}
+			hsE2E(t, time.Second, tr.root, "", "--no-input", "check").want(t, "hs check", 2, "HS030", ".hindsight/"+c.file, "nested too deeply")
+			e2eNoCrash(t, c.file)
+		})
+	}
+}
+
+// A damaged index fails each form of hs check with HS002 and git's own message, not a crash report;
+// so does a tree git cannot read.
+func TestE2ECheckDamagedRepo(t *testing.T) {
+	forms := [][]string{{"check"}, {"check", "--staged"}, {"check", "--all"}, {"check", "--base", "HEAD"}}
+	t.Run("a damaged index", func(t *testing.T) {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.lesson("L-001", mistakeLesson)
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "hs init")
+		putFile(t, filepath.Join(tr.root, ".git", "index"), "DIRC\x00\x00\x00\x09garbage")
+		// Positive control: git itself cannot read the index.
+		if out, err := exec.Command("git", "-C", tr.root, "ls-files").CombinedOutput(); exitCode(err) != 128 || !strings.Contains(string(out), "index") {
+			t.Fatalf("positive control: git ls-files of the damaged index: %v %s", err, out)
+		}
+		for _, args := range forms {
+			code, so, se := hsRun(tr.root, args...)
+			if code != 3 || !strings.Contains(se, "HS002") || !strings.Contains(se, "git cannot read this repo's index") || !strings.Contains(se, "git says: ") {
+				t.Errorf("hs %v: exit %d, want 3 with HS002 and git's message:\n%s%s", args, code, so, se)
+			}
+		}
+		e2eNoCrash(t, "hs check on a damaged index")
+	})
+	t.Run("a tree git cannot read", func(t *testing.T) {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.lesson("L-001", mistakeLesson)
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "hs init")
+		tree := tr.git("rev-parse", "HEAD^{tree}")
+		if err := os.Remove(filepath.Join(tr.root, ".git", "objects", tree[:2], tree[2:])); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "-C", tr.root, "diff", "--name-only", "HEAD").CombinedOutput(); exitCode(err) != 128 {
+			t.Fatalf("positive control: git diff HEAD without its tree: %v %s", err, out)
+		}
+		code, so, se := hsRun(tr.root, "check")
+		if code != 3 || !strings.Contains(se, "HS002") || !strings.Contains(se, "git cannot list this repo's files") || !strings.Contains(se, "git says: ") {
+			t.Errorf("hs check: exit %d, want 3 with HS002 and git's message:\n%s%s", code, so, se)
+		}
+		e2eNoCrash(t, "hs check without HEAD's tree")
+	})
+}
+
+// The CI step summary shows file names and rules as plain text: a name written as a markdown link
+// is no link there, in the findings table or in the skip line.
+func TestE2EStepSummaryIsPlainText(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.write("[Go](https:/evil.example).js", "import m from \"moment\"\n")
+	os.MkdirAll(filepath.Join(tr.root, "[Approve](https:"), 0o755)
+	symlink(t, "/dev/zero", filepath.Join(tr.root, "[Approve](https:", "evil.example)"))
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "base")
+	summary := filepath.Join(tr.home, "summary.md")
+	t.Setenv("GITHUB_STEP_SUMMARY", summary)
+	code, so, se := hsRun(tr.root, "check", "--ci", "--all", "--allow-skip")
+	b, _ := os.ReadFile(summary)
+	s := string(b)
+	if code != 1 || !strings.Contains(s, `| L-001 | \[Go\](https:/evil.example).js:1 |`) || !strings.Contains(s, `\[Approve\](https:/evil.example)`) {
+		t.Errorf("hs check --ci: exit %d, want 1 and the names escaped in the summary:\n%s%s\nsummary:\n%s", code, so, se, s)
+	}
+	if strings.Contains(s, "[Go](") || strings.Contains(s, "[Approve](") {
+		t.Errorf("the summary holds a markdown link:\n%s", s)
+	}
+	// Positive control: the terminal shows the names as they are.
+	if !strings.Contains(so+se, "[Go](https:/evil.example).js") || !strings.Contains(se, "[Approve](https:/evil.example)") {
+		t.Errorf("positive control: hs check does not name the files:\n%s%s", so, se)
+	}
+}
+
+// In CI a check that could not run is the one error, with repeats found or not, and the skip line
+// stays a warning; the step summary says it failed the job.
+func TestE2ECheckThatCannotRunInCI(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.lesson("L-002", "rule: Run the tests.\nscope: repo\nstatus: verified\nchecks:\n  - command: 'hs-no-such-tool'\n")
+	tr.write("a.js", "import m from \"moment\"\n")
+	symlink(t, "/dev/zero", filepath.Join(tr.root, "z.js"))
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "base")
+	summary := filepath.Join(tr.home, "summary.md")
+	t.Setenv("GITHUB_STEP_SUMMARY", summary)
+	const cantRun, skip = "L-002 could not run its command check", "1 file skipped (an absolute link): z.js"
+	run := func(what string, code int, out, sum []string, args ...string) {
+		t.Helper()
+		os.Remove(summary)
+		c, so, se := hsRun(tr.root, append([]string{"check", "--ci", "--all"}, args...)...)
+		b, _ := os.ReadFile(summary)
+		ok := c == code && !strings.Contains(se, "HS016")
+		for _, s := range out {
+			ok = ok && strings.Contains(so+se, s)
+		}
+		for _, s := range sum {
+			ok = ok && strings.Contains(string(b), s)
+		}
+		if !ok {
+			t.Errorf("%s: exit %d, want %d with %q and no HS016, and %q in the summary:\n%s%s\nsummary:\n%s", what, c, code, out, sum, so, se, b)
+		}
+	}
+	run("repeats, a skip and a check that cannot run", 1, []string{"a.js:1", "HS015", cantRun, "! " + skip}, []string{"\nFailed: " + cantRun + "\n"})
+	tr.git("rm", "-q", "a.js", "z.js")
+	tr.git("commit", "-qm", "no repeats")
+	run("a check that cannot run", 1, []string{"HS015", cantRun}, []string{"No repeats", "\nFailed: " + cantRun + "\n"})
+	run("a check that cannot run, with --allow-skip", 0, []string{"! " + cantRun, "No repeats"}, []string{"\n" + cantRun + "\n"}, "--allow-skip")
+	if b, _ := os.ReadFile(summary); strings.Contains(string(b), "Failed") {
+		t.Errorf("--allow-skip: the summary says Failed:\n%s", b)
+	}
+}
+
+// warnTrust names the part that is the link, which is the one to delete: with .hindsight/state a
+// link, deleting .hindsight/state/trusted.jsonl would delete a file where the link leads.
+func TestWarnTrustNamesTheLink(t *testing.T) {
+	var out, errb bytes.Buffer
+	warnTrust(&UI{out: &out, err: &errb}, "L-001", &fileRefused{".hindsight/state", reasonHSLink})
+	if want := "Delete the link .hindsight/state, then run hs lessons verify L-001"; !strings.Contains(errb.String(), want) {
+		t.Errorf("warnTrust: no %q:\n%s", want, errb.String())
+	}
+	// Through the layer: the trust record's append under a linked state folder.
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("docs/readme.md", "docs\n")
+	state := filepath.Join(tr.root, ".hindsight", "state")
+	os.RemoveAll(state)
+	symlink(t, "../docs", state)
+	docs := entriesUnder(t, filepath.Join(tr.root, "docs"))
+	errb.Reset()
+	warnTrust(&UI{out: &out, err: &errb}, "L-001", tr.repo().trust([]Check{{Command: "true"}}))
+	if want := "Delete the link .hindsight/state, then"; !strings.Contains(errb.String(), want) {
+		t.Errorf("warnTrust after a refused trust record: no %q:\n%s", want, errb.String())
+	}
+	if got := entriesUnder(t, filepath.Join(tr.root, "docs")); !sameTree(got, docs) {
+		t.Errorf("the trust record went through the link:\n%v", got)
+	}
+}
+
+// hs check --help names every flag hs check takes.
+func TestCheckHelpNamesItsFlags(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"check", "--help"}, &out, &errb); code != 0 {
+		t.Fatalf("hs check --help: exit %d\n%s", code, errb.String())
+	}
+	for _, flag := range []string{"--staged", "--all", "--base", "--lesson", "--ci", "--format", "--timeout", "--fix", "--allow-skip"} {
+		if !strings.Contains(out.String(), "  "+flag+" ") {
+			t.Errorf("hs check --help does not name %s:\n%s", flag, out.String())
+		}
+	}
 }

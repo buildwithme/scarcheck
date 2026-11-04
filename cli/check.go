@@ -482,7 +482,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			out, err = git(r.Root, "ls-files", "-z")
 		}
 		if err != nil {
-			return nil, internalErr(err)
+			return nil, gitListErr(err)
 		}
 		files = zsplit(out)
 		only := map[string]bool{}
@@ -491,7 +491,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		}
 		t, err := indexTree(r.Root, only)
 		if err != nil {
-			return nil, internalErr(err)
+			return nil, gitListErr(err)
 		}
 		defer t.Close()
 		cr.tree = missingTree{t, &missing}
@@ -499,7 +499,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		scope, scopeWord = "all", "files"
 		out, err := git(r.Root, "ls-files", "-z")
 		if err != nil {
-			return nil, internalErr(err)
+			return nil, gitListErr(err)
 		}
 		files = zsplit(out)
 	case f.str("base", "") != "":
@@ -524,7 +524,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		}
 		out, err := git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", mb)
 		if err != nil {
-			return nil, internalErr(err)
+			return nil, gitListErr(err)
 		}
 		files = zsplit(out)
 	default:
@@ -535,12 +535,12 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			out, err = git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", "HEAD")
 		}
 		if err != nil {
-			return nil, internalErr(err)
+			return nil, gitListErr(err)
 		}
 		files = zsplit(out)
 		untracked, err := git(r.Root, "ls-files", "-z", "--others", "--exclude-standard")
 		if err != nil {
-			return nil, internalErr(err)
+			return nil, gitListErr(err)
 		}
 		files = append(files, zsplit(untracked)...)
 		if len(f.pos) > 0 {
@@ -624,9 +624,6 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		g.ui.Warn(s.Lesson+" has a command check this machine has not run before, so it was skipped", "Command: "+visibleSource(s.Reason)+"\n"+fix)
 	}
 	data["untrusted"] = nonNil(cr.untrusted)
-	if ci {
-		writeStepSummary(cr.findings, stats0(cr, files, scopeWord, start), summaryNotes...)
-	}
 
 	// Annotations go with text output only; --format json keeps stdout one JSON document.
 	github := format == "github" || (format == "text" && !g.ui.json && ci && os.Getenv("GITHUB_ACTIONS") == "true")
@@ -649,9 +646,14 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			e.Why += "\nIn CI a check that cannot run counts as a failure."
 			e.Fix = append(e.Fix, "or allow skips: --allow-skip")
 			herr2 = e
+			summaryNotes = append(summaryNotes, "Failed: "+e.Message)
 		} else {
 			g.ui.Warn(e.Message, e.Why)
+			summaryNotes = append(summaryNotes, e.Message)
 		}
+	}
+	if ci {
+		writeStepSummary(cr.findings, stats0(cr, files, scopeWord, start), summaryNotes...)
 	}
 	stats := stats0(cr, files, scopeWord, start)
 	if len(cr.findings) > 0 {
@@ -671,10 +673,6 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		} else if grep {
 			g.ui.Hint("Meant it? Put // hs:allow %s <reason> on the line above", firstGrep(cr.findings))
 		}
-		if skipErr != nil {
-			return data, skipErr
-		}
-		return data, &HSError{Exit: 1, Code: "", Message: ""}
 	}
 	if herr2 != nil {
 		if skipErr != nil {
@@ -684,6 +682,9 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	}
 	if skipErr != nil {
 		return data, skipErr
+	}
+	if len(cr.findings) > 0 {
+		return data, &HSError{Exit: 1, Code: "", Message: ""}
 	}
 	if !g.ui.quiet {
 		g.ui.Out("%s No repeats · %s", g.ui.sym("✓"), stats)
@@ -703,9 +704,31 @@ func stagedMissing(path string) *HSError {
 		Fix: []string{"Stage the file again with git add, or re-clone the repo from a source you trust"}}
 }
 
+// gitListErr is a failed listing call of hs check. git's exit 128 is its fatal error about the
+// repo (a damaged index, a tree it cannot read), so it is HS002 with git's message, not a crash.
+func gitListErr(err error) *HSError {
+	if exitCode(err) != 128 {
+		return internalErr(err)
+	}
+	var ee *exec.ExitError
+	errors.As(err, &ee)
+	_, msg, _ := strings.Cut(err.Error(), ee.Error()+": ")
+	if strings.Contains(msg, "index") {
+		return &HSError{Code: "HS002", Exit: 3, Message: "git cannot read this repo's index", Why: "git says: " + visible(msg),
+			Fix: []string{"Delete the index (.git/index in a plain clone), then run git reset: your files stay, staged changes become unstaged"}}
+	}
+	return &HSError{Code: "HS002", Exit: 3, Message: "git cannot list this repo's files", Why: "git says: " + visible(msg),
+		Fix: []string{"Run git fsck to find what is damaged, or re-clone the repo from a source you trust"}}
+}
+
+// mdEscape keeps text from the repo (a file name, a rule) plain in the step summary's markdown:
+// no link, image, HTML, emphasis, math or table cell of its own, and one line.
+var mdEscape = strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "~", "\\~", "[", "\\[", "]", "\\]",
+	"<", "\\<", ">", "\\>", "&", "\\&", "|", "\\|", "$", "\\$", "!", "\\!", "@", "\\@", "\n", " ", "\r", " ")
+
 // writeStepSummary appends a table to $GITHUB_STEP_SUMMARY when GitHub Actions provides one,
-// unless a memory stop came first. notes follow it, one line each: the skip line, so a job its
-// skips failed does not read as a clean one.
+// unless a memory stop came first. notes follow it, one line each: the skip line and a check that
+// could not run, so a job they failed does not read as a clean one.
 func writeStepSummary(fs []Finding, stats string, notes ...string) {
 	p := os.Getenv("GITHUB_STEP_SUMMARY")
 	if p == "" || memoryStopped() != nil {
@@ -717,17 +740,16 @@ func writeStepSummary(fs []Finding, stats string, notes ...string) {
 		b.WriteString("No repeats · " + stats + "\n")
 	} else {
 		fmt.Fprintf(&b, "%s · %s\n\n| Lesson | Where | Rule |\n|---|---|---|\n", plural(len(fs), "repeat", "repeats"), stats)
-		cell := strings.NewReplacer("|", "\\|", "\n", " ")
 		for _, f := range fs {
 			where := f.File
 			if f.Line > 0 {
 				where += ":" + strconv.Itoa(f.Line)
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", f.Lesson, cell.Replace(where), cell.Replace(f.Rule))
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", mdEscape.Replace(f.Lesson), mdEscape.Replace(where), mdEscape.Replace(f.Rule))
 		}
 	}
 	for _, n := range notes {
-		b.WriteString("\n" + n + "\n")
+		b.WriteString("\n" + mdEscape.Replace(n) + "\n")
 	}
 	appendOutside(p, []byte(b.String())) // a FIFO, a link or a folder there gets nothing
 }
@@ -780,7 +802,9 @@ func warnTrust(u *UI, id string, err error) {
 	fix := "Then run hs lessons verify " + id
 	var fr *fileRefused
 	if errors.As(err, &fr) && fr.Reason == reasonHSLink {
-		fix = "Delete the link, then run hs lessons verify " + id
+		// Rel is the part that is the link (.hindsight/state), not the file asked for: deleting
+		// that file would delete the link's target.
+		fix = "Delete the link " + visible(fr.Rel) + ", then run hs lessons verify " + id
 	}
 	u.Warn("This machine could not record that you trust the command", visible(err.Error())+"\n"+fix)
 }
