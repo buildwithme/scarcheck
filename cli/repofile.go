@@ -45,11 +45,20 @@ const (
 	reasonLink       = "is a link"
 	reasonHardLink   = "has more than one name (a hard link)"
 	reasonTooMany    = "has too many parts or links"
+	reasonSwapped    = "changed while hs opened it"
 )
+
+// errSwapped: the file or folder opened is not the one fstatat showed, so another was swapped in.
+var errSwapped = errors.New(reasonSwapped)
 
 func reasonOver(max int64) string { return "is over " + sizeText(int(max)) }
 
-func reasonOpen(err error) string { return "cannot be opened: " + errText(err) }
+func reasonOpen(err error) string {
+	if errors.Is(err, errSwapped) {
+		return reasonSwapped
+	}
+	return "cannot be opened: " + errText(err)
+}
 
 // errText is an OS error number's text, without the path a PathError holds.
 func errText(err error) string {
@@ -66,6 +75,7 @@ const (
 	maxSteps  = 4096 // names looked up in all, links' targets included
 	maxLinks  = 40
 	maxStream = 64 << 20
+	maxName   = 255 // the longest name macOS and Linux take, in bytes
 )
 
 // stateIgnoreText is the .gitignore at the top of .hindsight/state, as ensureDir writes it.
@@ -73,7 +83,7 @@ const stateIgnoreText = "# Local only: prompts, commands and hook logs. Never co
 
 // Test seams: nil in production.
 var (
-	repoFileSeam  func(rel string)  // between the last name's fstatat and its open or create
+	repoFileSeam  func(rel string)  // between the last name's fstatat and its open, create or rename
 	repoEnterSeam func(name string) // between a folder's fstatat and its open
 	repoDirSeam   func(path string) // after a walk opened a folder; path is below the walk's base
 )
@@ -274,7 +284,7 @@ func openDir(dirfd int, name string, st *syscall.Stat_t) (int, error) {
 	}
 	if idOf(&ost) != idOf(st) {
 		syscall.Close(fd)
-		return -1, syscall.ESTALE
+		return -1, errSwapped
 	}
 	return fd, nil
 }
@@ -349,14 +359,20 @@ var (
 	repoTops   = map[string]*repoTop{} // the top -> its open folder, so each repo is opened once
 )
 
-// files is r's layer. The top opens at the first call that needs it, so a write refused after a memory stop needs no repo.
+// files is r's layer. Its first call opens the top at once, close to the repo check that found r;
+// a failure there is reported by each call, for its own file. After a memory stop nothing is
+// opened, so a write refused then needs no repo.
 func (r *Repo) files() (*repoDir, error) {
 	repoDirsMu.Lock()
-	defer repoDirsMu.Unlock()
 	d := repoDirs[r.Root]
-	if d == nil {
+	fresh := d == nil
+	if fresh {
 		d = &repoDir{root: r.Root}
 		repoDirs[r.Root] = d
+	}
+	repoDirsMu.Unlock()
+	if fresh && memoryStopped() == nil {
+		d.ready("")
 	}
 	return d, nil
 }
@@ -413,6 +429,9 @@ func (t *repoTop) ids(g gitRepo) error {
 		return err
 	}
 	t.top = idOf(&st)
+	if top, ok := checkedTop(g.dotGit); !ok || !sameInode(&st, top) {
+		return refuseRepo(tilde(g.top) + " changed after Hindsight checked it")
+	}
 	if err := statAt(t.fd, ".git", &st); err != nil || !sameInode(&st, g.dotGit) {
 		return refuseRepo(tilde(sub(g.top, ".git")) + " changed after Hindsight checked it")
 	}
@@ -503,6 +522,7 @@ type walk struct {
 	rest    []string
 	links   int
 	steps   int
+	judged  bool // the names after a missing folder passed unseen, and no link has added names since
 }
 
 func (d *repoDir) walkIn(rel string, rule linkRule, o walkOpts) (*walk, error) {
@@ -577,14 +597,20 @@ func (w *walk) run(q []step) error {
 				return nil
 			case slices.ContainsFunc(q, func(s step) bool { return s.name == ".." }):
 				return w.refuse(reasonBadLink) // as resolveLink: nothing to go up from
-			case w.text:
+			case !w.text && !w.mk:
+				return notExist(w.rel)
+			}
+			if err := w.unseen(s, q); err != nil {
+				return err
+			}
+			if w.text {
 				w.name = s.name
 				for _, r := range q {
-					w.rest = append(w.rest, r.name)
+					if r.name != "" && r.name != "." {
+						w.rest = append(w.rest, r.name) // as the walk skips them, so the text is the file a write makes
+					}
 				}
 				return nil
-			case !w.mk:
-				return notExist(w.rel)
 			}
 			if err := w.mkdir(cur, s.name); err != nil {
 				return err
@@ -609,6 +635,7 @@ func (w *walk) run(q []step) error {
 			if q = append(t, q...); len(q)+len(w.stack)-1 > maxParts {
 				return w.refuse(reasonTooMany)
 			}
+			w.judged = false
 		case syscall.S_IFDIR:
 			if last && !w.dirs {
 				return w.final(s.name, &st)
@@ -627,6 +654,33 @@ func (w *walk) run(q []step) error {
 		}
 	}
 	return w.self()
+}
+
+// unseen judges by name the names below the missing folder s, which no fstatat can show, before a
+// write makes them or a key names them: a part like .git, .hindsight made at the top where the rule
+// refuses entering it, a name too long for the disk, and a folder where a file is asked for.
+func (w *walk) unseen(s step, q []step) error {
+	if w.judged {
+		return nil
+	}
+	if !s.hooks && w.fromTop && len(w.stack) == 1 && likeName(s.name, ".hindsight") {
+		if err := w.intoHS(s); err != nil {
+			return err
+		}
+	}
+	for _, u := range append([]step{s}, q...) {
+		switch {
+		case !u.hooks && likeGit(u.name):
+			return w.refuse(reasonGit)
+		case len(u.name) > maxName:
+			return w.refuse(reasonOpen(syscall.ENAMETOOLONG))
+		}
+	}
+	if !w.dirs && len(q) > 0 && (q[len(q)-1].name == "" || q[len(q)-1].name == ".") {
+		return isFolder(w.rel)
+	}
+	w.judged = true
+	return nil
 }
 
 func (w *walk) linkReason(cur frame, name string) string {
@@ -687,6 +741,10 @@ func (w *walk) enter(s step, st *syscall.Stat_t) error {
 		return w.osErr(err)
 	}
 	w.stack = append(w.stack, frame{fd: fd, name: s.name, kind: kind})
+	if below := &w.stack[len(w.stack)-2]; w.rule == noLinks && len(w.stack) > 2 {
+		syscall.Close(below.fd) // no link, so no .. comes back to it; the base stays open
+		below.fd = -1
+	}
 	if kind == stateDir && cur.kind == hsDir && w.mk {
 		if err := w.stateIgnore(fd); err != nil {
 			return err
@@ -749,7 +807,7 @@ func (w *walk) mkdir(cur frame, name string) error {
 		mode = 0o700
 	}
 	if err := mkdirAt(cur.fd, name, mode); err != nil && err != syscall.EEXIST {
-		return w.osErr(err)
+		return &fs.PathError{Op: "mkdir", Path: w.rel, Err: err}
 	}
 	return nil
 }
@@ -765,7 +823,7 @@ func (w *walk) stateIgnore(dirfd int) error {
 		return nil
 	}
 	if err != nil {
-		return w.osErr(err)
+		return &fs.PathError{Op: "create", Path: ".hindsight/state/.gitignore", Err: err}
 	}
 	err = writeAll(fd, []byte(stateIgnoreText))
 	if cerr := syscall.Close(fd); err == nil {
@@ -778,7 +836,9 @@ func (w *walk) stateIgnore(dirfd int) error {
 }
 
 func (w *walk) pop() {
-	syscall.Close(w.dir())
+	if fd := w.dir(); fd >= 0 {
+		syscall.Close(fd)
+	}
 	w.stack = w.stack[:len(w.stack)-1]
 }
 
@@ -848,7 +908,7 @@ func (w *walk) openFile(flags int, max int64) (int, error) {
 		err = w.osErr(err)
 	}
 	if err == nil && idOf(&w.st) != id {
-		err = w.refuse(reasonOpen(syscall.ESTALE))
+		err = w.refuse(reasonSwapped)
 	}
 	if err != nil {
 		syscall.Close(fd)
@@ -900,6 +960,9 @@ func (w *walk) replace(data []byte, perm uint32) error {
 		err = cerr
 	}
 	if err == nil {
+		if repoFileSeam != nil {
+			repoFileSeam(w.rel)
+		}
 		err = renameAt(dir, tmp, w.name)
 	}
 	if err != nil {
@@ -940,6 +1003,9 @@ func (w *walk) rename(oldName, newName string) error {
 // --- the calls ---
 
 func (d *repoDir) readIn(rel string, max int64, rule linkRule) ([]byte, error) {
+	if max < 0 {
+		return nil, &fileRefused{rel, reasonOpen(syscall.EINVAL)} // every read has a limit
+	}
 	w, err := d.walkIn(rel, rule, walkOpts{})
 	if err != nil {
 		return nil, err
@@ -948,8 +1014,11 @@ func (d *repoDir) readIn(rel string, max int64, rule linkRule) ([]byte, error) {
 	return w.read(max)
 }
 
-// openIn streams a state file up to its size at the open: lines appended later are not read.
+// openIn streams a state file up to its size at the open, at most 64 MB: lines appended later are not read.
 func (d *repoDir) openIn(rel string, max int64) (io.ReadCloser, error) {
+	if max < 0 || max > maxStream {
+		max = maxStream
+	}
 	w, err := d.walkIn(rel, noLinks, walkOpts{})
 	if err != nil {
 		return nil, err
@@ -1083,6 +1152,9 @@ func (d *repoDir) openLog(rel string, acc int) (int, error) {
 		if err == nil {
 			return fd, nil
 		}
+		if err != syscall.EEXIST && err != syscall.ENOENT {
+			return -1, &fs.PathError{Op: "create", Path: rel, Err: err}
+		}
 		if err != syscall.EEXIST || tries > 0 {
 			return -1, w.osErr(err)
 		}
@@ -1119,17 +1191,19 @@ func (w *walk) restat() error {
 
 // withLog runs fn with the log at rel locked (flock), so two parallel hooks never use the same record.
 func (d *repoDir) withLog(rel string, fn func(records io.Reader, add func([]byte) error) error) error {
-	writeMu.Lock()
-	err := memoryStopped()
-	fd := -1
-	if err == nil {
-		fd, err = d.openLog(rel, syscall.O_RDWR)
-	}
-	writeMu.Unlock()
+	fd, err := func() (int, error) {
+		writeMu.Lock()
+		defer writeMu.Unlock() // a panic in the open must not leave it held: crash() writes through it
+		if err := memoryStopped(); err != nil {
+			return -1, err
+		}
+		return d.openLog(rel, syscall.O_RDWR)
+	}()
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
+	l := &heldLog{rd: fileReader{fd: fd}}
+	defer l.close()
 	if err := lockLog(fd); err != nil {
 		return &fs.PathError{Op: "lock", Path: rel, Err: err}
 	}
@@ -1140,18 +1214,50 @@ func (d *repoDir) withLog(rel string, fn func(records io.Reader, add func([]byte
 	if st.Size > maxStream {
 		return &fileRefused{rel, reasonOver(maxStream)}
 	}
+	l.rd.left = st.Size
 	add := func(b []byte) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		if err := memoryStopped(); err != nil {
 			return err
 		}
-		if err := writeAll(fd, b); err != nil {
+		if err := l.write(b); err != nil {
 			return &fs.PathError{Op: "write", Path: rel, Err: err}
 		}
 		return nil
 	}
-	return fn(struct{ io.Reader }{&fileReader{fd: fd, left: st.Size}}, add) // the wrapper hides Close, so fn cannot close the log
+	return fn(l, add) // a heldLog has no Close, so fn cannot close the log
+}
+
+// heldLog is the log while withLog holds it. Once withLog returns, its reader and add fail: the
+// file's number is closed, and a later open may have taken it for another file.
+type heldLog struct {
+	mu sync.Mutex
+	rd fileReader // rd.fd is -1 once closed
+}
+
+func (l *heldLog) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.rd.fd < 0 {
+		return 0, fs.ErrClosed
+	}
+	return l.rd.Read(p)
+}
+
+func (l *heldLog) write(b []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.rd.fd < 0 {
+		return fs.ErrClosed
+	}
+	return writeAll(l.rd.fd, b)
+}
+
+func (l *heldLog) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.rd.Close()
 }
 
 // lockLog takes the log's lock without waiting on it, tried every 20 ms for up to 1 s: a hook never waits on another process.
@@ -1277,9 +1383,28 @@ func partsBelow(p string, id fileID) ([]string, bool) {
 	return nil, false
 }
 
+// rel is name in h as a refusal names it: below h's base, or its path in a folder of the person's own.
+func (h hooksDir) rel(name string) string {
+	if h.global {
+		return sub(h.dir, name)
+	}
+	return strings.Join(append(slices.Clone(h.parts), name), "/")
+}
+
+// plain refuses a hook name that is not one plain part, on either branch: filepath.Join would clean a .. away.
+func (h hooksDir) plain(names ...string) error {
+	for _, n := range names {
+		if !plainName(n) {
+			return &fileRefused{h.rel(n), reasonOpen(syscall.EINVAL)}
+		}
+	}
+	return nil
+}
+
 // hookWalk goes down h's folder from its base with noLinks, entering the git folder there only, then to name by rule.
+// Callers check name with h.plain first.
 func (d *repoDir) hookWalk(h hooksDir, name string, rule linkRule, o walkOpts) (*walk, error) {
-	rel := strings.Join(append(slices.Clone(h.parts), name), "/")
+	rel := h.rel(name)
 	t, err := d.ready(rel)
 	if err != nil {
 		return nil, err
@@ -1294,9 +1419,6 @@ func (d *repoDir) hookWalk(h hooksDir, name string, rule linkRule, o walkOpts) (
 		steps = append(steps, step{name: p, hooks: true})
 	}
 	if name != "" || !o.dirs {
-		if !plainName(name) {
-			return nil, w.refuse(reasonOpen(syscall.EINVAL))
-		}
 		steps = append(steps, step{name: name})
 	}
 	if err := w.run(steps); err != nil {
@@ -1308,6 +1430,9 @@ func (d *repoDir) hookWalk(h hooksDir, name string, rule linkRule, o walkOpts) (
 
 // readHookIn reads a hook; under inRepoLinks a link at name is followed from the hooks folder, .. included, as hs hooks status shows it.
 func (d *repoDir) readHookIn(h hooksDir, name string, max int64, rule linkRule) ([]byte, error) {
+	if err := h.plain(name); err != nil {
+		return nil, err
+	}
 	if h.global {
 		return readOutside(filepath.Join(h.dir, name), max)
 	}
@@ -1321,6 +1446,9 @@ func (d *repoDir) readHookIn(h hooksDir, name string, max int64, rule linkRule) 
 
 // resolveHookIn is the file name leads to on the status walk, below the top; in a hooks folder outside the top it is that file's own path, and a link there is refused.
 func (d *repoDir) resolveHookIn(h hooksDir, name string) (string, error) {
+	if err := h.plain(name); err != nil {
+		return "", err
+	}
 	if h.global {
 		return filepath.Join(h.dir, name), nil
 	}
@@ -1354,6 +1482,14 @@ func readOutside(p string, max int64) ([]byte, error) {
 
 // writeHookIn writes a hook with exactly mode, never through a link; with keep, the old hook is first renamed to keep, as one step for Ctrl-C.
 func (d *repoDir) writeHookIn(h hooksDir, name, keep string, data []byte, mode os.FileMode) error {
+	if err := h.plain(name); err != nil {
+		return err
+	}
+	if keep != "" {
+		if err := h.plain(keep); err != nil {
+			return err
+		}
+	}
 	if h.global {
 		if keep != "" {
 			keep = filepath.Join(h.dir, keep)
@@ -1388,11 +1524,8 @@ func (d *repoDir) writeHookIn(h hooksDir, name, keep string, data []byte, mode o
 	return nil
 }
 
-// keep renames the result to keep, which must be free, so no hook of the person's is written over.
+// keep renames the result to keep, a plain name that must be free, so no hook of the person's is written over.
 func (w *walk) keep(keep string) error {
-	if !plainName(keep) {
-		return w.refuse(reasonOpen(syscall.EINVAL))
-	}
 	var st syscall.Stat_t
 	if err := statAt(w.dir(), keep, &st); err == nil {
 		return &fs.PathError{Op: "rename", Path: keep, Err: syscall.EEXIST}
@@ -1406,13 +1539,16 @@ func (w *walk) keep(keep string) error {
 }
 
 func (d *repoDir) removeHookIn(h hooksDir, name string) error {
-	if h.global {
-		return removeFile(filepath.Join(h.dir, name))
+	if err := h.plain(name); err != nil {
+		return err
 	}
 	writeMu.Lock()
 	defer writeMu.Unlock()
 	if err := memoryStopped(); err != nil {
 		return err
+	}
+	if h.global {
+		return os.Remove(filepath.Join(h.dir, name))
 	}
 	w, err := d.hookWalk(h, name, noLinks, walkOpts{keepLink: true})
 	if err != nil {
@@ -1423,16 +1559,16 @@ func (d *repoDir) removeHookIn(h hooksDir, name string) error {
 }
 
 func (d *repoDir) renameHookIn(h hooksDir, oldName, newName string) error {
-	if h.global {
-		if err := memoryStopped(); err != nil {
-			return err
-		}
-		return os.Rename(filepath.Join(h.dir, oldName), filepath.Join(h.dir, newName))
+	if err := h.plain(oldName, newName); err != nil {
+		return err
 	}
 	writeMu.Lock()
 	defer writeMu.Unlock()
 	if err := memoryStopped(); err != nil {
 		return err
+	}
+	if h.global {
+		return os.Rename(filepath.Join(h.dir, oldName), filepath.Join(h.dir, newName))
 	}
 	w, err := d.hookWalk(h, "", noLinks, walkOpts{dirs: true})
 	if err != nil {
@@ -1488,6 +1624,8 @@ func refusalErr(code, name string, err error) *HSError {
 	why := err.Error()
 	var fr *fileRefused
 	var pe *fs.PathError
+	var le *os.LinkError
+	written := false // the OS failed a change (a write, create, rename, mkdir or remove), not a read or a rule
 	switch {
 	case errors.As(err, &fr):
 		why = fr.Reason
@@ -1501,6 +1639,12 @@ func refusalErr(code, name string, err error) *HSError {
 		}
 		if name == "" {
 			name = pe.Path
+		}
+		written = slices.Contains([]string{"write", "create", "createtemp", "rename", "mkdir", "remove", "chmod", "sync", "close"}, pe.Op)
+	case errors.As(err, &le):
+		why, written = errText(le.Err), true
+		if name == "" {
+			name = le.New
 		}
 	}
 	if name == "" {
@@ -1521,6 +1665,14 @@ func refusalErr(code, name string, err error) *HSError {
 		if msg != "" {
 			return &HSError{Code: "HS020", Exit: 1, Message: visible(name) + msg, Why: visible(fr.Error()) + ".", Fix: []string{fix}}
 		}
+	}
+	if written {
+		exit := 1
+		if code == "HS030" {
+			exit = 2
+		}
+		return &HSError{Code: code, Exit: exit, Message: visible(name) + " cannot be written: " + visible(why),
+			Fix: []string{"Free some space on its disk, or make its folder writable for you, then run this again"}}
 	}
 	switch code {
 	case "HS041":
@@ -1567,7 +1719,7 @@ func homePath(k homeKind, rel string) (string, bool) {
 			base = filepath.Join(home, "Library", "Application Support", "hindsight")
 		}
 	case homePersonal:
-		base = filepath.Join(home, ".config", "hindsight", "personal") // on every system, as before
+		base = filepath.Join(home, ".config", "hindsight", "personal") // under .config on every system, macOS included
 	case homeCache:
 		base = filepath.Join(home, ".cache", "hindsight")
 		if mac {
@@ -1647,9 +1799,11 @@ func openHome(k homeKind, rel string) (io.ReadCloser, error) {
 	return &fileReader{fd: fd, left: size}, nil
 }
 
-// writeHome replaces a home file through a temp file with exactly mode, so an older file with a
-// looser mode is tightened; the missing folders are made 0700. A link at the name is followed, so
-// the file it names gets the bytes and the link stays.
+// writeHome replaces a home file through a temp file and never loosens it: an existing file keeps
+// its mode, tightened to mode (a 0644 credentials file becomes 0600, a 0600 settings file stays
+// 0600), and a new one gets mode &^ umask. The missing folders are made 0700, and the kind's own
+// folder is tightened to 0700; the agent kind's is the home folder, the person's, left as it is.
+// A link at the name is followed, so the file it names gets the bytes and the link stays.
 func writeHome(k homeKind, rel string, data []byte, mode os.FileMode) error {
 	p, ok := homePath(k, rel)
 	if !ok {
@@ -1663,16 +1817,26 @@ func writeHome(k homeKind, rel string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
+	if base, _ := homePath(k, ""); k != homeAgent {
+		if fi, err := os.Stat(base); err == nil && fi.IsDir() && fi.Mode().Perm()&0o077 != 0 {
+			if err := os.Chmod(base, 0o700); err != nil {
+				return err
+			}
+		}
+	}
 	real, err := resolveLink(p)
 	if err != nil {
 		return err
 	}
+	perm := mode.Perm() &^ umask
 	if fi, err := os.Lstat(real); err == nil && !fi.Mode().IsRegular() {
 		return &fileRefused{real, reasonNotRegular}
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	} else if err == nil {
+		perm = fi.Mode().Perm() & mode.Perm()
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := replaceFile(real, data, mode.Perm()); err != nil {
+	if err := replaceFile(real, data, perm); err != nil {
 		return err
 	}
 	wrote++

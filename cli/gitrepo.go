@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -63,6 +64,25 @@ type repoWalk struct {
 type foundRepo struct {
 	top, gitDir, common string
 	dotGit              fs.FileInfo // <top>/.git as it was checked (Lstat)
+}
+
+// checkedTops is <top> as each repo check saw it (Lstat), by the stat of the .git entry that check
+// judged (foundRepo.dotGit), so the file layer opens the top only while it is still that folder.
+var (
+	checkedTopsMu sync.Mutex
+	checkedTops   = map[*syscall.Stat_t]fs.FileInfo{}
+)
+
+// checkedTop is the top the repo check that judged dotGit saw.
+func checkedTop(dotGit fs.FileInfo) (fs.FileInfo, bool) {
+	st, ok := statOf(dotGit)
+	if !ok {
+		return nil, false
+	}
+	checkedTopsMu.Lock()
+	defer checkedTopsMu.Unlock()
+	top, ok := checkedTops[st]
+	return top, ok
 }
 
 // refuseRepo is HS002 with a reason that names a file. The reason can hold names the repo chose,
@@ -126,7 +146,13 @@ func findRepoFrom(start string, depth int, w *repoWalk) (foundRepo, error) {
 		}
 		gfi, err := os.Lstat(sub(d, ".git"))
 		if err == nil {
-			return checkDotGit(d, gfi, depth, w)
+			r, err := checkDotGit(d, gfi, depth, w)
+			if st, ok := statOf(gfi); ok && err == nil {
+				checkedTopsMu.Lock()
+				checkedTops[st] = fi
+				checkedTopsMu.Unlock()
+			}
+			return r, err
 		}
 		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return foundRepo{}, errOutsideRepo // a folder hs cannot look into: git is not asked either

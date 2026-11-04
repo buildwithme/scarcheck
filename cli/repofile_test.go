@@ -18,6 +18,14 @@ import (
 // layerRepo is a repo with a minimal .git, docs/a.md and an empty .hindsight/state, under a folder of its own.
 func layerRepo(t *testing.T) (string, *repoDir) {
 	t.Helper()
+	root := layerRoot(t)
+	d, _ := (&Repo{Root: root}).files()
+	return root, d
+}
+
+// layerRoot is layerRepo's folder, with no layer opened on it yet.
+func layerRoot(t *testing.T) string {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -31,8 +39,7 @@ func layerRepo(t *testing.T) (string, *repoDir) {
 	putFile(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
 	putFile(t, filepath.Join(root, ".git", "config"), "[core]\n")
 	putFile(t, filepath.Join(root, "docs", "a.md"), "docs\n")
-	d, _ := (&Repo{Root: root}).files()
-	return root, d
+	return root
 }
 
 func symlink(t *testing.T, target, p string) {
@@ -186,6 +193,9 @@ func TestRepoFileReader(t *testing.T) {
 		{"a part like .git in rel", ".git/config", noLinks, reasonGit},
 		{"a .. in rel", "docs/../ok.txt", noLinks, reasonOpen(syscall.EINVAL)},
 		{"a NUL in rel", "ok\x00.txt", noLinks, reasonOpen(syscall.EINVAL)},
+		{"an empty part in rel", "docs//a.md", noLinks, reasonOpen(syscall.EINVAL)},
+		{"a leading / in rel", "/docs/a.md", noLinks, reasonOpen(syscall.EINVAL)},
+		{"a . in rel", "docs/./a.md", noLinks, reasonOpen(syscall.EINVAL)},
 	} {
 		quick(t, c.what, func() {
 			_, err := d.readIn(c.rel, mb, c.rule)
@@ -213,6 +223,8 @@ func TestRepoFileReader(t *testing.T) {
 	if _, err := d.readIn("nope", mb, inRepoLinks); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing file: %v, want fs.ErrNotExist", err)
 	}
+	_, noLimit := d.readIn("ok.txt", -1, noLinks)
+	wantRefused(t, "a read with no limit", noLimit, reasonOpen(syscall.EINVAL))
 	// A check skips .hindsight without a count: missing, not refused, also by a link from the top or below.
 	symlink(t, "../.hindsight/config.toml", in("docs/hl"))
 	for _, rel := range []string{".hindsight/config.toml", "hl", "docs/hl"} {
@@ -229,7 +241,7 @@ func TestRepoFileReader(t *testing.T) {
 	}{
 		{"a FIFO", func(p string) { os.Remove(p); syscall.Mkfifo(p, 0o644) }, reasonNotRegular},
 		{"a 2 MB file", func(p string) { os.WriteFile(p+".new", make([]byte, 2*mb), 0o644); os.Rename(p+".new", p) }, reasonOver(mb)},
-		{"another small file", func(p string) { os.WriteFile(p+".new", []byte("other\n"), 0o644); os.Rename(p+".new", p) }, reasonOpen(syscall.ESTALE)},
+		{"another small file", func(p string) { os.WriteFile(p+".new", []byte("other\n"), 0o644); os.Rename(p+".new", p) }, reasonSwapped},
 	} {
 		p := in("swap.txt")
 		os.Remove(p)
@@ -246,11 +258,12 @@ func TestRepoFileReader(t *testing.T) {
 	// A folder is checked once open: another folder or a FIFO swapped in after its fstatat is refused.
 	putFile(t, in("other/a.md"), "other\n")
 	for _, c := range []struct {
-		what string
-		swap func()
+		what   string
+		swap   func()
+		reason string
 	}{
-		{"another folder", func() { os.Rename(in("docs"), in("docs-old")); os.Rename(in("other"), in("docs")) }},
-		{"a FIFO", func() { os.Rename(in("docs"), in("docs-old")); syscall.Mkfifo(in("docs"), 0o644) }},
+		{"another folder", func() { os.Rename(in("docs"), in("docs-old")); os.Rename(in("other"), in("docs")) }, reasonSwapped},
+		{"a FIFO", func() { os.Rename(in("docs"), in("docs-old")); syscall.Mkfifo(in("docs"), 0o644) }, reasonOpen(syscall.ENOTDIR)},
 	} {
 		repoEnterSeam = func(name string) {
 			if name == "docs" {
@@ -258,11 +271,8 @@ func TestRepoFileReader(t *testing.T) {
 			}
 		}
 		quick(t, "docs swapped for "+c.what, func() {
-			b, err := d.readIn("docs/a.md", mb, noLinks)
-			var fr *fileRefused
-			if !errors.As(err, &fr) || !strings.HasPrefix(fr.Reason, "cannot be opened: ") {
-				t.Errorf("docs swapped for %s: %q, %v; want refused", c.what, b, err)
-			}
+			_, err := d.readIn("docs/a.md", mb, noLinks)
+			wantRefused(t, "docs swapped for "+c.what, err, c.reason)
 		})
 		repoEnterSeam = nil
 		os.RemoveAll(in("docs"))
@@ -366,6 +376,19 @@ func TestRepoFileFoldersByIdentity(t *testing.T) {
 	if _, err := as(func(t *repoTop) { t.hs, t.hasHS = docs, true }).readIn("docs/a.md", 1<<20, noLinks); err != nil {
 		t.Errorf("noLinks reads in .hindsight: %v", err)
 	}
+	// The same folders as the last name, not entered: a stat or a key of the folder itself.
+	_, err = as(func(t *repoTop) { t.git = docs }).statIn("docs", noLinks)
+	wantRefused(t, "statIn of docs as the git folder", err, reasonGit)
+	_, err = as(func(t *repoTop) { t.common = docs }).resolveIn("docs", inRepoLinks)
+	wantRefused(t, "resolveIn of docs as the common folder", err, reasonGit)
+	symlink(t, ".hindsight", filepath.Join(root, "x"))
+	_, err = d.statIn("x", inRepoLinks)
+	wantRefused(t, "statIn of x -> .hindsight", err, reasonHS)
+	_, err = d.resolveIn("x", inRepoLinks)
+	wantRefused(t, "resolveIn of x -> .hindsight", err, reasonHS)
+	if fi, err := d.statIn("docs", noLinks); err != nil || !fi.IsDir() {
+		t.Errorf("positive control: statIn of docs: %v, %v", fi, err)
+	}
 }
 
 // A name an at-call gets whole holds no / or NUL: openat would follow a link in its middle.
@@ -387,6 +410,33 @@ func TestRepoFileAtNames(t *testing.T) {
 			}
 			t.Errorf("openAt %q: %v, want EINVAL", name, err)
 		}
+	}
+	// Each call that would change something through l: read a link, make a folder, rename, unlink.
+	symlink(t, "a.md", filepath.Join(root, "docs", "lnk"))
+	putFile(t, filepath.Join(root, "x"), "x\n")
+	buf := make([]byte, readlinkSize)
+	for _, name := range []string{"l/lnk", "docs\x00", ""} {
+		if _, err := readlinkAt(t0.fd, name, buf); err != syscall.EINVAL {
+			t.Errorf("readlinkAt %q: %v, want EINVAL", name, err)
+		}
+	}
+	for _, name := range []string{"l/new", "docs\x00", ""} {
+		if err := mkdirAt(t0.fd, name, 0o755); err != syscall.EINVAL {
+			t.Errorf("mkdirAt %q: %v, want EINVAL", name, err)
+		}
+	}
+	for _, c := range [][2]string{{"l/a.md", "moved"}, {"x", "l/y"}, {"", "moved"}, {"x", ""}} {
+		if err := renameAt(t0.fd, c[0], c[1]); err != syscall.EINVAL {
+			t.Errorf("renameAt %q %q: %v, want EINVAL", c[0], c[1], err)
+		}
+	}
+	for _, name := range []string{"l/a.md", "docs\x00", ""} {
+		if err := unlinkAt(t0.fd, name); err != syscall.EINVAL {
+			t.Errorf("unlinkAt %q: %v, want EINVAL", name, err)
+		}
+	}
+	if !fileExists(filepath.Join(root, "docs", "a.md")) || !fileExists(filepath.Join(root, "x")) || fileExists(filepath.Join(root, "docs", "new")) || fileExists(filepath.Join(root, "docs", "y")) {
+		t.Error("an at-call with a / changed a file through l")
 	}
 	if err := os.WriteFile(filepath.Join(root, "l", "b.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err) // positive control: a path call follows l
@@ -511,8 +561,8 @@ func TestRepoFileWriter(t *testing.T) {
 	}
 
 	// Positive control: a path write through each link lands in its target.
-	os.WriteFile(in("g1"), []byte("[core]\n"), 0o644)
-	if read(".git/config") != "[core]\n" {
+	os.WriteFile(in("g1"), []byte("[core]\n\tbare = false\n"), 0o644)
+	if read(".git/config") != "[core]\n\tbare = false\n" {
 		t.Error("the fixture's g1 does not lead to .git/config")
 	}
 	os.WriteFile(in(".hindsight/state/x.json"), []byte("docs\n"), 0o644)
@@ -996,10 +1046,437 @@ func TestRepoFileRefusalErr(t *testing.T) {
 		{"HS041", "", &fileRefused{".claude/settings.json", reasonGit}, HSError{Code: "HS020", Message: ".claude/settings.json links into the repo's git folder, so it was not changed"}},
 		{"HS020", "", &fileRefused{"CLAUDE.md", reasonHS}, HSError{Code: "HS020", Message: "CLAUDE.md links into .hindsight, so it was not changed"}},
 		{"HS020", "", refuseRepo("x"), HSError{Code: "HS002", Message: "Hindsight does not read this repo: x"}},
+		// The OS failing a change is a write error, with a fix for a write, whoever asks.
+		{"HS020", "", &fs.PathError{Op: "write", Path: "CLAUDE.md", Err: syscall.ENOSPC}, HSError{Code: "HS020", Exit: 1, Message: "CLAUDE.md cannot be written: " + syscall.ENOSPC.Error(), Fix: []string{writeFix}}},
+		{"HS020", "", &fs.PathError{Op: "create", Path: ".husky/pre-commit", Err: syscall.EROFS}, HSError{Code: "HS020", Exit: 1, Message: ".husky/pre-commit cannot be written: " + syscall.EROFS.Error(), Fix: []string{writeFix}}},
+		{"HS041", "", &fs.PathError{Op: "rename", Path: ".claude/settings.json", Err: syscall.EACCES}, HSError{Code: "HS041", Exit: 1, Message: ".claude/settings.json cannot be written: " + syscall.EACCES.Error(), Fix: []string{writeFix}}},
+		{"HS020", "", &fs.PathError{Op: "mkdir", Path: "nd/CLAUDE.md", Err: syscall.EACCES}, HSError{Code: "HS020", Exit: 1, Message: "nd/CLAUDE.md cannot be written: " + syscall.EACCES.Error(), Fix: []string{writeFix}}},
+		{"HS020", "x.md", &fs.PathError{Op: "remove", Path: "x.md", Err: syscall.EPERM}, HSError{Code: "HS020", Exit: 1, Message: "x.md cannot be written: " + syscall.EPERM.Error(), Fix: []string{writeFix}}},
+		{"HS030", "", &os.LinkError{Op: "rename", Old: "creds.tmp", New: "creds", Err: syscall.EDQUOT}, HSError{Code: "HS030", Exit: 2, Message: "creds cannot be written: " + syscall.EDQUOT.Error(), Fix: []string{writeFix}}},
 	} {
 		got := refusalErr(c.code, c.name, c.err)
 		if got.Code != c.want.Code || got.Message != c.want.Message {
 			t.Errorf("refusalErr(%s, %q, %v): %s %q, want %s %q", c.code, c.name, c.err, got.Code, got.Message, c.want.Code, c.want.Message)
 		}
+		if c.want.Fix != nil && (got.Exit != c.want.Exit || strings.Join(got.Fix, "\n") != strings.Join(c.want.Fix, "\n")) {
+			t.Errorf("refusalErr(%s, %q, %v): exit %d, fix %q; want %d, %q", c.code, c.name, c.err, got.Exit, got.Fix, c.want.Exit, c.want.Fix)
+		}
 	}
+}
+
+const writeFix = "Free some space on its disk, or make its folder writable for you, then run this again"
+
+// wantChanged fails unless err is the repo check's HS002 for a top or .git that changed after it.
+func wantChanged(t *testing.T, what string, err error) {
+	t.Helper()
+	var herr *HSError
+	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "changed after Hindsight checked it") {
+		t.Errorf("%s: %v, want HS002 changed after Hindsight checked it", what, err)
+	}
+}
+
+// swapTop moves root's .git into a new folder at root's path, as an agent can between the repo check and the top's open.
+func swapTop(t *testing.T, root string) {
+	t.Helper()
+	if err := os.Rename(root, root+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root+".old", ".git"), filepath.Join(root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(root, "docs", "a.md"), "planted\n")
+}
+
+// The top is the folder the repo check saw and its .git the entry the check judged; files opens it at once.
+func TestRepoFileTopChecked(t *testing.T) {
+	// The top swapped for a new folder holding the same .git, after the check and before the open.
+	root := layerRoot(t)
+	if _, err := gitRepoOf(root); err != nil {
+		t.Fatal(err)
+	}
+	swapTop(t, root)
+	d, _ := (&Repo{Root: root}).files()
+	_, err := d.readIn("docs/a.md", 1<<20, noLinks)
+	wantChanged(t, "a read after the top was swapped", err)
+	wantChanged(t, "a write after the top was swapped", d.writeIn("new.txt", []byte("x"), 0o644, noLinks))
+	if fileExists(filepath.Join(root, "new.txt")) || fileExists(filepath.Join(root+".old", "new.txt")) {
+		t.Error("a write landed after the top was swapped")
+	}
+
+	// .git swapped for another folder after the check.
+	root = layerRoot(t)
+	if _, err := gitRepoOf(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, ".git"), filepath.Join(root, ".git-old")); err != nil {
+		t.Fatal(err)
+	}
+	os.Mkdir(filepath.Join(root, ".git"), 0o755)
+	d, _ = (&Repo{Root: root}).files()
+	_, err = d.readIn("docs/a.md", 1<<20, noLinks)
+	wantChanged(t, "a read after .git was swapped", err)
+
+	// files opened the top before the swap: later calls stay in the folder the check saw.
+	root = layerRoot(t)
+	d, _ = (&Repo{Root: root}).files()
+	swapTop(t, root)
+	if b, err := d.readIn("docs/a.md", 1<<20, noLinks); err != nil || string(b) != "docs\n" {
+		t.Errorf("a read after files() and a swap: %q, %v; want the checked top's docs", b, err)
+	}
+}
+
+// .hindsight made after the top opened (by hs init) is judged by identity too.
+func TestRepoFileHindsightMadeLater(t *testing.T) {
+	root := layerRoot(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	os.RemoveAll(in(".hindsight"))
+	d, _ := (&Repo{Root: root}).files()
+	if tp, err := d.ready("x"); err != nil || tp.hasHS {
+		t.Fatalf("the top opened with .hindsight there (%v) or failed: %v", tp != nil && tp.hasHS, err)
+	}
+	putFile(t, in(".hindsight/config.toml"), "version = 1\n")
+	symlink(t, ".hindsight/config.toml", in("CLAUDE.md"))
+	_, err := d.readIn("CLAUDE.md", 1<<20, inRepoLinks)
+	wantRefused(t, "a read through CLAUDE.md -> a .hindsight made later", err, reasonHS)
+	wantRefused(t, "a write through it", d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks), reasonHS)
+	if b, _ := os.ReadFile(in(".hindsight/config.toml")); string(b) != "version = 1\n" {
+		t.Errorf("config.toml: %q", b)
+	}
+}
+
+// Names below a missing folder are judged before a write makes them or a key names them.
+func TestRepoFileUnseenNames(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	os.RemoveAll(in(".hindsight"))
+	long := strings.Repeat("n", maxName+1)
+	for _, c := range []struct{ target, reason, made string }{
+		{"nd/.git/x", reasonGit, "nd"},
+		{"nd/" + long + "/x", reasonOpen(syscall.ENAMETOOLONG), "nd"},
+		{".hindsight/x", reasonHS, ".hindsight"},
+	} {
+		os.Remove(in("CLAUDE.md"))
+		symlink(t, c.target, in("CLAUDE.md"))
+		_, err := d.resolveIn("CLAUDE.md", inRepoLinks)
+		wantRefused(t, "resolveIn of CLAUDE.md -> "+c.target, err, c.reason)
+		wantRefused(t, "writeIn of CLAUDE.md -> "+c.target, d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks), c.reason)
+		if _, err := os.Lstat(in(c.made)); err == nil {
+			t.Errorf("a refused write through CLAUDE.md -> %s made %s", c.target, c.made)
+			os.RemoveAll(in(c.made))
+		}
+	}
+	// A trailing / names a folder: refused before anything is made.
+	os.Remove(in("CLAUDE.md"))
+	symlink(t, "nd/x/", in("CLAUDE.md"))
+	if _, err := d.resolveIn("CLAUDE.md", inRepoLinks); !errors.Is(err, syscall.EISDIR) {
+		t.Errorf("resolveIn of CLAUDE.md -> nd/x/: %v, want EISDIR", err)
+	}
+	if err := d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks); !errors.Is(err, syscall.EISDIR) || fileExists(in("nd")) {
+		t.Errorf("writeIn of CLAUDE.md -> nd/x/: %v, nd made %v", err, fileExists(in("nd")))
+	}
+	// Empty and . parts are skipped, as the walk skips them: the key is the file the write makes.
+	os.Remove(in("CLAUDE.md"))
+	symlink(t, "nd//./x", in("CLAUDE.md"))
+	if key, err := d.resolveIn("CLAUDE.md", inRepoLinks); err != nil || key != "nd/x" {
+		t.Errorf("resolveIn of CLAUDE.md -> nd//./x: %q, %v; want nd/x", key, err)
+	}
+	if err := d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks); err != nil || !isLink(in("CLAUDE.md")) {
+		t.Errorf("writeIn of CLAUDE.md -> nd//./x: %v", err)
+	}
+	if b, _ := os.ReadFile(in("nd/x")); string(b) != "x" {
+		t.Errorf("nd/x: %q", b)
+	}
+	// noLinks makes .hindsight: hs init and the state writers do.
+	if err := d.appendIn(".hindsight/state/events.jsonl", []byte("x\n")); err != nil {
+		t.Errorf("an append that makes .hindsight: %v", err)
+	}
+	// Positive control: the disk refuses the long name too.
+	if err := os.Mkdir(in(long), 0o755); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Errorf("positive control: mkdir of a %d-byte name: %v, want ENAMETOOLONG", len(long), err)
+	}
+}
+
+// A failed write leaves no temp file, and the OS failing a change reads as a write error.
+func TestRepoFileWriteFailures(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	repoFileSeam = func(string) { os.MkdirAll(in("docs/t.md/sub"), 0o755) }
+	err := d.writeIn("docs/t.md", []byte("x"), 0o644, noLinks)
+	repoFileSeam = nil
+	if err == nil {
+		t.Error("a write over a folder made before the rename: no error")
+	}
+	ents, _ := os.ReadDir(in("docs"))
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".hs-tmp-") {
+			t.Errorf("a temp file is left: %s", e.Name())
+		}
+	}
+
+	if os.Getuid() == 0 {
+		t.Skip("root writes in a read-only folder")
+	}
+	os.MkdirAll(in("ro"), 0o755)
+	putFile(t, in(".hindsight/state/.gitignore"), stateIgnoreText)
+	os.Chmod(in("ro"), 0o555)
+	os.Chmod(in(".hindsight/state"), 0o500)
+	t.Cleanup(func() { os.Chmod(in("ro"), 0o755); os.Chmod(in(".hindsight/state"), 0o700) })
+	for rel, write := range map[string]func() error{
+		"ro/nd/f": func() error { return d.writeIn("ro/nd/f", []byte("x"), 0o644, noLinks) },
+		"ro/f":    func() error { return d.writeIn("ro/f", []byte("x"), 0o644, noLinks) },
+		".hindsight/state/e.jsonl": func() error {
+			return d.appendIn(".hindsight/state/e.jsonl", []byte("x\n"))
+		},
+	} {
+		herr := refusalErr("HS020", "", write())
+		if herr.Message != rel+" cannot be written: "+syscall.EACCES.Error() || strings.Join(herr.Fix, "") != writeFix {
+			t.Errorf("a write of %s in a read-only folder: %q %q", rel, herr.Message, herr.Fix)
+		}
+	}
+}
+
+// openIn and withLog stop at 64 MB, whatever limit a caller passes.
+func TestRepoFileStreamLimits(t *testing.T) {
+	root, d := layerRepo(t)
+	const rel = ".hindsight/state/allowances.jsonl"
+	log := filepath.Join(root, rel)
+	putFile(t, log, "")
+	os.Chmod(log, 0o600)
+	if err := os.Truncate(log, maxStream+1); err != nil {
+		t.Fatal(err)
+	}
+	err := d.withLog(rel, func(io.Reader, func([]byte) error) error { t.Error("fn ran on a log over 64 MB"); return nil })
+	wantRefused(t, "withLog of a log over 64 MB", err, reasonOver(maxStream))
+	for _, max := range []int64{-1, 2 * maxStream} {
+		_, err := d.openIn(rel, max)
+		wantRefused(t, "openIn over 64 MB with limit "+strconv.FormatInt(max, 10), err, reasonOver(maxStream))
+	}
+	// Positive control: at 64 MB both open.
+	os.Truncate(log, maxStream)
+	ran := false
+	if err := d.withLog(rel, func(io.Reader, func([]byte) error) error { ran = true; return nil }); err != nil || !ran {
+		t.Errorf("withLog of a 64 MB log: %v, fn ran %v", err, ran)
+	}
+	if r, err := d.openIn(rel, -1); err != nil {
+		t.Errorf("openIn of a 64 MB file: %v", err)
+	} else {
+		r.Close()
+	}
+}
+
+// fdOf is the number of the open file the process holds for p, or -1.
+func fdOf(p string) int {
+	var want syscall.Stat_t
+	if syscall.Stat(p, &want) != nil {
+		return -1
+	}
+	for fd := 3; fd < 4096; fd++ {
+		var st syscall.Stat_t
+		if syscall.Fstat(fd, &st) == nil && st.Dev == want.Dev && st.Ino == want.Ino {
+			return fd
+		}
+	}
+	return -1
+}
+
+// withLog's records and add fail once it returns, even when another file took the log's number.
+func TestRepoFileLogAfterReturn(t *testing.T) {
+	root, d := layerRepo(t)
+	const rel = ".hindsight/state/allowances.jsonl"
+	log := filepath.Join(root, rel)
+	putFile(t, log, "old\n")
+	os.Chmod(log, 0o600)
+	var add func([]byte) error
+	var records io.Reader
+	n := -1
+	if err := d.withLog(rel, func(r io.Reader, a func([]byte) error) error {
+		records, add, n = r, a, fdOf(log)
+		return nil
+	}); err != nil || n < 0 {
+		t.Fatalf("withLog: %v, the log's number %d", err, n)
+	}
+	other := filepath.Join(root, "docs", "other.txt")
+	putFile(t, other, "other\n")
+	var taken *os.File
+	for i := 0; i < 64 && taken == nil; i++ {
+		f, err := os.OpenFile(other, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if int(f.Fd()) == n {
+			taken = f
+		}
+	}
+	if taken == nil {
+		t.Fatalf("no open took the log's number %d again", n)
+	}
+	if err := add([]byte("late\n")); err == nil {
+		t.Error("add after withLog returned: no error")
+	}
+	if k, err := records.Read(make([]byte, 16)); err == nil || k > 0 {
+		t.Errorf("a read of the records after withLog returned: %d bytes, %v", k, err)
+	}
+	if b, _ := os.ReadFile(other); string(b) != "other\n" {
+		t.Errorf("the file that took the log's number: %q", b)
+	}
+	if b, _ := os.ReadFile(log); string(b) != "old\n" {
+		t.Errorf("the log: %q", b)
+	}
+}
+
+// A hooks folder of the person's own takes plain names only, and its changes wait for writeMu.
+func TestRepoFileOwnHooksFolder(t *testing.T) {
+	_, d := layerRepo(t)
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	hooks := filepath.Join(base, "hooks")
+	putFile(t, filepath.Join(hooks, "a"), "a\n")
+	putFile(t, filepath.Join(base, "pre-commit"), "theirs\n") // what a .. in a name would reach
+	h := hooksDir{dir: hooks, global: true}
+	for _, name := range []string{"../pre-commit", "..", ".", "", "a/b"} {
+		_, err := d.readHookIn(h, name, 1<<20, noLinks)
+		wantRefused(t, "readHookIn "+name, err, reasonOpen(syscall.EINVAL))
+		_, err = d.resolveHookIn(h, name)
+		wantRefused(t, "resolveHookIn "+name, err, reasonOpen(syscall.EINVAL))
+		wantRefused(t, "writeHookIn "+name, d.writeHookIn(h, name, "", []byte("x"), 0o755), reasonOpen(syscall.EINVAL))
+		wantRefused(t, "removeHookIn "+name, d.removeHookIn(h, name), reasonOpen(syscall.EINVAL))
+		wantRefused(t, "renameHookIn from "+name, d.renameHookIn(h, name, "z"), reasonOpen(syscall.EINVAL))
+		wantRefused(t, "renameHookIn to "+name, d.renameHookIn(h, "a", name), reasonOpen(syscall.EINVAL))
+	}
+	wantRefused(t, "writeHookIn keeping as ../kept", d.writeHookIn(h, "a", "../kept", []byte("x"), 0o755), reasonOpen(syscall.EINVAL))
+	if b, _ := os.ReadFile(filepath.Join(base, "pre-commit")); string(b) != "theirs\n" || fileExists(filepath.Join(base, "kept")) || !fileExists(filepath.Join(hooks, "a")) {
+		t.Errorf("a refused name changed a file: pre-commit %q", b)
+	}
+	for what, call := range map[string]func() error{
+		"removeHookIn": func() error { return d.removeHookIn(h, "a") },
+		"renameHookIn": func() error { return d.renameHookIn(h, "b", "c") },
+	} {
+		putFile(t, filepath.Join(hooks, "a"), "a\n")
+		putFile(t, filepath.Join(hooks, "b"), "b\n")
+		writeMu.Lock()
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		select {
+		case err := <-done:
+			t.Errorf("%s in the person's own folder ran while writeMu was held", what)
+			done <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+		writeMu.Unlock()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// Under noLinks no .. can come back to a folder, so a walk holds only the folder it is in.
+func TestRepoFileWalkHoldsFewFolders(t *testing.T) {
+	root, d := layerRepo(t)
+	deep := strings.Repeat("d/", 100) + "f"
+	putFile(t, filepath.Join(root, deep), "deep\n")
+	if _, err := d.ready("x"); err != nil {
+		t.Fatal(err)
+	}
+	openFds := func() int {
+		n := 0
+		for fd := 0; fd < 4096; fd++ {
+			var st syscall.Stat_t
+			if syscall.Fstat(fd, &st) == nil {
+				n++
+			}
+		}
+		return n
+	}
+	held := func(rule linkRule) int {
+		counts := map[int]int{}
+		repoDirSeam = func(p string) { counts[strings.Count(p, "/")+1] = openFds() }
+		b, err := d.readIn(deep, 1<<20, rule)
+		repoDirSeam = nil
+		if err != nil || string(b) != "deep\n" {
+			t.Fatalf("readIn of a file 100 folders down: %q, %v", b, err)
+		}
+		return counts[100] - counts[1]
+	}
+	if n := held(noLinks); n > 1 {
+		t.Errorf("noLinks holds %d more files open 100 folders down than 1 down", n)
+	}
+	if n := held(inRepoLinks); n < 99 {
+		t.Errorf("positive control: inRepoLinks holds %d more files open 100 folders down, want 99 for the .. a link may bring", n)
+	}
+}
+
+// writeHome never loosens a file: an existing one keeps its mode, tightened to mode; a new one gets
+// mode &^ umask. A folder of hs's own is tightened to 0700; the home folder itself is the person's.
+func TestRepoFileHomeModes(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("HS_TEST_HOME", home)
+	os.Chmod(home, 0o755)
+	mode := func(k homeKind, rel string) os.FileMode {
+		p, _ := homePath(k, rel)
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	settings, _ := homePath(homeAgent, ".claude/settings.json")
+	putFile(t, settings, "{}\n")
+	os.Chmod(settings, 0o600)
+	if err := writeHome(homeAgent, ".claude/settings.json", []byte("{\"a\":1}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(homeAgent, ".claude/settings.json"); m != 0o600 {
+		t.Errorf("a 0600 settings file after writeHome 0644: %v, want 0600", m)
+	}
+	creds, _ := homePath(homeConfig, "credentials")
+	putFile(t, creds, "old\n")
+	os.Chmod(creds, 0o644)
+	if err := writeHome(homeConfig, "credentials", []byte("new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(homeConfig, "credentials"); m != 0o600 {
+		t.Errorf("a 0644 credentials file after writeHome 0600: %v, want 0600", m)
+	}
+	saved := umask
+	umask = 0o077
+	os.Remove(settings)
+	err := writeHome(homeAgent, ".claude/settings.json", []byte("{}\n"), 0o644)
+	umask = saved
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(homeAgent, ".claude/settings.json"); m != 0o600 {
+		t.Errorf("a new settings file under umask 077: %v, want 0600", m)
+	}
+
+	cache, _ := homePath(homeCache, "")
+	os.MkdirAll(cache, 0o755)
+	os.Chmod(cache, 0o755)
+	if err := writeHome(homeCache, "crash.txt", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(homeCache, ""); m != 0o700 {
+		t.Errorf("the cache folder after a crash report: %v, want 0700", m)
+	}
+	if m := mode(homeAgent, ""); m != 0o755 {
+		t.Errorf("the home folder after an agent settings write: %v, want 0755 as it was", m)
+	}
+}
+
+// A panic in withLog's open frees writeMu, so a crash report written after it does not wait forever.
+func TestRepoFileLogPanicFreesWriteMu(t *testing.T) {
+	_, d := layerRepo(t)
+	repoFileSeam = func(string) { panic("in openLog") }
+	func() {
+		defer func() { recover() }()
+		d.withLog(".hindsight/state/new.jsonl", func(io.Reader, func([]byte) error) error { return nil })
+	}()
+	repoFileSeam = nil
+	if !writeMu.TryLock() {
+		t.Error("writeMu is still held after a panic in withLog's open")
+	}
+	writeMu.Unlock()
 }
