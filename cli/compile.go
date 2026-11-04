@@ -350,7 +350,8 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	}
 	var rows []row
 	seen := map[string]string{}
-	writes := map[string]string{}
+	type write struct{ key, file, out string }
+	var writes []write // in target order, so a write that fails leaves a known set written before it
 	d, err := r.files()
 	if err != nil {
 		return refusalErr("HS020", "", err)
@@ -420,7 +421,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 				if crlf {
 					out = strings.ReplaceAll(out, "\n", "\r\n")
 				}
-				writes[key] = out
+				writes = append(writes, write{key, t.file, out})
 			}
 		}
 		rows = append(rows, rw)
@@ -509,9 +510,19 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		return nil
 	}
 
-	for key, out := range writes {
-		if err := d.writeIn(key, []byte(out), 0o644, inRepoLinks); err != nil {
-			return refusalErr("HS020", seen[key], err)
+	for i, w := range writes {
+		if err := d.writeIn(w.key, []byte(w.out), 0o644, inRepoLinks); err != nil {
+			herr := refusalErr("HS020", w.file, err)
+			if i == 0 {
+				return herr
+			}
+			done := make([]string, i)
+			for j, w := range writes[:i] {
+				done[j] = w.file
+			}
+			e := *herr // a copy: refusalErr can hand back the repo check's own error
+			e.Why = strings.TrimSpace(e.Why + "\nWritten before it: " + strings.Join(done, ", ") + ".")
+			return &e
 		}
 	}
 	u.Out("  %-33s%-9s%-9s%6s", "target", "lessons", "change", "tokens")
