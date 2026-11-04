@@ -468,9 +468,17 @@ agent_allow = false
 				if n+len(found)-1 > maxLessonNum {
 					return nil, idCapErr()
 				}
+				// All found rules or none: room for every draft before the first is saved.
+				drafts, room := make([]*Lesson, len(found)), map[string]int{}
 				for i, fr := range found {
 					l := &Lesson{ID: fmt.Sprintf("L-%03d", n+i), Rule: fr.rule, Scope: "repo", Status: "draft", LearnedBy: gitUser(root),
 						Body: "Imported from " + fr.where + "."}
+					drafts[i], room[l.ID+".md"] = l, len(l.Marshal())
+				}
+				if err := r.lessonRoom(room); err != nil {
+					return nil, refusalErr("HS020", "", err)
+				}
+				for _, l := range drafts {
 					if err := r.saveLesson(l); err != nil {
 						return nil, repoWriteErr(err)
 					}

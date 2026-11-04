@@ -219,16 +219,80 @@ func (l *Lesson) Marshal() []byte {
 	return []byte("---\n" + b.String() + "---\n" + l.Body + "\n")
 }
 
-// saveLesson writes l at its path below the repo, through the file layer with noLinks.
+// saveLesson writes l at its path below the repo, through the file layer with noLinks, when
+// .hindsight/lessons has room for it.
 func (r *Repo) saveLesson(l *Lesson) error {
 	if l.Path == "" {
 		l.Path = r.dir("lessons", l.ID+".md")
+	}
+	data := l.Marshal()
+	if err := r.lessonRoom(map[string]int{filepath.Base(l.Path): len(data)}); err != nil {
+		return err
 	}
 	d, err := r.homeFiles()
 	if err != nil {
 		return err
 	}
-	return d.writeIn(filepath.ToSlash(relTo(r.home(), l.Path)), l.Marshal(), 0o644, noLinks)
+	return d.writeIn(filepath.ToSlash(relTo(r.home(), l.Path)), data, 0o644, noLinks)
+}
+
+// The lesson caps: hs reads at most maxLessons lesson files and maxLessonBytes of lessons in all.
+const (
+	maxLessons     = 1000
+	maxLessonBytes = 8 << 20
+)
+
+// lessonCapErr is the HS020 of a lesson cap, the reader's or a writer's.
+func lessonCapErr(msg string) *HSError {
+	return &HSError{Code: "HS020", Exit: 1, Message: msg,
+		Why: "Hindsight reads at most 1000 lesson files and 8 MB of lessons, so a repo cannot slow every hook or turn lessons off in secret. Past either, it reads none.",
+		Fix: []string{"Delete lesson files you no longer need from .hindsight/lessons (archived lessons count too), then run this again"}}
+}
+
+// entrySize is the size of e as the listing shows it.
+func entrySize(e fs.DirEntry) int64 {
+	if fi, err := e.Info(); err == nil {
+		return fi.Size()
+	}
+	return 0
+}
+
+// lessonBytes is the size in all of the lesson files ents, as the listing shows them.
+func lessonBytes(ents []fs.DirEntry) int64 {
+	var n int64
+	for _, e := range ents {
+		n += entrySize(e)
+	}
+	return n
+}
+
+// lessonRoom checks .hindsight/lessons has room for files, by name the bytes each would hold: a
+// name it does not have is one more lesson, one it has is replaced, so a save that replaces a
+// lesson file checks only the 8 MB. It reads no lesson file.
+func (r *Repo) lessonRoom(files map[string]int) error {
+	ents, err := r.lessonFiles()
+	if err != nil {
+		return err
+	}
+	have := map[string]int64{}
+	for _, e := range ents {
+		have[e.Name()] = entrySize(e)
+	}
+	n, size := len(ents), lessonBytes(ents)
+	for name, b := range files {
+		old, ok := have[name]
+		if !ok {
+			n++
+		}
+		size += int64(b) - old
+	}
+	if n > len(ents) && n > maxLessons {
+		return lessonCapErr("No room for another lesson: .hindsight/lessons holds 1000 lessons")
+	}
+	if size > maxLessonBytes {
+		return lessonCapErr("No room for this lesson: .hindsight/lessons would pass 8 MB")
+	}
+	return nil
 }
 
 // repoWriteErr is a failed write of a repo file (a lesson, what hs init makes): every error of the
@@ -244,23 +308,44 @@ func repoWriteErr(err error) *HSError {
 	return internalErr(err)
 }
 
+// lessonReadSeam is a test seam: called before each lesson file loadLessons reads.
+var lessonReadSeam func(rel string)
+
 // loadLessons reads every lesson file and derives states. Unreadable files are errors:
-// a typo in one lesson must not silently switch off its checks.
+// a typo in one lesson must not silently switch off its checks. Past a lesson cap it reads
+// none: the count and the sizes are the listing's, and the bytes read are summed too, so a file
+// that grows after the listing cannot pass 8 MB.
 func (r *Repo) loadLessons() ([]*Lesson, error) {
 	var out []*Lesson
 	files, err := r.lessonFiles()
 	if err != nil {
 		return nil, err
 	}
+	tooMany := lessonCapErr(".hindsight/lessons cannot be read: it holds more than 1000 lessons")
+	tooBig := lessonCapErr(".hindsight/lessons cannot be read: it holds more than 8 MB of lessons")
+	switch {
+	case len(files) > maxLessons:
+		return nil, tooMany
+	case lessonBytes(files) > maxLessonBytes:
+		return nil, tooBig
+	}
 	d, err := r.homeFiles()
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range files {
+	var read int64
+	for _, e := range files {
+		p := r.dir("lessons", e.Name())
 		rel := filepath.ToSlash(relTo(r.home(), p))
+		if lessonReadSeam != nil {
+			lessonReadSeam(rel)
+		}
 		data, err := d.readIn(rel, 256<<10, noLinks)
 		if err != nil {
 			return nil, err
+		}
+		if read += int64(len(data)); read > maxLessonBytes {
+			return nil, tooBig
 		}
 		l, err := parseLesson(rel, data)
 		if err != nil {
@@ -274,11 +359,11 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	return out, nil
 }
 
-// lessonFiles lists .hindsight/lessons/L-*.md, sorted by name, with noLinks. It matches the names
-// itself: filepath.Glob would read the repo path as a pattern, so a path with * ? [ or \ finds
-// nothing. A missing folder holds no lessons; any other listing error is returned, so a file at
-// .hindsight/lessons cannot turn every check off.
-func (r *Repo) lessonFiles() ([]string, error) {
+// lessonFiles lists .hindsight/lessons/L-*.md, sorted by name, with noLinks, each entry as the
+// listing shows it. It matches the names itself: filepath.Glob would read the repo path as a
+// pattern, so a path with * ? [ or \ finds nothing. A missing folder holds no lessons; any other
+// listing error is returned, so a file at .hindsight/lessons cannot turn every check off.
+func (r *Repo) lessonFiles() ([]fs.DirEntry, error) {
 	d, err := r.homeFiles()
 	if err != nil {
 		return nil, err
@@ -287,13 +372,13 @@ func (r *Repo) lessonFiles() ([]string, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	var paths []string
+	var out []fs.DirEntry
 	for _, e := range ents {
 		if n := e.Name(); strings.HasPrefix(n, "L-") && strings.HasSuffix(n, ".md") {
-			paths = append(paths, r.dir("lessons", n))
+			out = append(out, e)
 		}
 	}
-	return paths, nil
+	return out, nil
 }
 
 func relTo(root, p string) string {

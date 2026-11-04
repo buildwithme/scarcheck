@@ -624,6 +624,11 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	if n > maxLessonNum {
 		return nil, idCapErr()
 	}
+	l.ID = fmt.Sprintf("L-%03d", n)
+	l.ReviewAfter = time.Now().AddDate(0, 0, days).Format("2006-01-02")
+	if err := r.lessonRoom(map[string]int{l.ID + ".md": len(l.Marshal())}); err != nil {
+		return nil, refusalErr("HS020", "", err)
+	}
 	if !f.has("yes") {
 		if !u.interactive() {
 			return nil, needInput("--yes")
@@ -634,8 +639,6 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 	}
 
-	l.ID = fmt.Sprintf("L-%03d", n)
-	l.ReviewAfter = time.Now().AddDate(0, 0, days).Format("2006-01-02")
 	if len(checks) == 0 || f.has("draft") {
 		l.Status, l.ProposedChecks = "draft", checks
 		if err := saveUncancelled(r, l); err != nil {
