@@ -589,10 +589,3 @@ func cmdCompile(g *Global, args []string) (any, *HSError) {
 	}
 	return nil, runCompile(g, r, o)
 }
-
-// outsideRepoErr refuses a write through a link that leaves the repo: a committed link
-// must not let hs compile or hs hooks install change a file elsewhere on the machine.
-func outsideRepoErr(file, target string) *HSError {
-	return &HSError{Code: "HS020", Exit: 1, Message: visible(file) + " links outside this repo, so it was not changed",
-		Why: "It points to " + visible(tilde(target)) + ".", Fix: []string{"Replace the link with a file, or point it inside the repo"}}
-}

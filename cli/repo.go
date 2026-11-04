@@ -123,15 +123,114 @@ func openRepo(dir string) (*Repo, *HSError) {
 			return nil, refusalErr("HS030", "", err)
 		}
 		// Decoding the local file over the shared one overrides only the keys it sets.
-		if _, err := toml.Decode(string(b), &r.Cfg); err != nil {
-			return nil, &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " does not parse",
-				Why: visible(err.Error()), Fix: []string{"Fix that line, then run this again"}}
+		if herr := decodeConfig(f, b, &r.Cfg); herr != nil {
+			return nil, herr
 		}
 	}
 	// agent_allow is a team decision: only the committed file, where a change shows in review, sets it.
 	// An untracked config.local.toml (which an agent could write) cannot turn it on.
 	r.Cfg.Guards.AgentAllow = agentAllow
 	return r, nil
+}
+
+// maxConfigDepth bounds a config's nesting before toml.Decode, whose memory grows with the square
+// of it: 16 KB nested 4000 deep takes 800 MB, in every hook.
+const maxConfigDepth = 4
+
+// decodeConfig decodes .hindsight/<f> into cfg, unless it nests past maxConfigDepth.
+func decodeConfig(f string, b []byte, cfg *Config) *HSError {
+	if line := tooDeep(b); line > 0 {
+		return &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " is nested too deeply",
+			Why: fmt.Sprintf("Line %d nests more than %d deep (brackets, braces and the dots of a key), and hs does not read a config that deep.", line, maxConfigDepth),
+			Fix: []string{"Fix that line, then run this again"}}
+	}
+	if _, err := toml.Decode(string(b), cfg); err != nil {
+		return &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " does not parse",
+			Why: visible(err.Error()), Fix: []string{"Fix that line, then run this again"}}
+	}
+	return nil
+}
+
+// tooDeep is the line where b, outside strings and comments, has more than maxConfigDepth of [ and
+// { open plus dots in the key being read; 0 if it never does. Each key's dots count from its own
+// statement, which keeps the parser's key depth to a few levels per bracket, so its cost stays linear.
+func tooDeep(b []byte) int {
+	var open []byte // 'h' a table header, '[' an array, '{' an inline table
+	line, dots, key := 1, 0, true
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; c {
+		case '\n':
+			line++
+			if len(open) == 0 {
+				key, dots = true, 0
+			}
+		case '#':
+			for i+1 < len(b) && b[i+1] != '\n' {
+				i++
+			}
+		case '"', '\'':
+			i, line = stringEnd(b, i, line)
+		case '=':
+			key, dots = false, 0
+		case '.':
+			if key {
+				dots++
+			}
+		case '[', '{':
+			kind := c
+			if c == '[' && key && len(open) == 0 {
+				kind = 'h'
+				if i+1 < len(b) && b[i+1] == '[' {
+					i++ // [[ opens one array-of-tables header
+				}
+			}
+			open = append(open, kind)
+			key, dots = kind != '[', 0
+		case ']', '}':
+			if len(open) > 0 { // a stray close must not hide the nesting after it
+				open = open[:len(open)-1]
+			}
+			key, dots = false, 0
+		case ',':
+			key, dots = len(open) > 0 && open[len(open)-1] == '{', 0
+		}
+		if len(open)+dots > maxConfigDepth {
+			return line
+		}
+	}
+	return 0
+}
+
+// stringEnd is the index of the last byte of the TOML string that starts at b[i], and its line.
+// A one-line string ends at a newline, where TOML stops with an error, so no bracket after it hides.
+func stringEnd(b []byte, i, line int) (int, int) {
+	q := b[i]
+	multi := i+2 < len(b) && b[i+1] == q && b[i+2] == q
+	if multi {
+		i += 2
+	}
+	for i++; i < len(b); i++ {
+		switch c := b[i]; {
+		case c == '\n':
+			if !multi {
+				return i - 1, line
+			}
+			line++
+		case c == '\\' && q == '"' && i+1 < len(b) && (multi || b[i+1] != '\n'):
+			if i++; b[i] == '\n' {
+				line++
+			}
+		case c == q && !multi:
+			return i, line
+		case c == q && i+2 < len(b) && b[i+1] == q && b[i+2] == q:
+			i += 2
+			for n := 0; n < 2 && i+1 < len(b) && b[i+1] == q; n++ {
+				i++ // up to two more quotes end the text, as in """a"""""
+			}
+			return i, line
+		}
+	}
+	return len(b) - 1, line
 }
 
 // tilde shows a path under the home folder of the user record as ~/...; $HOME is not read.
@@ -346,8 +445,9 @@ func (o *objTree) Read(p string) ([]byte, error) {
 	return o.object(p)
 }
 
-// maxTreeLink is the longest link target a tree's link entry may hold, as Linux allows.
-const maxTreeLink = 4095
+// maxTreeLink is the longest link target a tree's link entry may hold: the longest the work tree's
+// readlink takes, so --all and --staged skip the same links.
+const maxTreeLink = readlinkSize - 2
 
 // resolve is the entry p names, its link entries followed by the inRepoLinks rules against every
 // entry of the tree: relative targets only, .. from the link's folder and never above the top, at
@@ -378,7 +478,7 @@ func (o *objTree) resolve(p string) (string, error) {
 			if len(done) == 0 {
 				return refuse(reasonLeaves) // above the top, even if the path comes back
 			}
-			done = done[:max(len(done)-1, 0)] // a slip in the rule above must not panic on a committed link
+			done = done[:len(done)-1]
 			continue
 		}
 		if likeGit(part) {
@@ -623,7 +723,10 @@ func withRel(rel string, err error) error {
 	var fr *fileRefused
 	var pe *fs.PathError
 	var herr *HSError
-	if errors.As(err, &fr) || errors.As(err, &pe) || errors.As(err, &herr) {
+	if errors.As(err, &fr) && fr.Rel == "" {
+		return &fileRefused{rel, fr.Reason} // the top itself, refused at the layer's first call
+	}
+	if fr != nil || errors.As(err, &pe) || errors.As(err, &herr) {
 		return err
 	}
 	return &fs.PathError{Op: "read", Path: rel, Err: err}

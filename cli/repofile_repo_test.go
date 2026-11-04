@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // doneWithin runs f and fails if it is still running after d.
@@ -200,6 +202,24 @@ func TestWarnOnce(t *testing.T) {
 	warn("CLAUDE.md", reasonLeaves)
 	if n := strings.Count(errb.String(), "events.jsonl was not read"); n != 1 || !strings.Contains(errb.String(), "CLAUDE.md was not read") {
 		t.Errorf("warnOnce: %d warnings for events.jsonl, want 1, and one for CLAUDE.md:\n%s", n, errb.String())
+	}
+	// A link the layer does not follow is the name given, maybe a folder: the fix deletes the link.
+	errb.Reset()
+	warn(".hindsight/state", reasonHSLink)
+	if s := errb.String(); !strings.Contains(s, ".hindsight/state was not read: it "+reasonHSLink) || !strings.Contains(s, "Delete the link, then run this again") ||
+		strings.Contains(s, "regular file") {
+		t.Errorf("warnOnce of a linked folder:\n%s", s)
+	}
+}
+
+// withRel names a refusal of the top itself, which names no file, by the file the caller wanted.
+func TestWithRelNamesTheTop(t *testing.T) {
+	herr := refusalErr("HS020", "", withRel(".hindsight/lessons", &fileRefused{"", reasonOpen(syscall.EACCES)}))
+	if !strings.Contains(herr.Message, ".hindsight/lessons cannot be read: cannot be opened") {
+		t.Errorf("withRel of the top's refusal: %q", herr.Message)
+	}
+	if err := withRel(".hindsight/lessons", &fileRefused{".hindsight/lessons/L-1.md", reasonLink}); err.(*fileRefused).Rel != ".hindsight/lessons/L-1.md" {
+		t.Errorf("withRel renamed a refusal that names its file: %v", err)
 	}
 }
 
@@ -767,8 +787,9 @@ func TestInitWritesStayInTheRepo(t *testing.T) {
 }
 
 // Check 7, the tree's link rules: in the work tree and the index alike, a link above the top, into a
-// part like .git, through a file, up from a missing part, or past 40 links is skipped and counted;
-// so is an empty or over-long target, which only an index holds. A file two lessons skip counts once.
+// part like .git, through a file, up from a missing part, past 40 links or with a target longer than
+// readlink takes is skipped and counted; so is an empty target, which only an index holds. A file two
+// lessons skip counts once.
 func TestCheckTreeLinkRules(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -789,6 +810,20 @@ func TestCheckTreeLinkRules(t *testing.T) {
 	}
 	link("lib/b.js", "c40")
 	link("c02", "ok.js")
+	// The longest target the work tree's readlink takes leads to lib/b.js, and one byte more is
+	// skipped, in both forms alike.
+	dir := strings.Repeat("d", 200)
+	tr.write(dir+"/keep.txt", "x\n")
+	targetOf := func(n int) string {
+		unit, end := dir+"/../", len("lib/b.js")
+		k := (n - end) / len(unit)
+		return strings.Repeat(unit, k) + "lib/" + strings.Repeat("/", n-end-k*len(unit)) + "b.js"
+	}
+	link(targetOf(readlinkSize-2), "edge.js")
+	link(targetOf(readlinkSize-1), "over.js")
+	if l, err := os.Readlink(filepath.Join(tr.root, "over.js")); err != nil || len(l) != readlinkSize-1 {
+		t.Fatalf("positive control: over.js holds %d bytes, %v; want %d", len(l), err, readlinkSize-1)
+	}
 	tr.git("add", "-A")
 	empty := tr.git("hash-object", "-w", "--stdin")
 	tr.write("long.txt", strings.Repeat("a", maxTreeLink+1))
@@ -801,7 +836,7 @@ func TestCheckTreeLinkRules(t *testing.T) {
 	}
 
 	disk := map[string]string{"out.js": reasonLeaves, "git.js": reasonGit, "file.js": reasonOpen(syscall.ENOTDIR),
-		"up.js": reasonBadLink, "l.js": reasonTooMany}
+		"up.js": reasonBadLink, "l.js": reasonTooMany, "over.js": reasonBadLink}
 	index := map[string]string{"empty.js": reasonBadLink, "long.js": reasonBadLink}
 	for k, v := range disk {
 		index[k] = v
@@ -810,7 +845,7 @@ func TestCheckTreeLinkRules(t *testing.T) {
 		form    string
 		want    map[string]string
 		repeats []string
-	}{{"--all", disk, []string{"lib/b.js", "ok.js"}}, {"--staged", index, []string{"ok.js"}}} {
+	}{{"--all", disk, []string{"lib/b.js", "ok.js", "edge.js"}}, {"--staged", index, []string{"ok.js", "edge.js"}}} {
 		_, so, se := hsRun(tr.root, "check", c.form)
 		if !strings.Contains(se, fmt.Sprintf("! %d files skipped (", len(c.want))) {
 			t.Errorf("hs check %s: want %d files skipped:\n%s%s", c.form, len(c.want), so, se)
@@ -942,6 +977,56 @@ func TestStateFileWarning(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(state, "events.jsonl")); !strings.Contains(string(b), "caught") {
 		t.Error("positive control: a read through the link does not reach docs/events.jsonl")
 	}
+
+	// A link at the state folder is named itself, once, however many files below it are read, so
+	// deleting what the warning names deletes the link and docs/ keeps its files.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", mistakeLesson)
+	tr.write("docs/events.jsonl", "{\"type\":\"caught\",\"lesson\":\"L-001\"}\n")
+	tr.write("docs/trusted.jsonl", "{}\n")
+	state = filepath.Join(tr.root, ".hindsight", "state")
+	os.RemoveAll(state)
+	symlink(t, "../docs", state)
+	code, so, se = hsRun(tr.root, "lessons")
+	if n := strings.Count(se, ".hindsight/state was not read: it "+reasonHSLink); code != 0 || n != 1 || strings.Contains(se, "jsonl was not read") {
+		t.Errorf("hs lessons with .hindsight/state a link: exit %d, %d warnings for the link, want 0 and 1, none for a file below it:\n%s%s", code, n, so, se)
+	}
+	if err := os.Remove(state); err != nil || tr.read("docs/events.jsonl") == "" {
+		t.Errorf("deleting the named link: %v", err)
+	}
+}
+
+// Check 11, the real writers: the credentials, the allowance key and a user-scope install land in
+// the test home, in the folders section 1 names, while HOME and XDG_* name another folder.
+func TestHomeWritersUseTheTestHome(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	elsewhere := t.TempDir()
+	t.Setenv("HOME", elsewhere)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(elsewhere, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(elsewhere, ".cache"))
+	config := ".config/hindsight"
+	if runtime.GOOS == "darwin" {
+		config = "Library/Application Support/hindsight"
+	}
+	if err := saveCreds(&Creds{Token: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if key := allowKey(); len(key) != 32 {
+		t.Fatalf("allowKey: %d bytes", len(key))
+	}
+	if code, so, se := hsRun(tr.root, "hooks", "install", "claude-code", "--scope", "user"); code != 0 {
+		t.Fatalf("hs hooks install --scope user: exit %d:\n%s%s", code, so, se)
+	}
+	for rel, want := range map[string]string{config + "/credentials": `"token": "t"`, config + "/allow.key": "", ".claude/settings.json": "hs hook"} {
+		if b, err := os.ReadFile(filepath.Join(tr.home, rel)); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s in the test home: %v, %q", rel, err, b)
+		}
+	}
+	if got := entriesUnder(t, elsewhere); len(got) > 0 {
+		t.Errorf("a home writer wrote where HOME or XDG_* point: %v", got)
+	}
 }
 
 // detectAgents does not count an agent file the layer refuses.
@@ -985,4 +1070,160 @@ func TestConfigFilesRefused(t *testing.T) {
 		}
 	})
 	releaseFIFO(local)
+}
+
+// costOf runs f and fails if it runs past d or allocates more than max bytes. A run past d stops
+// the test at once, so a runaway f in a reverted build cannot pile up behind the next case.
+func costOf(t *testing.T, what string, d time.Duration, max uint64, f func()) {
+	t.Helper()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	done := make(chan struct{})
+	go func() {
+		f()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s is still running after %s", what, d)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > max {
+		t.Errorf("%s allocated %d MB, want under %d MB", what, n>>20, max>>20)
+	}
+}
+
+// Check 3, the config's part: a small config nested deep, by brackets, braces or the dots of a key,
+// is HS030 within 1 s and 100 MB, before toml.Decode, whose memory grows with the square of the depth.
+func TestConfigNestedTooDeeply(t *testing.T) {
+	dots := strings.Repeat("a.", 125000) + "a"
+	for what, src := range map[string]string{
+		"inline tables 50000 deep":          "zz = " + strings.Repeat("{b=", 50000) + "1" + strings.Repeat("}", 50000) + "\n",
+		"inline tables never closed":        "a = " + strings.Repeat("{b=", 60000),
+		"arrays 250000 deep":                "a = " + strings.Repeat("[", 250000),
+		"a dotted key of 125000 parts":      dots + " = 1\n",
+		"a table header of 125000 parts":    "[" + dots + "]\n",
+		"an array-of-tables header":         "[[" + dots + "]]\n",
+		"a dotted key in an inline table":   "zz = {" + dots + " = 1}\n",
+		"stray closes before the nesting":   strings.Repeat("]}", 1000) + "\na = " + strings.Repeat("[", 250000),
+		"a one-line string left open":       "s = \"" + strings.Repeat("x", 100) + "\na = " + strings.Repeat("[", 250000),
+		"a literal string ending in \\":     "s = 'x\\'\na = " + strings.Repeat("[", 250000),
+		"a basic string with \\ at its end": "s = \"x\\\na = " + strings.Repeat("[", 250000),
+	} {
+		for _, f := range []string{"config.toml", "config.local.toml"} {
+			var herr *HSError
+			cfg := defaultConfig()
+			costOf(t, f+" with "+what, time.Second, 100<<20, func() { herr = decodeConfig(f, []byte(src), &cfg) })
+			if herr == nil || herr.Code != "HS030" || herr.Message != ".hindsight/"+f+" is nested too deeply" {
+				t.Errorf("%s with %s: %+v, want HS030 nested too deeply", f, what, herr)
+			}
+		}
+	}
+
+	// Positive control: toml.Decode alone spends over 100 MB on 6 KB nested 1500 deep.
+	src := "zz = " + strings.Repeat("{b=", 1500) + "1" + strings.Repeat("}", 1500) + "\n"
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	var v map[string]any
+	toml.Decode(src, &v)
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n < 100<<20 {
+		t.Errorf("positive control: toml.Decode of 1500 levels allocated only %d MB", n>>20)
+	}
+
+	// The same through openRepo, for config.local.toml after a good config.toml, and through hs check.
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write(".hindsight/config.local.toml", "a = "+strings.Repeat("{b=", 60000))
+	if _, herr := openRepo(tr.root); herr == nil || herr.Code != "HS030" || herr.Message != ".hindsight/config.local.toml is nested too deeply" ||
+		!strings.Contains(herr.Why, "Line 1 nests more than 4 deep") {
+		t.Errorf("openRepo with a nested config.local.toml: %+v, want HS030", herr)
+	}
+	os.Remove(filepath.Join(tr.root, ".hindsight", "config.local.toml"))
+	tr.write(".hindsight/config.toml", "version = 1\n\n[compile]\ntargets = "+strings.Repeat("[", 5)+"\n")
+	if code, so, se := hsRun(tr.root, "check"); code != 2 || !strings.Contains(se, "HS030") || !strings.Contains(se, ".hindsight/config.toml is nested too deeply") {
+		t.Errorf("hs check with a nested config.toml: exit %d, want 2 with HS030:\n%s%s", code, so, se)
+	}
+}
+
+// The depth is counted outside strings and comments only, and a string's end is where TOML puts it:
+// a config 4 deep everywhere decodes, and each way to hide brackets in a string that TOML has
+// already closed is refused on the line that goes past 4.
+func TestTooDeepReadsStringsAndComments(t *testing.T) {
+	ok := `version = 1
+x = [[[[1]]]]
+y = {a = {b = {c = [1]}}}
+p.q.r.s.t = 1
+"p.q.r.s.t.u.v" = 1
+s = "[[[[[[{{{{ \" [[[[[["
+t = '[[[[[[ \'
+tl = ['a\', '[[[[[[']
+u = """
+[[[[[[ {{{{{{ \"""[[[[[[
+"""
+v = '''[[[[[[{{{{{{'''
+w = """a""""" # [[[[[[[[
+z = [ # [[[[[[[
+  1.5, 2.5,
+]
+[a.b.c.d]
+e = {f.g.h = 1}
+[[k.l.m]]
+n = 1
+`
+	cfg := defaultConfig()
+	if line := tooDeep([]byte(ok)); line != 0 {
+		t.Errorf("tooDeep of a config 4 deep: line %d, want 0", line)
+	}
+	if herr := decodeConfig("config.toml", []byte(ok), &cfg); herr != nil {
+		t.Errorf("decodeConfig of a config 4 deep: %+v", herr)
+	}
+	for src, line := range map[string]int{
+		"x = [[[[[1]]]]]\n":                    1,
+		"[a.b.c.d.e]\n":                        1,
+		"a.b.c.d.e.f = 1\n":                    1,
+		"x = {a.b.c.d = 1}\n":                  0,
+		"x = {a.b.c.d.e = 1}\n":                1,
+		"x = [\n  [[[[1]]]],\n]\n":             2,
+		"t = 'a\\'\ny = [[[[[1]]]]]\n":         2,
+		"s = \"a\ny = [[[[[1]]]]]\n":           2,
+		"s = \"a\\\ny = [[[[[1]]]]]\n":         2,
+		"u = \"\"\"\n\n\"\"\"[[[[[\n":          3,
+		"x = ['a\\', [[[[[1]]]]], 'b']\n":      1,
+		"x = [\"\"\"a\"\"\"\", [[[[[1]]]]]]\n": 1,
+		"w = '''a''''' [[[[[\n":                1,
+		"]]]]]]]]\ny = [[[[[1]]]]]\n":          2,
+		"# \"\ny = [[[[[1]]]]]\n":              2,
+		"a = {\n b = {c = {d = {e = [1]}}}}\n": 2,
+	} {
+		if got := tooDeep([]byte(src)); got != line {
+			t.Errorf("tooDeep(%q) = %d, want %d", src, got, line)
+		}
+	}
+}
+
+// Check 4's settings part: a settings file of nested brackets is "not valid JSON" past 64 levels,
+// quickly and in little memory; 64 levels still parse.
+func TestSettingsNestingIsBounded(t *testing.T) {
+	for _, src := range []string{
+		strings.Repeat("[", maxJSONDepth) + strings.Repeat("]", maxJSONDepth),
+		strings.Repeat(`{"a":`, maxJSONDepth) + "1" + strings.Repeat("}", maxJSONDepth),
+	} {
+		if _, err := parseJSON([]byte(src)); err != nil {
+			t.Errorf("parseJSON of %d levels: %v", maxJSONDepth, err)
+		}
+	}
+	if _, err := parseJSON([]byte(strings.Repeat(`{"a":`, maxJSONDepth+1) + "1" + strings.Repeat("}", maxJSONDepth+1))); err == nil ||
+		!strings.Contains(err.Error(), "it nests more than 64 deep") {
+		t.Errorf("parseJSON of %d levels: %v, want an error", maxJSONDepth+1, err)
+	}
+	big := []byte(strings.Repeat("[", 1<<20))
+	var herr *HSError
+	costOf(t, "a 1 MB settings file of brackets", time.Second, 50<<20, func() { _, herr = settingsNode(".claude/settings.json", big) })
+	if herr == nil || herr.Code != "HS041" || !strings.Contains(herr.Message, "is not valid JSON") || !strings.Contains(herr.Why, "nests more than 64 deep") {
+		t.Errorf("settingsNode of 1 MB of brackets: %+v, want HS041 not valid JSON", herr)
+	}
 }

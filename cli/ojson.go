@@ -75,7 +75,7 @@ func numNode(i int) *node { return &node{scalar: json.RawMessage(fmt.Sprint(i))}
 func parseJSON(data []byte) (*node, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	n, err := readNode(dec)
+	n, err := readNode(dec, 1)
 	if err != nil {
 		return nil, jsonPosErr(data, dec, err)
 	}
@@ -85,13 +85,21 @@ func parseJSON(data []byte) (*node, error) {
 	return n, nil
 }
 
-func readNode(dec *json.Decoder) (*node, error) {
+// maxJSONDepth bounds readNode's recursion: a settings file of nothing but brackets would
+// otherwise take hundreds of MB of stack.
+const maxJSONDepth = 64
+
+// readNode reads one value at depth, the top level being 1.
+func readNode(dec *json.Decoder, depth int) (*node, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
 	}
 	switch t := tok.(type) {
 	case json.Delim:
+		if depth > maxJSONDepth {
+			return nil, fmt.Errorf("it nests more than %d deep", maxJSONDepth)
+		}
 		switch t {
 		case '{':
 			n := newObj()
@@ -100,7 +108,7 @@ func readNode(dec *json.Decoder) (*node, error) {
 				if err != nil {
 					return nil, err
 				}
-				v, err := readNode(dec)
+				v, err := readNode(dec, depth+1)
 				if err != nil {
 					return nil, err
 				}
@@ -111,7 +119,7 @@ func readNode(dec *json.Decoder) (*node, error) {
 		case '[':
 			n := &node{isArr: true}
 			for dec.More() {
-				v, err := readNode(dec)
+				v, err := readNode(dec, depth+1)
 				if err != nil {
 					return nil, err
 				}

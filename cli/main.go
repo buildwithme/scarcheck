@@ -198,12 +198,17 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 }
 
 // warnOnce is a typed command's refusedWarn: one warning per refused file, however often it is read.
+// For a link the layer does not follow, rel is the link itself, maybe a folder above the file read.
 func warnOnce(u *UI) func(rel, reason string) {
 	warned := map[string]bool{}
 	return func(rel, reason string) {
 		if !warned[rel] {
 			warned[rel] = true
-			u.Warn(visible(rel)+" was not read: it "+visible(reason), "Hindsight read it as missing. Delete it or make it a regular file inside the repo.")
+			fix := "Hindsight read it as missing. Delete it or make it a regular file inside the repo."
+			if reason == reasonHSLink || reason == reasonLink {
+				fix = "Hindsight read it as missing. Delete the link, then run this again."
+			}
+			u.Warn(visible(rel)+" was not read: it "+visible(reason), fix)
 		}
 	}
 }
