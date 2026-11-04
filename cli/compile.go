@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -209,6 +207,9 @@ func changeWord(add, mod, del []string) string {
 	return strings.Join(p, " ")
 }
 
+// maxRulesFile is the largest rules file compile reads and splices.
+const maxRulesFile = 1 << 20
+
 // shortcut: tokens are estimated as chars/4; upgrade to a real BPE tokenizer if budgets prove off by more than 10%.
 func tokens(s string) int { return (len(s) + 3) / 4 }
 
@@ -350,28 +351,38 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	var rows []row
 	seen := map[string]string{}
 	writes := map[string]string{}
+	d, err := r.files()
+	if err != nil {
+		return refusalErr("HS020", "", err)
+	}
 	for _, n := range names {
 		t, ok := targetByName(n)
 		if !ok {
 			return unknownTarget(n)
 		}
-		if st, err := os.Stat(filepath.Join(r.Root, ".clinerules")); t.name == "cline" && err == nil && !st.IsDir() {
-			t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
+		if t.name == "cline" {
+			st, err := d.statIn(".clinerules", inRepoLinks)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return refusalErr("HS020", ".clinerules", err)
+			}
+			if err == nil && !st.IsDir() {
+				t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
+			}
 		}
-		// A dangling link is keyed by the file it will create.
-		key, herr := repoFile(r.Root, filepath.Join(r.Root, t.file), t.file)
-		if herr != nil {
-			return herr
+		// Keyed by the file the links lead to, so two targets linked to one file are one write; a
+		// dangling link is keyed by the file it will create. The read and the write use the key.
+		key, err := d.resolveIn(t.file, inRepoLinks)
+		if err != nil {
+			return refusalErr("HS020", t.file, err)
 		}
 		if first, dup := seen[key]; dup {
 			rows = append(rows, row{file: t.file, sameAs: first})
 			continue
 		}
 		seen[key] = t.file
-		oldB, err := os.ReadFile(key)
+		oldB, err := d.readIn(key, maxRulesFile, inRepoLinks)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return &HSError{Code: "HS020", Exit: 1, Message: t.file + " cannot be read, so it was not changed",
-				Why: visible(err.Error()), Fix: []string{"Fix its permissions, then hs compile"}}
+			return refusalErr("HS020", t.file, err)
 		}
 		// CRLF files are spliced as LF and written back as CRLF, so the sha stays stable.
 		crlf := strings.Contains(string(oldB), "\r\n")
@@ -498,9 +509,9 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		return nil
 	}
 
-	for path, out := range writes {
-		if err := writeAtomic(path, []byte(out), 0o644); err != nil {
-			return internalErr(err)
+	for key, out := range writes {
+		if err := d.writeIn(key, []byte(out), 0o644, inRepoLinks); err != nil {
+			return refusalErr("HS020", seen[key], err)
 		}
 	}
 	u.Out("  %-33s%-9s%-9s%6s", "target", "lessons", "change", "tokens")
