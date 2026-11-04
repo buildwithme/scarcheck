@@ -360,22 +360,23 @@ var (
 	repoTops   = map[string]*repoTop{} // the top -> its open folder, so each repo is opened once
 )
 
-// files is r's layer. Its first call opens the top at once, close to the repo check that found r;
-// a failure there is reported by each call, for its own file. After a memory stop nothing is
-// opened, so a write refused then needs no repo.
+// files is r's layer. Its first call opens the top at once, close to the repo check that found r,
+// and a failure to open it is the error, here and from each later call, which tries again. The
+// layer comes back with the error too, so a caller may go on and have each call report the failure
+// for its own file. After a memory stop nothing is opened, so a write refused then needs no repo.
 func (r *Repo) files() (*repoDir, error) {
 	repoDirsMu.Lock()
 	d := repoDirs[r.Root]
-	fresh := d == nil
-	if fresh {
+	if d == nil {
 		d = &repoDir{root: r.Root}
 		repoDirs[r.Root] = d
 	}
 	repoDirsMu.Unlock()
-	if fresh && memoryStopped() == nil {
-		d.ready("")
+	if memoryStopped() != nil {
+		return d, nil
 	}
-	return d, nil
+	_, err := d.ready("")
+	return d, err
 }
 
 // ready opens the top once, after piece 1b's repo check; rel is the file a failure is reported for.
@@ -401,6 +402,9 @@ func (d *repoDir) ready(rel string) (*repoTop, error) {
 		return nil, err
 	}
 	if err != nil {
+		if rel == "" {
+			rel = tilde(g.top) // files() asks for the top itself
+		}
 		return nil, &fileRefused{rel, reasonOpen(err)}
 	}
 	repoTops[g.top], d.t = t, t
@@ -627,7 +631,7 @@ func (w *walk) run(q []step) error {
 				return w.final(s.name, &st)
 			}
 			if s.hooks || w.rule == noLinks {
-				return w.refuse(w.linkReason(cur, s.name))
+				return &fileRefused{w.below(s.name), w.linkReason(cur, s.name)} // the link is named, not the file asked for
 			}
 			t, err := w.target(cur.fd, s.name)
 			if err != nil {
@@ -641,7 +645,7 @@ func (w *walk) run(q []step) error {
 			if last && !w.dirs {
 				return w.final(s.name, &st)
 			}
-			if err := w.enter(s, &st); err != nil {
+			if err := w.enter(s, &st, slices.ContainsFunc(q, func(s step) bool { return s.name == ".." })); err != nil {
 				return err
 			}
 			if last {
@@ -691,7 +695,9 @@ func (w *walk) linkReason(cur frame, name string) string {
 	return reasonLink
 }
 
-// target is the link name's target as steps. A target that fills the buffer with its NUL may be cut, so it is refused.
+// target is the link name's target as steps. readlinkat writes no NUL and cuts a longer target to
+// the buffer's length without an error, so a target of readlinkSize-1 bytes or more is refused: the
+// longest read is readlinkSize-2 bytes, as maxTreeLink takes in trees.
 func (w *walk) target(dirfd int, name string) ([]step, error) {
 	if w.links++; w.links > maxLinks {
 		return nil, w.refuse(reasonTooMany)
@@ -715,8 +721,9 @@ func (w *walk) target(dirfd int, name string) ([]step, error) {
 	return out, nil
 }
 
-// enter opens the folder s in the folder on top of the stack and pushes it, unless the rules refuse it.
-func (w *walk) enter(s step, st *syscall.Stat_t) error {
+// enter opens the folder s in the folder on top of the stack and pushes it, unless the rules refuse it;
+// back: a .. is still to come, so the folders below stay open for it.
+func (w *walk) enter(s step, st *syscall.Stat_t, back bool) error {
 	cur := w.stack[len(w.stack)-1]
 	id := idOf(st)
 	if !s.hooks && (id == w.t.dotGit || id == w.t.git || id == w.t.common) {
@@ -742,8 +749,8 @@ func (w *walk) enter(s step, st *syscall.Stat_t) error {
 		return w.osErr(err)
 	}
 	w.stack = append(w.stack, frame{fd: fd, name: s.name, kind: kind})
-	if below := &w.stack[len(w.stack)-2]; w.rule == noLinks && len(w.stack) > 2 {
-		syscall.Close(below.fd) // no link, so no .. comes back to it; the base stays open
+	if below := &w.stack[len(w.stack)-2]; w.rule == noLinks && !back && len(w.stack) > 2 {
+		syscall.Close(below.fd) // no link and no .. to come, so nothing comes back to it; the base stays open
 		below.fd = -1
 	}
 	if kind == stateDir && cur.kind == hsDir && w.mk {
@@ -865,6 +872,16 @@ func (w *walk) path() string {
 }
 
 func (w *walk) refuse(reason string) error { return &fileRefused{w.rel, reason} }
+
+// below is name in the folder on top of the stack, as a path below the walk's base: with no link
+// followed, that is where the name is.
+func (w *walk) below(name string) string {
+	parts := make([]string, 0, len(w.stack))
+	for _, f := range w.stack[1:] {
+		parts = append(parts, f.name)
+	}
+	return strings.Join(append(parts, name), "/")
+}
 
 // osErr: a missing file is fs.ErrNotExist; any other OS error refuses the file.
 func (w *walk) osErr(err error) error {
@@ -1336,7 +1353,7 @@ type hooksDir struct {
 
 // hooksDirOf takes the folder git gives as text, links not resolved, so a link on its path is refused by the walk.
 // Only a core.hooksPath of the person's own is used by path; any other that is below neither base
-// (a link on its path) is refused.
+// (a link on its path) is refused, and so is one of the person's own that a link leads into the repo.
 func hooksDirOf(r *Repo) (hooksDir, error) {
 	dir, p, own, err := hooksFolder(r.Root)
 	h := hooksDir{dir: dir}
@@ -1355,9 +1372,14 @@ func hooksDirOf(r *Repo) (hooksDir, error) {
 	if h.parts, h.common = partsBelow(p, t.common); h.common {
 		return h, nil
 	}
-	if !own {
+	_, inTop := partsBelow(dir, t.top)
+	_, inCommon := partsBelow(dir, t.common)
+	if !own || inTop || inCommon {
 		if l := linkOnPath(p); l != "" {
 			return h, linkRefused(l)
+		}
+		if own {
+			return h, linkRefused(p) // no folder above it is a link, so p is the one that leads into the repo
 		}
 		return h, &hooksRefused{hooksPathOutside}
 	}
@@ -1365,8 +1387,8 @@ func hooksDirOf(r *Repo) (hooksDir, error) {
 	return h, nil
 }
 
-// linkOnPath is the last folder of p's path that is a link, the one that led p out of the repo
-// (a system alias such as macOS /var comes before it), or "" when none is.
+// linkOnPath is the last folder of p's path that is a link, the one that led p out of the repo or
+// into it (a system alias such as macOS /var comes before it), or "" when none is.
 func linkOnPath(p string) string {
 	for i := len(p) - 1; i > 0; i-- {
 		if p[i] == '/' {
@@ -1618,9 +1640,9 @@ func statOutside(p string) (fs.FileInfo, error) {
 		case err != nil:
 			return nil, &fileRefused{p, reasonOpen(err)}
 		case st.Mode&syscall.S_IFMT == syscall.S_IFLNK && strings.EqualFold(name, ".hindsight"):
-			return nil, &fileRefused{p, reasonHSLink}
+			return nil, &fileRefused{"/" + strings.Join(parts[:i+1], "/"), reasonHSLink} // the link is named
 		case st.Mode&syscall.S_IFMT == syscall.S_IFLNK:
-			return nil, &fileRefused{p, reasonLink}
+			return nil, &fileRefused{"/" + strings.Join(parts[:i+1], "/"), reasonLink}
 		case i == len(parts)-1:
 			return &statInfo{name, st}, nil
 		case !isDirStat(&st):
@@ -1663,6 +1685,8 @@ func refusalErr(code, name string, err error) *HSError {
 		why = fr.Reason
 		if name == "" {
 			name = fr.Rel
+		} else if fr.Rel != name && (fr.Reason == reasonLink || fr.Reason == reasonHSLink) {
+			why = fr.Rel + " " + fr.Reason // a folder on the way to name is the link
 		}
 	case errors.As(err, &pe):
 		why = errText(pe.Err)
@@ -1683,7 +1707,7 @@ func refusalErr(code, name string, err error) *HSError {
 		name = "a file in this repo"
 	}
 	if fr != nil {
-		// a link out of the repo or into git's or hs's own folder is HS020 whoever asks, with today's texts
+		// a link out of the repo or into git's or hs's own folder is HS020 whoever asks: the link is named, the reason is in Why
 		fix := "Replace the link with a file, or point it at a file in the work tree"
 		msg := ""
 		switch fr.Reason {
@@ -1773,11 +1797,15 @@ func openRegular(p string, flags int, max int64) (int, int64, error) {
 		fd, err = syscall.Open(p, flags|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o644)
 		return
 	})
-	if err == syscall.ELOOP && flags&syscall.O_NOFOLLOW != 0 {
+	switch {
+	case err == syscall.ELOOP && flags&syscall.O_NOFOLLOW != 0:
 		return -1, 0, &fileRefused{p, reasonLink}
-	}
-	if err != nil {
-		return -1, 0, &fs.PathError{Op: "open", Path: p, Err: err}
+	case err == syscall.ENOENT:
+		return -1, 0, notExist(p)
+	case err == syscall.EISDIR:
+		return -1, 0, isFolder(p)
+	case err != nil:
+		return -1, 0, &fileRefused{p, reasonOpen(err)} // as a repo file's open says it
 	}
 	var st syscall.Stat_t
 	switch err = fstat(fd, &st); {
@@ -1836,7 +1864,13 @@ func openHome(k homeKind, rel string) (io.ReadCloser, error) {
 // 0600), and a new one gets mode &^ umask. The missing folders are made 0700, and the kind's own
 // folder is tightened to 0700; the agent kind's is the home folder, the person's, left as it is.
 // A link at the name is followed, so the file it names gets the bytes and the link stays.
+// A crash report (the cache kind) is not a file the person asked for, so a cancel does not count it.
 func writeHome(k homeKind, rel string, data []byte, mode os.FileMode) error {
+	return putHome(k, rel, data, mode, k != homeCache)
+}
+
+// putHome is writeHome; count: the person asked for the file, so a cancel counts it as written.
+func putHome(k homeKind, rel string, data []byte, mode os.FileMode, count bool) error {
 	p, ok := homePath(k, rel)
 	if !ok {
 		return errNoHome
@@ -1871,7 +1905,9 @@ func writeHome(k homeKind, rel string, data []byte, mode os.FileMode) error {
 	if err := replaceFile(real, data, perm); err != nil {
 		return err
 	}
-	wrote++
+	if count {
+		wrote++
+	}
 	return nil
 }
 

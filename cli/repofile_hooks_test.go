@@ -250,7 +250,7 @@ func TestHooksSettingsLinks(t *testing.T) {
 	if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".claude/settings.json links outside this repo") {
 		t.Errorf("install through a link out: exit %d, want 1 with HS020:\n%s", code, o)
 	}
-	if _, o := hkRun(tr.root, "hooks", "status"); !strings.Contains(hkRow(o, "claude-code"), ".claude/settings.json links outside this repo") {
+	if _, o := hkRun(tr.root, "hooks", "status"); !strings.Contains(hkRow(o, "claude-code"), ".claude/settings.json cannot be read: "+reasonLeaves) {
 		t.Errorf("hooks status does not name the link out:\n%s", o)
 	}
 	if b, _ := os.ReadFile(outside); string(b) != "{}\n" {
@@ -662,7 +662,7 @@ func peakHeap(f func()) uint64 {
 }
 
 // A big allowance log costs no memory: takeAllowance keeps only the grants it may use, and
-// recording a grant reads no record.
+// recording a grant reads no record. 300000 records fill 900 KB, under the 1 MB takeAllowance reads.
 func TestAllowanceLogBigLogNoMemory(t *testing.T) {
 	tr, r, _ := blockRepo(t)
 	log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
@@ -670,18 +670,18 @@ func TestAllowanceLogBigLogNoMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString(strings.Repeat("{}\n", 600_000))
+	f.WriteString(strings.Repeat("{}\n", 300_000))
 	f.Close()
 	var ok bool
 	take := func() { _, ok = (&hookCtx{r: r, in: hookInput{SessionID: "s"}}).takeAllowance("L-001") }
 	if grew := peakHeap(take); !ok || grew > 24<<20 {
-		t.Errorf("takeAllowance over 600000 records: used %v, the heap grew %d MB; want the grant and under 24 MB", ok, grew>>20)
+		t.Errorf("takeAllowance over 300000 records: used %v, the heap grew %d MB; want the grant and under 24 MB", ok, grew>>20)
 	}
 	record := func() {
 		err = r.withAllowances(func(add func(allowance), _ []allowance) { add(allowance{Lesson: "L-001"}) })
 	}
 	if grew := peakHeap(record); err != nil || grew > 24<<20 {
-		t.Errorf("recording a grant in a log of 600000 records: %v, the heap grew %d MB; want under 24 MB", err, grew>>20)
+		t.Errorf("recording a grant in a log of 300000 records: %v, the heap grew %d MB; want under 24 MB", err, grew>>20)
 	}
 }
 
@@ -863,4 +863,180 @@ func TestCredsErrorsArePlain(t *testing.T) {
 		t.Errorf("logout with a read-only config folder: %+v, want HS030 and %q", herr, want)
 	}
 	hkNoCrash(t, home)
+}
+
+// A hooks folder of the person's own comes from the call that gave its scope. A git whose path call
+// names another folder than its config call (a repo config swapped in between, as a loop that flips
+// .git/config does) gets nothing written or removed there: the folder is the person's value.
+func TestHooksPathOwnFromOneCall(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.git("config", "--global", "core.hooksPath", "~/globalhooks")
+	victim := filepath.Join(filepath.Dir(tr.root), "victim")
+	os.MkdirAll(victim, 0o755)
+	realGit, err := gitBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"),
+		`[ "$1" = rev-parse ] && [ "$2" = --git-path ] && [ "$3" = hooks ] && { echo '`+victim+`/deep'; exit 0; }
+exec '`+realGit+`' "$@"`))
+	if d, err := git(tr.root, "rev-parse", "--git-path", "hooks"); err != nil || d != victim+"/deep" {
+		t.Fatalf("positive control: the fake git's path call names %q, %v", d, err)
+	}
+	code, o := hkRun(tr.root, "hooks", "install", "pre-commit")
+	if fileExists(filepath.Join(victim, "deep")) {
+		t.Errorf("install wrote outside the repo, in the folder the path call named:\n%s", o)
+	}
+	own := filepath.Join(tr.home, "globalhooks", "pre-commit")
+	if code != 0 || !fileExists(own) {
+		t.Errorf("install: exit %d, hook in ~/globalhooks %v; want 0 and the hook there:\n%s", code, fileExists(own), o)
+	}
+	putFile(t, filepath.Join(victim, "deep", "pre-commit"), preCommitScript)
+	if c, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); c != 0 || !fileExists(filepath.Join(victim, "deep", "pre-commit")) || fileExists(own) {
+		t.Errorf("uninstall: exit %d, the victim's hook kept %v, ours removed %v:\n%s", c, fileExists(filepath.Join(victim, "deep", "pre-commit")), !fileExists(own), o)
+	}
+}
+
+// A core.hooksPath of the person's own that a link leads into this repo is refused, and the link is
+// named: an agent that plants .githooks -> .git/hooks behind the person's ~/code -> repo link gets no
+// hook written into the git folder.
+func TestHooksPathOwnIntoTheRepo(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	code := filepath.Join(tr.home, "code")
+	symlink(t, tr.root, code)
+	symlink(t, ".git/hooks", filepath.Join(tr.root, ".githooks")) // the agent's link
+	tr.git("config", "--global", "core.hooksPath", "~/code/.githooks")
+	hook := filepath.Join(tr.root, ".git", "hooks", "pre-commit")
+	if h, err := hooksDirOf(tr.repo()); err == nil || h.global {
+		t.Errorf("hooksDirOf: %+v, %v; want a refusal", h, err)
+	}
+	want := "~/code is a link; add `hs check --staged` to that hook yourself"
+	if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 || !strings.Contains(o, want) || fileExists(hook) {
+		t.Errorf("install: exit %d, hook written %v; want 0, %q and no hook:\n%s", c, fileExists(hook), want, o)
+	}
+	putFile(t, hook, preCommitScript)
+	if c, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); c != 0 || !strings.Contains(o, want) || !fileExists(hook) {
+		t.Errorf("uninstall: exit %d, hook there %v; want 0, %q and the hook kept:\n%s", c, fileExists(hook), want, o)
+	}
+	// Positive control: by path, the person's folder is the repo's git hooks folder.
+	os.Remove(hook)
+	os.WriteFile(filepath.Join(code, ".githooks", "pre-commit"), []byte("x"), 0o755)
+	if !fileExists(hook) {
+		t.Error("positive control: ~/code/.githooks does not lead to .git/hooks")
+	}
+}
+
+// A .. in core.hooksPath works as git takes it, for install, status and uninstall.
+func TestHooksPathDotDot(t *testing.T) {
+	for _, c := range []struct{ value, hook string }{
+		{"a/b/..", "a/pre-commit"},
+		{".git/hooks/../hooks", ".git/hooks/pre-commit"},
+	} {
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		os.MkdirAll(filepath.Join(tr.root, "a", "b"), 0o755)
+		tr.git("config", "core.hooksPath", c.value)
+		hook := filepath.Join(tr.root, c.hook)
+		if code, o := hkRun(tr.root, "hooks", "install", "pre-commit"); code != 0 || !fileExists(hook) {
+			t.Errorf("install with core.hooksPath=%s: exit %d, %s written %v:\n%s", c.value, code, c.hook, fileExists(hook), o)
+		}
+		if _, o := hkRun(tr.root, "hooks", "status"); !strings.Contains(hkRow(o, "pre-commit"), " on ") {
+			t.Errorf("status with core.hooksPath=%s: pre-commit is not on:\n%s", c.value, o)
+		}
+		if code, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); code != 0 || fileExists(hook) {
+			t.Errorf("uninstall with core.hooksPath=%s: exit %d, %s there %v:\n%s", c.value, code, c.hook, fileExists(hook), o)
+		}
+	}
+}
+
+// A folder on the hooks path that is a link is named itself, also above the hooks folder.
+func TestHooksPathDeepLinkNamed(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	os.MkdirAll(filepath.Join(tr.root, "real", "hooks"), 0o755)
+	symlink(t, "real", filepath.Join(tr.root, "scripts"))
+	tr.git("config", "core.hooksPath", "scripts/hooks")
+	code, o := hkRun(tr.root, "hooks", "install", "pre-commit")
+	if code != 0 || !strings.Contains(o, "/scripts is a link; add `hs check --staged` to that hook yourself") {
+		t.Errorf("install with scripts a link: exit %d, want 0 naming scripts:\n%s", code, o)
+	}
+	if fileExists(filepath.Join(tr.root, "real", "hooks", "pre-commit")) {
+		t.Error("a hook was written through the scripts link")
+	}
+}
+
+// Status changes nothing, so a settings file or .husky/pre-commit it did not read is "<file> cannot
+// be read: <reason>" on its row, never what install would not change.
+func TestHooksStatusSaysCannotBeRead(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	putFile(t, filepath.Join(filepath.Dir(tr.root), "outside"), "{}\n")
+	for _, p := range []string{".claude/settings.json", ".husky/pre-commit"} {
+		os.MkdirAll(filepath.Join(tr.root, filepath.Dir(p)), 0o755)
+		symlink(t, "../../outside", filepath.Join(tr.root, p))
+	}
+	_, o := hkRun(tr.root, "hooks", "status")
+	for row, p := range map[string]string{"claude-code": ".claude/settings.json", "pre-commit": ".husky/pre-commit"} {
+		if l := hkRow(o, row); !strings.Contains(l, p+" cannot be read: "+reasonLeaves) || strings.Contains(l, "not changed") {
+			t.Errorf("status's %s row: %q, want %q", row, l, p+" cannot be read: "+reasonLeaves)
+		}
+	}
+}
+
+// A log the guarded command cannot read whole within 1 MB uses no grant, so a big log cannot keep
+// the hook past its timeout; one under 1 MB still gives its grant.
+func TestAllowanceLogOverOneMBUsesNoGrant(t *testing.T) {
+	for _, over := range []bool{false, true} {
+		tr, r, _ := blockRepo(t)
+		log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+		fi, _ := os.Stat(log)
+		pad := maxAllowLog - int(fi.Size())
+		if over {
+			pad++
+		}
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString(strings.Repeat("0\n", pad/2) + strings.Repeat("\n", pad%2))
+		f.Close()
+		before, _ := os.ReadFile(log)
+		if _, ok := (&hookCtx{r: r, in: hookInput{SessionID: "s"}}).takeAllowance("L-001"); ok == over {
+			t.Errorf("takeAllowance in a log of %d bytes: used a grant %v, want %v", len(before), ok, !over)
+		}
+		if after, _ := os.ReadFile(log); over && !bytes.Equal(after, before) {
+			t.Error("takeAllowance wrote to a log over 1 MB")
+		}
+	}
+}
+
+// A folder at a session path reads as no session, with one warning in a typed command.
+func TestHookStateFolderWarned(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	os.MkdirAll(filepath.Join(tr.root, ".hindsight", "state", "sessions", "s.json"), 0o700)
+	var warned []string
+	old := refusedWarn
+	refusedWarn = func(rel, reason string) { warned = append(warned, rel+" "+reason) }
+	t.Cleanup(func() { refusedWarn = old })
+	if b := readHookState(tr.repo(), ".hindsight/state/sessions/s.json"); b != nil {
+		t.Errorf("a folder read as %q", b)
+	}
+	if want := ".hindsight/state/sessions/s.json is a folder"; len(warned) != 1 || warned[0] != want {
+		t.Errorf("warned %q, want one %q", warned, want)
+	}
+}
+
+// With no home folder, hs:allow says so instead of naming an empty key path.
+func TestPromptAllowNoHome(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - block-command: '^npm i'\n")
+	t.Setenv("HS_TEST_HOME", "not-absolute") // as a user record with no home
+	_, out, _ := hkHook("user-prompt-submit", tr.root, map[string]any{"prompt": "hs:allow L-001 legacy"})
+	if want := "Hindsight: could not record hs:allow L-001 (the home folder is not known, so there is no allow key), so nothing was allowed.\n"; out != want {
+		t.Errorf("user-prompt-submit with no home:\n got %q\nwant %q", out, want)
+	}
 }

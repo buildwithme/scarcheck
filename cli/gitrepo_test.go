@@ -2362,7 +2362,7 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 	t.Run("hooks status, .husky", func(t *testing.T) {
 		dir, outside := setup(t, ".husky", "pre-commit", hook)
 		code, o := hs(dir, "hooks", "status")
-		if l := row(o, "pre-commit"); code != 0 || !strings.Contains(l, " off ") || !strings.Contains(l, ".husky/pre-commit links outside this repo") {
+		if l := row(o, "pre-commit"); code != 0 || !strings.Contains(l, " off ") || !strings.Contains(l, ".husky/pre-commit cannot be read: "+reasonLeaves) {
 			t.Errorf("hooks status: exit %d, want 0 and the refusal on an off pre-commit line:\n%s", code, o)
 		}
 		untouched(t, dir, outside, hook, o)
@@ -2376,7 +2376,7 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 		t.Setenv("HOME", t.TempDir()) // no user-scope hooks
 		dir, outside := setup(t, ".claude", "settings.json", settings)
 		code, o := hs(dir, "hooks", "status")
-		if l := row(o, "claude-code"); code != 0 || !strings.Contains(l, " off ") || !strings.Contains(l, ".claude/settings.json links outside this repo") {
+		if l := row(o, "claude-code"); code != 0 || !strings.Contains(l, " off ") || !strings.Contains(l, ".claude/settings.json cannot be read: "+reasonLeaves) {
 			t.Errorf("hooks status: exit %d, want 0 and the refusal on an off claude-code line:\n%s", code, o)
 		}
 		untouched(t, dir, outside, settings, o)

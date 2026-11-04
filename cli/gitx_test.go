@@ -409,6 +409,12 @@ func TestTrustedDirCandidates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// As root, a new folder's group is root's, which the walk lets write; another gid makes it fail as for a user.
+	if os.Getuid() == 0 {
+		if err := os.Chown(group, -1, 4242); err != nil {
+			t.Fatal(err)
+		}
+	}
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

@@ -330,12 +330,13 @@ func gitHooksDir(root string) (string, error) {
 }
 
 // hooksFolder is the folder git runs hooks from: dir with its links resolved, and gitPath as git
-// gave it (joined to root as text when relative, links not resolved), from one git call, so the
-// value walked is the value judged. Without core.hooksPath it is <common dir>/hooks, which must
-// not be a link. A core.hooksPath the person set in their global or system config by an absolute
-// or ~/ path is their own (own); any other (repo scope, or relative) must resolve inside the repo,
-// or the result is a *hooksRefused. A part of the path that exists but does not resolve (a link
-// to nothing, a file) is refused too: nothing could be written there.
+// gave it (joined to root as text when relative, links not resolved). Without core.hooksPath it is
+// <common dir>/hooks, which must not be a link. A core.hooksPath the person set in their global or
+// system config by an absolute or ~/ path is their own (own): its folder is the value itself, from
+// the same call that gave the scope, so a repo config swapped in between cannot pass as theirs. Any
+// other (repo scope, or relative) comes from rev-parse and must resolve inside the repo, or the
+// result is a *hooksRefused. A part of the path that exists but does not resolve (a link to
+// nothing, a file) is refused too: nothing could be written there.
 func hooksFolder(root string) (dir, gitPath string, own bool, err error) {
 	r, err := gitRepoOf(root)
 	if err != nil {
@@ -353,13 +354,22 @@ func hooksFolder(root string) (dir, gitPath string, own bool, err error) {
 		return "", "", false, err
 	}
 	scope, value, _ := strings.Cut(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	own = (scope == "global" || scope == "system") && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/"))
-	d, err := git(root, "rev-parse", "--git-path", "hooks")
-	if err != nil {
-		return "", "", false, err
+	home := homeDir() // the HOME the runner gives git, which expands ~/ against it
+	var d string
+	switch {
+	case scope != "global" && scope != "system":
+	case strings.HasPrefix(value, "/"):
+		d, own = value, true
+	case strings.HasPrefix(value, "~/") && filepath.IsAbs(home):
+		d, own = home+value[1:], true
 	}
-	if !strings.HasPrefix(d, "/") {
-		d = sub(root, d) // git prints it relative to the folder the call ran in
+	if !own {
+		if d, err = git(root, "rev-parse", "--git-path", "hooks"); err != nil {
+			return "", "", false, err
+		}
+		if !strings.HasPrefix(d, "/") {
+			d = sub(root, d) // git prints it relative to the folder the call ran in
+		}
 	}
 	// A folder that does not exist yet is judged by its nearest existing parent.
 	segs := strings.Split(d, "/")
@@ -394,7 +404,7 @@ func hookLink(err error) bool {
 // hookRefused is the line for a hook the hooks walk refused, or nil when it refused nothing (a
 // missing hook, a hook over 1 MB, which is kept). A link is named as piece 1b names it; when a
 // folder on the hooks path is the link, that path is named.
-func hookRefused(r *Repo, d *repoDir, h hooksDir, name string, err error) *hooksRefused {
+func hookRefused(r *Repo, h hooksDir, name string, err error) *hooksRefused {
 	p := filepath.Join(h.dir, name)
 	var fr *fileRefused
 	switch {
@@ -405,9 +415,9 @@ func hookRefused(r *Repo, d *repoDir, h hooksDir, name string, err error) *hooks
 	case !hookLink(err):
 		return &hooksRefused{tilde(p) + " " + fr.Reason + "; add `hs check --staged` to that hook yourself"}
 	}
-	// resolveHookIn follows a link at name, so a link it refuses is a folder on the way.
-	if _, rerr := d.resolveHookIn(h, name); !h.common && hookLink(rerr) {
-		return linkRefused(sub(r.Root, strings.Join(h.parts, "/")))
+	// The walk names the link: a folder on the way, below the top, or name itself.
+	if !h.common && !h.global && fr.Rel != strings.Join(append(slices.Clone(h.parts), name), "/") {
+		return linkRefused(sub(r.Root, fr.Rel))
 	}
 	return linkRefused(p)
 }
@@ -415,15 +425,15 @@ func hookRefused(r *Repo, d *repoDir, h hooksDir, name string, err error) *hooks
 // preCommitRefused is why install and uninstall write nothing in the hooks folder: gitHooksDir's
 // own refusal, a pre-commit the walk refused, or a link at pre-commit.local. err and local are the
 // reads of pre-commit and pre-commit.local.
-func preCommitRefused(r *Repo, d *repoDir, h hooksDir, err, local error) *hooksRefused {
+func preCommitRefused(r *Repo, h hooksDir, err, local error) *hooksRefused {
 	var hr *hooksRefused
 	if errors.As(err, &hr) {
 		return hr
 	}
-	if hr = hookRefused(r, d, h, "pre-commit", err); hr != nil || !hookLink(local) {
+	if hr = hookRefused(r, h, "pre-commit", err); hr != nil || !hookLink(local) {
 		return hr
 	}
-	return hookRefused(r, d, h, "pre-commit.local", local)
+	return hookRefused(r, h, "pre-commit.local", local)
 }
 
 // maxHookFile: a hook file over 1 MB is not one hs wrote, and hs does not read it.
@@ -479,7 +489,7 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 		old, err = d.readHookIn(h, "pre-commit", maxHookFile, noLinks)
 		_, lerr = d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks)
 	}
-	if refused := preCommitRefused(r, d, h, err, lerr); refused != nil {
+	if refused := preCommitRefused(r, h, err, lerr); refused != nil {
 		u.Warn(visible(refused.line), "")
 		return nil
 	}
@@ -521,7 +531,7 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 // hookWriteErr: a hook the walk refuses at the write (changed since the read) is the Warn line
 // with nothing written, as at the read; any other error fails the command.
 func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
-	if refused := hookRefused(r, d, h, "pre-commit", err); refused != nil {
+	if refused := hookRefused(r, h, "pre-commit", err); refused != nil {
 		u.Warn(visible(refused.line), "")
 		return nil
 	}
@@ -573,7 +583,7 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 		old, err = d.readHookIn(h, "pre-commit", maxHookFile, noLinks)
 		_, lerr = d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks)
 	}
-	if refused := preCommitRefused(r, d, h, err, lerr); refused != nil {
+	if refused := preCommitRefused(r, h, err, lerr); refused != nil {
 		g.ui.Warn(visible(refused.line), "")
 		return false, nil
 	}
@@ -631,8 +641,8 @@ func backupPath(r *Repo, p string) string {
 // maxStateFile: hooks read a session or a backup of at most 4 MB.
 const maxStateFile = 4 << 20
 
-// readHookState reads a .hindsight/state file; one the layer refuses reads as missing, with one
-// warning in a typed command.
+// readHookState reads a .hindsight/state file; one the layer refuses, or a folder there, reads as
+// missing, with one warning in a typed command.
 func readHookState(r *Repo, rel string) []byte {
 	d, err := r.files()
 	if err == nil {
@@ -641,10 +651,7 @@ func readHookState(r *Repo, rel string) []byte {
 			return b
 		}
 	}
-	var fr *fileRefused
-	if errors.As(err, &fr) && refusedWarn != nil {
-		refusedWarn(fr.Rel, fr.Reason)
-	}
+	noteRefused(err)
 	return nil
 }
 
@@ -946,6 +953,16 @@ func selfTest(u *UI, r *Repo, agent string) string {
 	return sym + " Self-test · " + strings.Join(parts, " · ")
 }
 
+// cannotRead is a status row's text for a file status did not read: status changes nothing, so it
+// says "<file> cannot be read: <reason>", never what install would not change.
+func cannotRead(name string, err error) string {
+	var fr *fileRefused
+	if errors.As(err, &fr) && slices.Contains([]string{reasonLeaves, reasonGit, reasonHS}, fr.Reason) {
+		return visible(name) + " cannot be read: " + visible(fr.Reason)
+	}
+	return refusalErr("HS020", name, err).Message
+}
+
 type hookRun struct {
 	At    time.Time `json:"at"`
 	Agent string    `json:"agent"`
@@ -983,8 +1000,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 			b, err := settingsAt(r, p).read()
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				if refusal == "" {
-					// Not read, as install refuses it; status changes nothing, so "<file> cannot be read: <reason>".
-					refusal = refusalErr("HS020", displayPath(r.Root, p), err).Message
+					refusal = cannotRead(displayPath(r.Root, p), err) // not read, as install refuses it
 				}
 				continue
 			}
@@ -1024,7 +1040,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 		case err == nil && hasHuskyLine(string(b)):
 			return ".husky/pre-commit", ""
 		case errors.As(err, &fr):
-			return "", refusalErr("HS020", ".husky/pre-commit", err).Message
+			return "", cannotRead(".husky/pre-commit", err)
 		}
 		return "", ""
 	}
@@ -1045,13 +1061,13 @@ func hooksStatus(g *Global) (any, *HSError) {
 		if rerr == nil && strings.Contains(string(b), "hs check --staged") {
 			pc = relTo(r.Root, p)
 		} else if hookLink(lerr) {
-			refusedLine = visible(hookRefused(r, d, h, "pre-commit", lerr).line)
+			refusedLine = visible(hookRefused(r, h, "pre-commit", lerr).line)
 		}
 		if _, err := d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks); hookLink(err) {
 			if pc != "" {
 				note = " · " + visible(relTo(r.Root, p+".local")) + " is a link"
 			} else if refusedLine == "" {
-				refusedLine = visible(hookRefused(r, d, h, "pre-commit.local", err).line)
+				refusedLine = visible(hookRefused(r, h, "pre-commit.local", err).line)
 			}
 		}
 	} else if errors.As(err, &refused) {
@@ -1189,7 +1205,7 @@ func allowKey() []byte {
 	b := make([]byte, 32)
 	rand.Read(b)
 	tmp := fmt.Sprintf("allow.key.%d.tmp", os.Getpid())
-	if tp, ok := homePath(homeConfig, tmp); ok && writeHome(homeConfig, tmp, b, 0o600) == nil {
+	if tp, ok := homePath(homeConfig, tmp); ok && putHome(homeConfig, tmp, b, 0o600, false) == nil { // the person did not ask for it
 		os.Link(tp, p) // fails if another hook created it first; then both use that one
 		removeHome(homeConfig, tmp)
 	}
@@ -1532,10 +1548,14 @@ func (h *hookCtx) editedFiles(addedOnly bool) []string {
 	return out
 }
 
+// maxAllowLog: a guarded command reads at most this much of the allowance log, so a big one cannot
+// keep the hook past its timeout. Grants last 10 minutes, so a real log stays far below it.
+const maxAllowLog = 1 << 20
+
 // takeAllowance uses up the newest valid grant for lesson id in this session, if any. It reads the
 // log it locked one record at a time and keeps only those grants, so a big log costs no memory;
-// a log it cannot read to its end (a line over 16 MB) uses no grant, since the record that used
-// one may be past that line.
+// a log it cannot read to its end (over 1 MB, or a line over 16 MB) uses no grant, since the record
+// that used one may be past where it stopped.
 func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
 	key := allowKey()
 	if key == nil {
@@ -1548,7 +1568,8 @@ func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
 	d.withLog(allowanceLog, func(records io.Reader, add func([]byte) error) error {
 		var kept []allowance      // valid grants for id in this session not used yet, oldest first
 		used := map[string]bool{} // grants of kept that a record used, so a copy of one counts for nothing
-		sc := bufio.NewScanner(records)
+		lr := &io.LimitedReader{R: records, N: maxAllowLog + 1}
+		sc := bufio.NewScanner(lr)
 		sc.Buffer(make([]byte, 64*1024), maxLine)
 		for sc.Scan() {
 			var a allowance
@@ -1570,7 +1591,7 @@ func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
 				kept = append(kept, a)
 			}
 		}
-		if err := sc.Err(); err != nil || len(kept) == 0 {
+		if err := sc.Err(); err != nil || lr.N == 0 || len(kept) == 0 {
 			return err
 		}
 		a := kept[len(kept)-1]
@@ -1945,7 +1966,11 @@ func (h *hookCtx) userPromptSubmit() int {
 			return 0
 		}
 		key := allowKey()
-		if key == nil {
+		switch {
+		case key == nil && allowKeyPath() == "":
+			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (the home folder is not known, so there is no allow key), so nothing was allowed.\n", id)
+			return 0
+		case key == nil:
 			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
 			return 0
 		}

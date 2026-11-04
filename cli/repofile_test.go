@@ -466,6 +466,15 @@ func TestRepoFileWriter(t *testing.T) {
 			t.Errorf("%s: docs/ changed: %v %q", what, ents, read("docs/a.md"))
 		}
 	}
+	// control: a path write through link lands in target (relative to the repo's folder), which it then removes.
+	control := func(link, target string) {
+		t.Helper()
+		os.WriteFile(in(link), []byte("control\n"), 0o644)
+		if b, _ := os.ReadFile(filepath.Join(root, target)); string(b) != "control\n" {
+			t.Errorf("positive control: a path write to %s does not land in %s", link, target)
+		}
+		os.Remove(filepath.Join(root, target))
+	}
 
 	// noLinks: a link at the last part or at a folder part is refused, and its target keeps its bytes.
 	os.RemoveAll(in(".hindsight/state"))
@@ -475,12 +484,14 @@ func TestRepoFileWriter(t *testing.T) {
 	err = d.appendIn(".hindsight/state/events.jsonl", []byte("x\n"))
 	wantRefused(t, "an append under state -> ../docs", err, reasonHSLink)
 	docs("state -> ../docs")
+	control(".hindsight/state/s.json", "docs/s.json")
 	os.Remove(in(".hindsight/state"))
 	os.MkdirAll(in(".hindsight/state"), 0o700)
 	symlink(t, "../../docs", in(".hindsight/state/sessions"))
 	err = d.writeIn(".hindsight/state/sessions/s.json", []byte("x"), 0o600, noLinks)
 	wantRefused(t, "state/sessions -> ../../docs", err, reasonHSLink)
 	docs("state/sessions -> ../../docs")
+	control(".hindsight/state/sessions/s.json", "docs/s.json")
 	symlink(t, "../../docs/a.md", in(".hindsight/state/x.json"))
 	err = d.writeIn(".hindsight/state/x.json", []byte("x"), 0o600, noLinks)
 	wantRefused(t, "state/x.json -> ../../docs/a.md", err, reasonHSLink)
@@ -513,6 +524,9 @@ func TestRepoFileWriter(t *testing.T) {
 	if read(".git/config") != "[core]\n" || fileExists(in("x/.git")) || fileExists(in(".hindsight/config.toml")) || fileExists(filepath.Join(filepath.Dir(root), "outside.txt")) {
 		t.Error("a refused write changed its target")
 	}
+	control("g2", "x/.git")
+	control("g3", ".hindsight/config.toml")
+	control("g4", "../outside.txt")
 	// A FIFO at the name: nothing is written, nothing waits.
 	mkfifo(t, in("fifo"))
 	quick(t, "a write over a FIFO", func() {
@@ -1479,4 +1493,158 @@ func TestRepoFileLogPanicFreesWriteMu(t *testing.T) {
 		t.Error("writeMu is still held after a panic in withLog's open")
 	}
 	writeMu.Unlock()
+}
+
+// wantLinkNamed: err refuses the link at rel for reason.
+func wantLinkNamed(t *testing.T, what string, err error, rel, reason string) {
+	t.Helper()
+	var fr *fileRefused
+	if !errors.As(err, &fr) || fr.Rel != rel || fr.Reason != reason {
+		t.Errorf("%s: %v, want %s %s", what, err, rel, reason)
+	}
+}
+
+// A link refused under noLinks or on the hooks path is named itself, not the file asked for, and
+// refusalErr says which part it is; under inRepoLinks the file asked for is named.
+func TestRepoFileNamesTheLink(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	os.RemoveAll(in(".hindsight/state"))
+	symlink(t, "../docs", in(".hindsight/state"))
+	err := d.writeIn(".hindsight/state/sessions/s.json", []byte("x"), 0o600, noLinks)
+	wantLinkNamed(t, "a write under state -> ../docs", err, ".hindsight/state", reasonHSLink)
+	_, err = d.readIn(".hindsight/state/trusted.jsonl", 1<<20, noLinks)
+	wantLinkNamed(t, "a read under state -> ../docs", err, ".hindsight/state", reasonHSLink)
+	if got, want := refusalErr("HS020", ".hindsight/state/trusted.jsonl", err).Message, ".hindsight/state/trusted.jsonl cannot be read: .hindsight/state "+reasonHSLink; got != want {
+		t.Errorf("refusalErr with the file named:\n got %q\nwant %q", got, want)
+	}
+	if got, want := refusalErr("HS020", "", err).Message, ".hindsight/state cannot be read: "+reasonHSLink; got != want {
+		t.Errorf("refusalErr:\n got %q\nwant %q", got, want)
+	}
+	os.Rename(in(".hindsight"), in("shared"))
+	symlink(t, "shared", in(".hindsight"))
+	_, err = d.readIn(".hindsight/config.toml", 256<<10, noLinks)
+	wantLinkNamed(t, "a read under a linked .hindsight", err, ".hindsight", reasonHSLink)
+	symlink(t, "docs", in("ldocs"))
+	_, err = d.readIn("ldocs/a.md", 1<<20, noLinks)
+	wantLinkNamed(t, "noLinks, a link at a folder part", err, "ldocs", reasonLink)
+	symlink(t, "..", in("up"))
+	_, err = d.readIn("up/x/a.md", 1<<20, inRepoLinks)
+	wantLinkNamed(t, "inRepoLinks names the file asked for", err, "up/x/a.md", reasonLeaves)
+
+	// The hooks walk names a folder of the hooks path that is a link, on install's walk and on status's.
+	os.MkdirAll(in("scripts/hooks"), 0o755)
+	symlink(t, "scripts", in("lnk"))
+	h := hooksDir{dir: in("lnk/hooks"), parts: []string{"lnk", "hooks"}}
+	wantLinkNamed(t, "writeHookIn through lnk", d.writeHookIn(h, "pre-commit", "", []byte("x"), 0o755), "lnk", reasonLink)
+	_, err = d.readHookIn(h, "pre-commit", 1<<20, inRepoLinks)
+	wantLinkNamed(t, "status through lnk", err, "lnk", reasonLink)
+	if fileExists(in("scripts/hooks/pre-commit")) {
+		t.Error("a hook was written through lnk")
+	}
+	// Positive control: by path, each link leads where the walk refused to go.
+	if b, _ := os.ReadFile(in(".hindsight/state/a.md")); string(b) != "docs\n" {
+		t.Error("positive control: .hindsight/state does not lead to docs")
+	}
+	if b, _ := os.ReadFile(in("ldocs/a.md")); string(b) != "docs\n" {
+		t.Error("positive control: ldocs does not lead to docs")
+	}
+}
+
+// A .. in the hooks folder's parts goes back to a folder the walk still holds, on install's walk
+// and on status's: core.hooksPath=a/b/.. is the folder a, and .git/hooks/../hooks is .git/hooks.
+func TestRepoFileHooksDotDot(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	os.MkdirAll(in("a/b"), 0o755)
+	for _, c := range []struct {
+		parts []string
+		want  string
+	}{
+		{[]string{"a", "b", ".."}, "a/pre-commit"},
+		{[]string{".git", "hooks", "..", "hooks"}, ".git/hooks/pre-commit"},
+	} {
+		h := hooksDir{dir: in(strings.Join(c.parts, "/")), parts: c.parts}
+		if err := d.writeHookIn(h, "pre-commit", "", []byte("ours\n"), 0o755); err != nil {
+			t.Errorf("writeHookIn in %v: %v", c.parts, err)
+		}
+		if b, _ := os.ReadFile(in(c.want)); string(b) != "ours\n" {
+			t.Errorf("writeHookIn in %v: %s holds %q", c.parts, c.want, b)
+		}
+		for _, rule := range []linkRule{noLinks, inRepoLinks} {
+			if b, err := d.readHookIn(h, "pre-commit", 1<<20, rule); err != nil || string(b) != "ours\n" {
+				t.Errorf("readHookIn in %v (%v): %q, %v", c.parts, rule, b, err)
+			}
+		}
+		if err := d.removeHookIn(h, "pre-commit"); err != nil || fileExists(in(c.want)) {
+			t.Errorf("removeHookIn in %v: %v", c.parts, err)
+		}
+	}
+	// Going above the base stays refused.
+	h := hooksDir{dir: in("a/../.."), parts: []string{"a", "..", ".."}}
+	wantRefused(t, "a .. above the top", d.writeHookIn(h, "pre-commit", "", []byte("x"), 0o755), reasonLeaves)
+}
+
+// files() gives the top's open error, so its callers' error branches run; the layer comes back too.
+func TestRepoFileFilesError(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	d, err := (&Repo{Root: base}).files()
+	if err == nil || d == nil {
+		t.Errorf("files() of a folder that is no repo: %v, %v; want the layer and an error", d, err)
+	}
+	if _, rerr := d.readIn("x", 1, noLinks); rerr == nil {
+		t.Error("a read in a folder that is no repo worked")
+	}
+	if _, err := (&Repo{Root: layerRoot(t)}).files(); err != nil {
+		t.Errorf("positive control: files() of a repo: %v", err)
+	}
+}
+
+// A home file the OS will not open is refused as a repo file is: "cannot be opened: <errno text>".
+func TestRepoFileHomeOpenRefused(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root opens a mode-000 file")
+	}
+	home := t.TempDir()
+	t.Setenv("HS_TEST_HOME", home)
+	p, _ := homePath(homeConfig, "credentials")
+	putFile(t, p, "{}\n")
+	os.Chmod(p, 0)
+	_, err := readHome(homeConfig, "credentials", 1<<10)
+	wantRefused(t, "readHome of a mode-000 file", err, reasonOpen(syscall.EACCES))
+	_, err = openHome(homeConfig, "credentials")
+	wantRefused(t, "openHome of a mode-000 file", err, reasonOpen(syscall.EACCES))
+	if got := refusalErr("HS030", "credentials", err).Message; got != "credentials cannot be read: "+reasonOpen(syscall.EACCES) {
+		t.Errorf("refusalErr: %q", got)
+	}
+	if _, err := readHome(homeConfig, "missing", 1<<10); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("readHome of a missing file: %v, want not exist", err)
+	}
+}
+
+// Home writes the person did not ask for, the allowance key and a crash report, are not counted in
+// what a cancel says was written; the credentials are.
+func TestRepoFileHomeWritesCounted(t *testing.T) {
+	t.Setenv("HS_TEST_HOME", t.TempDir())
+	count := func() int { writeMu.Lock(); defer writeMu.Unlock(); return wrote }
+	n := count()
+	if len(allowKey()) != 32 {
+		t.Fatal("no allow key")
+	}
+	if c := count(); c != n {
+		t.Errorf("making the allowance key counted %d files", c-n)
+	}
+	crash("test", "x", nil)
+	if p, _ := homePath(homeCache, ""); func() bool { e, _ := os.ReadDir(p); return len(e) == 0 }() {
+		t.Error("positive control: no crash report was written")
+	}
+	if c := count(); c != n {
+		t.Errorf("a crash report counted %d files", c-n)
+	}
+	if err := saveCreds(&Creds{Token: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := count(); c != n+1 {
+		t.Errorf("saving the credentials counted %d files, want 1", c-n)
+	}
 }
