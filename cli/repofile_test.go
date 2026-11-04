@@ -1,1 +1,1005 @@
 package main
+
+// Checks 1, 2 and the unit part of 6 of docs/specs/hands-off-p1d-repo-files.md: the file layer's reads, writes and allowance log.
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// layerRepo is a repo with a minimal .git, docs/a.md and an empty .hindsight/state, under a folder of its own.
+func layerRepo(t *testing.T) (string, *repoDir) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "repo")
+	for _, d := range []string{".git/objects", ".git/refs", ".git/hooks", ".hindsight/state"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putFile(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
+	putFile(t, filepath.Join(root, ".git", "config"), "[core]\n")
+	putFile(t, filepath.Join(root, "docs", "a.md"), "docs\n")
+	d, _ := (&Repo{Root: root}).files()
+	return root, d
+}
+
+func symlink(t *testing.T, target, p string) {
+	t.Helper()
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mkfifo(t *testing.T, p string) {
+	t.Helper()
+	if err := syscall.Mkfifo(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantRefused fails unless err is a fileRefused with reason.
+func wantRefused(t *testing.T, what string, err error, reason string) {
+	t.Helper()
+	var fr *fileRefused
+	if !errors.As(err, &fr) || fr.Reason != reason {
+		t.Errorf("%s: %v (%T), want refused: %s", what, err, err, reason)
+	}
+}
+
+// quick runs f and fails if it takes 200 ms or more; one still running after 2 s is left, and the test fails.
+func quick(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		f()
+		done <- time.Since(start)
+	}()
+	select {
+	case d := <-done:
+		if d >= 200*time.Millisecond {
+			t.Errorf("%s took %v", what, d)
+		}
+	case <-time.After(2 * time.Second):
+		t.Errorf("%s is still waiting after 2 s", what)
+	}
+}
+
+// releaseFIFO opens p for writing without waiting, so a reader stuck in its open goes on, then closes it.
+func releaseFIFO(p string) {
+	for i := 0; i < 20; i++ {
+		if f, err := os.OpenFile(p, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// longDir is a folder name that lets linkTarget fill a target with few parts.
+var longDir = strings.Repeat("n", 200)
+
+// linkTarget is a path to name of exactly n bytes, in few parts: longDir/.. pairs, then ./ parts, one extra / when needed.
+func linkTarget(name string, n int) string {
+	k := n - len(name)
+	pairs := k / (len(longDir) + 4)
+	k -= pairs * (len(longDir) + 4)
+	return strings.Repeat(longDir+"/../", pairs) + strings.Repeat("./", k/2) + strings.Repeat("/", k%2) + name
+}
+
+func TestRepoFileReader(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	putFile(t, in("ok.txt"), "ok\n")
+	putFile(t, in("config"), "the top's config\n") // what a lexical .. would read
+	putFile(t, filepath.Join(filepath.Dir(root), "outside.txt"), "outside\n")
+	mkfifo(t, in("fifo"))
+	putFile(t, in("big"), "")
+	if err := os.Truncate(in("big"), 8<<30); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, "/dev/zero", in("zero"))
+	symlink(t, strings.Repeat("../", 40)+"dev/zero", in("zero-rel"))
+	symlink(t, in("ok.txt"), in("abs"))
+	symlink(t, "../outside.txt", in("out"))
+	symlink(t, "../"+filepath.Base(root)+"/ok.txt", in("back"))
+	symlink(t, "ok.txt", in("lnk-ok"))
+	symlink(t, "docs", in("ldocs"))
+	symlink(t, "../docs", in(".hindsight/lessons"))
+	symlink(t, ".git/config", in("g"))
+	symlink(t, ".git/hooks", in("lnk"))
+	symlink(t, "lnk/../config", in("CLAUDE.md"))
+	putFile(t, in("sub/.GIT/x/f"), "not git\n")
+	symlink(t, "sub/.GIT/x/f", in("s"))
+	symlink(t, "x/../ok.txt", in("dd"))
+	os.Mkdir(in(longDir), 0o755)
+	symlink(t, linkTarget("ok.txt", readlinkSize-1), in("long"))
+	symlink(t, linkTarget("ok.txt", readlinkSize-2), in("long-ok"))
+	symlink(t, ".hindsight/config.toml", in("hl"))
+	putFile(t, in(".hindsight/config.toml"), "version = 1\n")
+	for i := 0; i < 41; i++ {
+		target := "c" + strconv.Itoa(i+1)
+		if i == 40 {
+			target = "ok.txt"
+		}
+		symlink(t, target, in("c"+strconv.Itoa(i)))
+	}
+	// 9 links of 501 names each: under the link and part limits, over 4096 steps.
+	dots := strings.Repeat("./", 500)
+	for i := 1; i <= 9; i++ {
+		target := dots + "st" + strconv.Itoa(i+1)
+		if i == 9 {
+			target = dots + "ok.txt"
+		}
+		symlink(t, target, in("st"+strconv.Itoa(i)))
+	}
+	// 3 links whose targets each start with the next link: over 1500 names held at once.
+	more := strings.Repeat("./", 509)
+	symlink(t, "p2/"+more, in("p1"))
+	symlink(t, "p3/"+more, in("p2"))
+	symlink(t, more[2:]+"ok.txt", in("p3"))
+	if err := os.Link(in("ok.txt"), in("hard")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ready("x"); err != nil {
+		t.Fatal(err) // the repo check and the top's open run once, before the timed calls
+	}
+	const mb = 1 << 20
+	for _, c := range []struct {
+		what, rel string
+		rule      linkRule
+		reason    string
+	}{
+		{"a FIFO", "fifo", inRepoLinks, reasonNotRegular},
+		{"a link to /dev/zero", "zero", inRepoLinks, reasonAbsLink},
+		{"a relative link to /dev/zero", "zero-rel", inRepoLinks, reasonLeaves},
+		{"an absolute link into the repo", "abs", inRepoLinks, reasonAbsLink},
+		{"a link out of the repo", "out", inRepoLinks, reasonLeaves},
+		{"a .. above the top that comes back", "back", inRepoLinks, reasonLeaves},
+		{"an 8 GB sparse file", "big", inRepoLinks, reasonOver(mb)},
+		{"noLinks, a link at the last part", "lnk-ok", noLinks, reasonLink},
+		{"noLinks, a link at a folder part", "ldocs/a.md", noLinks, reasonLink},
+		{"noLinks, a link under .hindsight", ".hindsight/lessons/a.md", noLinks, reasonHSLink},
+		{"a link into .git", "g", inRepoLinks, reasonGit},
+		{"lnk/../config with lnk -> .git/hooks", "CLAUDE.md", inRepoLinks, reasonGit},
+		{"a real sub/.GIT/x by a link", "s", inRepoLinks, reasonGit},
+		{"a link through x/.. with x missing", "dd", inRepoLinks, reasonBadLink},
+		{"a link whose target fills the buffer", "long", inRepoLinks, reasonBadLink},
+		{"41 links", "c0", inRepoLinks, reasonTooMany},
+		{"over 4096 steps", "st1", inRepoLinks, reasonTooMany},
+		{"1025 parts", strings.Repeat("a/", 1024) + "a", noLinks, reasonTooMany},
+		{"over 1024 parts through links", "p1", inRepoLinks, reasonTooMany},
+		{"inRepoLinks into .hindsight", "hl", inRepoLinks, reasonHS},
+		{"inRepoLinks at .hindsight itself", ".hindsight/config.toml", inRepoLinks, reasonHS},
+		{"a part like .git in rel", ".git/config", noLinks, reasonGit},
+		{"a .. in rel", "docs/../ok.txt", noLinks, reasonOpen(syscall.EINVAL)},
+		{"a NUL in rel", "ok\x00.txt", noLinks, reasonOpen(syscall.EINVAL)},
+	} {
+		quick(t, c.what, func() {
+			_, err := d.readIn(c.rel, mb, c.rule)
+			wantRefused(t, c.what, err, c.reason)
+		})
+	}
+	for _, c := range []struct {
+		what, rel string
+		rule      linkRule
+	}{
+		{"a normal file", "ok.txt", noLinks},
+		{"an in-repo relative link", "lnk-ok", inRepoLinks},
+		{"a hard-linked file", "hard", noLinks},
+		{"40 links", "c1", inRepoLinks},
+		{"a target one byte under the buffer", "long-ok", inRepoLinks},
+		{"a check read through a link", "lnk-ok", checkRead},
+	} {
+		if b, err := d.readIn(c.rel, mb, c.rule); err != nil || string(b) != "ok\n" {
+			t.Errorf("%s: %q, %v", c.what, b, err)
+		}
+	}
+	if _, err := d.readIn("docs", mb, inRepoLinks); !errors.Is(err, syscall.EISDIR) {
+		t.Errorf("a folder: %v, want EISDIR", err)
+	}
+	if _, err := d.readIn("nope", mb, inRepoLinks); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file: %v, want fs.ErrNotExist", err)
+	}
+	// A check skips .hindsight without a count: missing, not refused, also by a link from the top or below.
+	symlink(t, "../.hindsight/config.toml", in("docs/hl"))
+	for _, rel := range []string{".hindsight/config.toml", "hl", "docs/hl"} {
+		if _, err := d.readIn(rel, mb, checkRead); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("checkRead %s: %v, want fs.ErrNotExist", rel, err)
+		}
+	}
+
+	// The open file is checked, not the name: a FIFO, a 2 MB file or another file swapped in after the fstatat is refused.
+	for _, c := range []struct {
+		what   string
+		swap   func(p string)
+		reason string
+	}{
+		{"a FIFO", func(p string) { os.Remove(p); syscall.Mkfifo(p, 0o644) }, reasonNotRegular},
+		{"a 2 MB file", func(p string) { os.WriteFile(p+".new", make([]byte, 2*mb), 0o644); os.Rename(p+".new", p) }, reasonOver(mb)},
+		{"another small file", func(p string) { os.WriteFile(p+".new", []byte("other\n"), 0o644); os.Rename(p+".new", p) }, reasonOpen(syscall.ESTALE)},
+	} {
+		p := in("swap.txt")
+		os.Remove(p)
+		putFile(t, p, "small\n")
+		repoFileSeam = func(string) { c.swap(p) }
+		quick(t, "swapped to "+c.what, func() {
+			_, err := d.readIn("swap.txt", mb, inRepoLinks)
+			wantRefused(t, "swapped to "+c.what, err, c.reason)
+		})
+		repoFileSeam = nil
+		releaseFIFO(p)
+	}
+
+	// A folder is checked once open: another folder or a FIFO swapped in after its fstatat is refused.
+	putFile(t, in("other/a.md"), "other\n")
+	for _, c := range []struct {
+		what string
+		swap func()
+	}{
+		{"another folder", func() { os.Rename(in("docs"), in("docs-old")); os.Rename(in("other"), in("docs")) }},
+		{"a FIFO", func() { os.Rename(in("docs"), in("docs-old")); syscall.Mkfifo(in("docs"), 0o644) }},
+	} {
+		repoEnterSeam = func(name string) {
+			if name == "docs" {
+				c.swap()
+			}
+		}
+		quick(t, "docs swapped for "+c.what, func() {
+			b, err := d.readIn("docs/a.md", mb, noLinks)
+			var fr *fileRefused
+			if !errors.As(err, &fr) || !strings.HasPrefix(fr.Reason, "cannot be opened: ") {
+				t.Errorf("docs swapped for %s: %q, %v; want refused", c.what, b, err)
+			}
+		})
+		repoEnterSeam = nil
+		os.RemoveAll(in("docs"))
+		os.Rename(in("docs-old"), in("docs"))
+	}
+
+	// A FIFO is never opened: a writer waiting for a reader is still waiting after the read.
+	mkfifo(t, in("fifo2"))
+	writer := make(chan *os.File, 1)
+	go func() {
+		f, _ := os.OpenFile(in("fifo2"), os.O_WRONLY, 0)
+		writer <- f
+	}()
+	time.Sleep(100 * time.Millisecond)
+	_, err := d.readIn("fifo2", mb, inRepoLinks)
+	wantRefused(t, "a FIFO with a writer", err, reasonNotRegular)
+	select {
+	case f := <-writer:
+		f.Close()
+		t.Error("readIn opened the FIFO: its writer's open returned")
+	case <-time.After(200 * time.Millisecond):
+		r, _ := os.OpenFile(in("fifo2"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if f := <-writer; f != nil {
+			f.Close()
+		}
+		r.Close()
+	}
+
+	// Positive controls: without the layer the FIFO waits and /dev/zero has no end.
+	waited := make(chan struct{})
+	go func() { os.ReadFile(in("fifo")); close(waited) }()
+	select {
+	case <-waited:
+		t.Error("os.ReadFile of the FIFO returned: the fixture is not a FIFO")
+	case <-time.After(time.Second):
+	}
+	releaseFIFO(in("fifo"))
+	<-waited
+	f, err := os.Open(in("zero"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := io.Copy(io.Discard, io.LimitReader(f, 10*mb))
+	f.Close()
+	if n != 10*mb {
+		t.Errorf("the /dev/zero link gave %d bytes", n)
+	}
+	if b, err := os.ReadFile(in("CLAUDE.md")); err != nil || string(b) != "[core]\n" {
+		t.Errorf("the OS reads CLAUDE.md as .git/config: %q, %v", b, err)
+	}
+}
+
+// A disk that folds ſ into s (APFS that ignores letter case) finds .hindſight as .hindsight: judged by identity, it is refused.
+func TestRepoFileHindsightByIdentity(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	putFile(t, in(".hindsight/config.toml"), "version = 1\n")
+	symlink(t, ".hindſight/config.toml", in("CLAUDE.md"))
+	if _, err := os.Stat(in(".hindſight")); err != nil {
+		t.Skip("this disk does not fold ſ into s, so .hindſight is another folder here")
+	}
+	_, err := d.readIn("CLAUDE.md", 1<<20, inRepoLinks)
+	wantRefused(t, "CLAUDE.md -> .hindſight/config.toml", err, reasonHS)
+	err = d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks)
+	wantRefused(t, "a write to CLAUDE.md -> .hindſight/config.toml", err, reasonHS)
+	if b, _ := os.ReadFile(in(".hindsight/config.toml")); string(b) != "version = 1\n" {
+		t.Errorf("config.toml: %q", b)
+	}
+}
+
+// Folders are judged by identity, whatever their name: a walk that enters the git folder or .hindsight by another name is refused.
+func TestRepoFileFoldersByIdentity(t *testing.T) {
+	root, d := layerRepo(t)
+	putFile(t, filepath.Join(root, "ok.txt"), "ok\n")
+	t0, err := d.ready("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Lstat(filepath.Join(root, "docs"), &st); err != nil {
+		t.Fatal(err)
+	}
+	docs := idOf(&st)
+	if err := syscall.Lstat(filepath.Join(root, "ok.txt"), &st); err != nil {
+		t.Fatal(err)
+	}
+	ok := idOf(&st)
+	as := func(f func(t *repoTop)) *repoDir {
+		t2 := *t0
+		f(&t2)
+		return &repoDir{root: root, t: &t2}
+	}
+	_, err = as(func(t *repoTop) { t.git = docs }).readIn("docs/a.md", 1<<20, noLinks)
+	wantRefused(t, "docs as the git folder", err, reasonGit)
+	_, err = as(func(t *repoTop) { t.common = docs }).readIn("docs/a.md", 1<<20, noLinks)
+	wantRefused(t, "docs as the common folder", err, reasonGit)
+	_, err = as(func(t *repoTop) { t.dotGit = ok }).readIn("ok.txt", 1<<20, noLinks)
+	wantRefused(t, "ok.txt as the top's .git file", err, reasonGit)
+	_, err = as(func(t *repoTop) { t.hs, t.hasHS = docs, true }).readIn("docs/a.md", 1<<20, inRepoLinks)
+	wantRefused(t, "docs as .hindsight", err, reasonHS)
+	if _, err := as(func(t *repoTop) { t.hs, t.hasHS = docs, true }).readIn("docs/a.md", 1<<20, noLinks); err != nil {
+		t.Errorf("noLinks reads in .hindsight: %v", err)
+	}
+}
+
+// A name an at-call gets whole holds no / or NUL: openat would follow a link in its middle.
+func TestRepoFileAtNames(t *testing.T) {
+	root, d := layerRepo(t)
+	symlink(t, "docs", filepath.Join(root, "l"))
+	t0, err := d.ready("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st syscall.Stat_t
+	for _, name := range []string{"l/a.md", "docs/a.md", "docs\x00", ""} {
+		if err := statAt(t0.fd, name, &st); err != syscall.EINVAL {
+			t.Errorf("statAt %q: %v, want EINVAL", name, err)
+		}
+		if fd, err := openAt(t0.fd, name, syscall.O_RDONLY, 0); err != syscall.EINVAL {
+			if err == nil {
+				syscall.Close(fd)
+			}
+			t.Errorf("openAt %q: %v, want EINVAL", name, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "l", "b.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err) // positive control: a path call follows l
+	}
+}
+
+func TestRepoFileEINTR(t *testing.T) {
+	n := 0
+	err := eintr(func() error {
+		if n++; n < 3 {
+			return syscall.EINTR
+		}
+		return nil
+	})
+	if err != nil || n != 3 {
+		t.Errorf("eintr: %v after %d calls, want nil after 3", err, n)
+	}
+}
+
+func TestRepoFileWriter(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	read := func(p string) string { b, _ := os.ReadFile(in(p)); return string(b) }
+	docs := func(what string) {
+		t.Helper()
+		if ents, _ := os.ReadDir(in("docs")); len(ents) != 1 || read("docs/a.md") != "docs\n" {
+			t.Errorf("%s: docs/ changed: %v %q", what, ents, read("docs/a.md"))
+		}
+	}
+
+	// noLinks: a link at the last part or at a folder part is refused, and its target keeps its bytes.
+	os.RemoveAll(in(".hindsight/state"))
+	symlink(t, "../docs", in(".hindsight/state"))
+	err := d.writeIn(".hindsight/state/s.json", []byte("x"), 0o600, noLinks)
+	wantRefused(t, "state -> ../docs", err, reasonHSLink)
+	err = d.appendIn(".hindsight/state/events.jsonl", []byte("x\n"))
+	wantRefused(t, "an append under state -> ../docs", err, reasonHSLink)
+	docs("state -> ../docs")
+	os.Remove(in(".hindsight/state"))
+	os.MkdirAll(in(".hindsight/state"), 0o700)
+	symlink(t, "../../docs", in(".hindsight/state/sessions"))
+	err = d.writeIn(".hindsight/state/sessions/s.json", []byte("x"), 0o600, noLinks)
+	wantRefused(t, "state/sessions -> ../../docs", err, reasonHSLink)
+	docs("state/sessions -> ../../docs")
+	symlink(t, "../../docs/a.md", in(".hindsight/state/x.json"))
+	err = d.writeIn(".hindsight/state/x.json", []byte("x"), 0o600, noLinks)
+	wantRefused(t, "state/x.json -> ../../docs/a.md", err, reasonHSLink)
+	docs("state/x.json -> ../../docs/a.md")
+
+	// inRepoLinks: the file the link leads to gets the bytes, and the link stays.
+	putFile(t, in("AGENTS.md"), "old\n")
+	symlink(t, "AGENTS.md", in("CLAUDE.md"))
+	if err := d.writeIn("CLAUDE.md", []byte("new\n"), 0o644, inRepoLinks); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := os.Readlink(in("CLAUDE.md")); l != "AGENTS.md" || read("AGENTS.md") != "new\n" {
+		t.Errorf("CLAUDE.md -> AGENTS.md: link %q, AGENTS.md %q", l, read("AGENTS.md"))
+	}
+	os.Remove(in("AGENTS.md"))
+	if err := d.writeIn("CLAUDE.md", []byte("made\n"), 0o644, inRepoLinks); err != nil || read("AGENTS.md") != "made\n" {
+		t.Errorf("a dangling CLAUDE.md -> AGENTS.md: %v, AGENTS.md %q", err, read("AGENTS.md"))
+	}
+	os.MkdirAll(in("x"), 0o755)
+	for _, c := range []struct{ name, target, reason string }{
+		{"g1", ".git/config", reasonGit},
+		{"g2", "x/.git", reasonGit},
+		{"g3", ".hindsight/config.toml", reasonHS},
+		{"g4", "../outside.txt", reasonLeaves},
+	} {
+		symlink(t, c.target, in(c.name))
+		err := d.writeIn(c.name, []byte("x"), 0o644, inRepoLinks)
+		wantRefused(t, c.name+" -> "+c.target, err, c.reason)
+	}
+	if read(".git/config") != "[core]\n" || fileExists(in("x/.git")) || fileExists(in(".hindsight/config.toml")) || fileExists(filepath.Join(filepath.Dir(root), "outside.txt")) {
+		t.Error("a refused write changed its target")
+	}
+	// A FIFO at the name: nothing is written, nothing waits.
+	mkfifo(t, in("fifo"))
+	quick(t, "a write over a FIFO", func() {
+		wantRefused(t, "a write over a FIFO", d.writeIn("fifo", []byte("x"), 0o644, inRepoLinks), reasonNotRegular)
+	})
+	if err := d.writeIn("docs", []byte("x"), 0o644, noLinks); !errors.Is(err, syscall.EISDIR) {
+		t.Errorf("a write over a folder: %v, want EISDIR", err)
+	}
+
+	// Modes: a new file gets mode &^ umask, an existing one keeps its own, a hook gets exactly its mode.
+	if err := d.writeIn("new/deep/f", []byte("x"), 0o666, noLinks); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(in("new/deep/f")); fi.Mode().Perm() != 0o666&^umask {
+		t.Errorf("a new file is %v, want %v", fi.Mode().Perm(), 0o666&^umask)
+	}
+	os.Chmod(in("new/deep/f"), 0o640)
+	d.writeIn("new/deep/f", []byte("y"), 0o644, noLinks)
+	if fi, _ := os.Stat(in("new/deep/f")); fi.Mode().Perm() != 0o640 || read("new/deep/f") != "y" {
+		t.Errorf("an existing file is %v with %q, want 0640 with y", fi.Mode().Perm(), read("new/deep/f"))
+	}
+	h := hooksDir{dir: in(".git/hooks"), parts: []string{".git", "hooks"}}
+	if err := d.writeHookIn(h, "pre-commit", "", []byte("#!/bin/sh\n"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(in(".git/hooks/pre-commit")); fi.Mode().Perm() != 0o777 {
+		t.Errorf("a hook is %v, want 0777", fi.Mode().Perm())
+	}
+	if err := d.writeHookIn(h, "pre-commit", "pre-commit.local", []byte("ours\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if read(".git/hooks/pre-commit.local") != "#!/bin/sh\n" || read(".git/hooks/pre-commit") != "ours\n" {
+		t.Errorf("keep: pre-commit.local %q, pre-commit %q", read(".git/hooks/pre-commit.local"), read(".git/hooks/pre-commit"))
+	}
+	if err := d.writeHookIn(h, "pre-commit", "pre-commit.local", []byte("again\n"), 0o755); !errors.Is(err, fs.ErrExist) || read(".git/hooks/pre-commit.local") != "#!/bin/sh\n" {
+		t.Errorf("keep over a kept hook: %v, pre-commit.local %q", err, read(".git/hooks/pre-commit.local"))
+	}
+	symlink(t, "../../docs/a.md", in(".git/hooks/pre-push"))
+	wantRefused(t, "a hook that is a link", d.writeHookIn(h, "pre-push", "", []byte("x"), 0o755), reasonLink)
+	docs("a hook that is a link")
+	ents, _ := os.ReadDir(in(".git/hooks"))
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".hs-tmp-") {
+			t.Errorf("a temp file is left: %s", e.Name())
+		}
+	}
+
+	// Positive control: a path write through each link lands in its target.
+	os.WriteFile(in("g1"), []byte("[core]\n"), 0o644)
+	if read(".git/config") != "[core]\n" {
+		t.Error("the fixture's g1 does not lead to .git/config")
+	}
+	os.WriteFile(in(".hindsight/state/x.json"), []byte("docs\n"), 0o644)
+	if read("docs/a.md") != "docs\n" {
+		t.Error("the fixture's state/x.json does not lead to docs/a.md")
+	}
+}
+
+// The walk opens each folder once: a folder swapped for a link after it was opened, or the repo folder swapped between calls, changes nothing.
+func TestRepoFileWriterSwaps(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	for _, c := range []struct {
+		what  string
+		write func() error
+	}{
+		{"writeIn noLinks", func() error { return d.writeIn("dir/pre-commit", []byte("x"), 0o755, noLinks) }},
+		{"writeIn inRepoLinks", func() error { return d.writeIn("dir/pre-commit", []byte("x"), 0o755, inRepoLinks) }},
+		{"writeHookIn", func() error {
+			return d.writeHookIn(hooksDir{dir: in("dir"), parts: []string{"dir"}}, "pre-commit", "", []byte("x"), 0o755)
+		}},
+	} {
+		os.RemoveAll(in("dir"))
+		os.RemoveAll(in("dir-old"))
+		os.Remove(in(".git/hooks/pre-commit"))
+		os.MkdirAll(in("dir"), 0o755)
+		repoDirSeam = func(p string) {
+			if p == "dir" {
+				os.Rename(in("dir"), in("dir-old"))
+				os.Symlink(".git/hooks", in("dir"))
+			}
+		}
+		err := c.write()
+		repoDirSeam = nil
+		if err != nil || !fileExists(in("dir-old/pre-commit")) || fileExists(in(".git/hooks/pre-commit")) {
+			t.Errorf("%s with dir swapped for a link to .git/hooks: %v, in the opened folder %v, in .git/hooks %v",
+				c.what, err, fileExists(in("dir-old/pre-commit")), fileExists(in(".git/hooks/pre-commit")))
+		}
+	}
+	if err := os.WriteFile(in("dir/pre-commit"), []byte("x"), 0o755); err != nil || !fileExists(in(".git/hooks/pre-commit")) {
+		t.Errorf("positive control: a path write through dir did not reach .git/hooks: %v", err)
+	}
+
+	if err := d.writeIn("a.txt", []byte("a"), 0o644, noLinks); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(root), "other")
+	os.MkdirAll(other, 0o755)
+	if err := os.Rename(root, root+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, other, root)
+	if err := d.writeIn("b.txt", []byte("b"), 0o644, noLinks); err != nil || !fileExists(filepath.Join(root+"-old", "b.txt")) || fileExists(filepath.Join(other, "b.txt")) {
+		t.Errorf("after the repo folder was swapped: %v, in the opened folder %v, in the other %v",
+			err, fileExists(filepath.Join(root+"-old", "b.txt")), fileExists(filepath.Join(other, "b.txt")))
+	}
+}
+
+func TestRepoFileAppends(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	os.RemoveAll(in(".hindsight/state"))
+	if err := d.appendIn(".hindsight/state/sessions/s.files.jsonl", []byte("a\n")); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{".hindsight/state": 0o700, ".hindsight/state/sessions": 0o700, ".hindsight/state/sessions/s.files.jsonl": 0o600, ".hindsight/state/.gitignore": 0o600} {
+		if fi, err := os.Lstat(in(p)); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v, want %v", p, err, want)
+		}
+	}
+	if b, _ := os.ReadFile(in(".hindsight/state/.gitignore")); string(b) != stateIgnoreText {
+		t.Errorf("state/.gitignore: %q", b)
+	}
+	d.appendIn(".hindsight/state/sessions/s.files.jsonl", []byte("b\n"))
+	if b, _ := os.ReadFile(in(".hindsight/state/sessions/s.files.jsonl")); string(b) != "a\nb\n" {
+		t.Errorf("two appends: %q", b)
+	}
+
+	// A link planted at the name between the fstatat and the create: the create fails, is tried again, and the link is refused.
+	tries := 0
+	repoFileSeam = func(string) {
+		tries++
+		os.Symlink("../../docs/a.md", in(".hindsight/state/events.jsonl"))
+	}
+	err := d.appendIn(".hindsight/state/events.jsonl", []byte("x\n"))
+	repoFileSeam = nil
+	wantRefused(t, "a link planted before the create", err, reasonHSLink)
+	if b, _ := os.ReadFile(in("docs/a.md")); string(b) != "docs\n" || tries != 1 {
+		t.Errorf("docs/a.md is %q after %d creates", b, tries)
+	}
+	os.Remove(in(".hindsight/state/events.jsonl"))
+
+	// A hard-linked state file is refused: an append writes through every name.
+	if err := os.Link(in("docs/a.md"), in(".hindsight/state/trusted.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, "a hard-linked state file", d.appendIn(".hindsight/state/trusted.jsonl", []byte("x\n")), reasonHardLink)
+	err = d.withLog(".hindsight/state/trusted.jsonl", func(io.Reader, func([]byte) error) error { t.Error("fn ran"); return nil })
+	wantRefused(t, "a hard-linked allowance log", err, reasonHardLink)
+	if b, _ := os.ReadFile(in("docs/a.md")); string(b) != "docs\n" {
+		t.Errorf("docs/a.md is %q", b)
+	}
+	mkfifo(t, in(".hindsight/state/hooks.jsonl"))
+	quick(t, "an append to a FIFO", func() {
+		wantRefused(t, "an append to a FIFO", d.appendIn(".hindsight/state/hooks.jsonl", []byte("x\n")), reasonNotRegular)
+	})
+	wantRefused(t, "an append outside state", d.appendIn("docs/a.md", []byte("x\n")), reasonOpen(syscall.EINVAL))
+
+	// Positive controls: a path append through the hard link and the link lands in docs/a.md.
+	f, _ := os.OpenFile(in(".hindsight/state/trusted.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+	f.Write([]byte("more\n"))
+	f.Close()
+	if b, _ := os.ReadFile(in("docs/a.md")); string(b) != "docs\nmore\n" {
+		t.Errorf("positive control: docs/a.md is %q", b)
+	}
+}
+
+// Check 6, the unit part: the lock never waits, and fn reads the file that was locked, never one opened again by path.
+func TestRepoFileAllowanceLog(t *testing.T) {
+	root, d := layerRepo(t)
+	log := filepath.Join(root, ".hindsight", "state", "allowances.jsonl")
+	putFile(t, log, "old\n")
+	os.Chmod(log, 0o600)
+	var got string
+	err := d.withLog(".hindsight/state/allowances.jsonl", func(records io.Reader, add func([]byte) error) error {
+		putFile(t, log+".new", "new\n")
+		if err := os.Rename(log+".new", log); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(records)
+		got = string(b)
+		if c, ok := records.(io.Closer); ok {
+			c.Close()
+		}
+		return add([]byte("added\n"))
+	})
+	if err != nil || got != "old\n" {
+		t.Errorf("records after the path changed: %q, %v; want the locked file's old", got, err)
+	}
+
+	// Another open file holds the lock: withLog gives up within about 1 s, and fn never runs.
+	holder, err := os.OpenFile(log, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		done <- d.withLog(".hindsight/state/allowances.jsonl", func(io.Reader, func([]byte) error) error {
+			t.Error("fn ran without the lock")
+			return nil
+		})
+	}()
+	select {
+	case err := <-done:
+		if el := time.Since(start); err == nil || !errors.Is(err, syscall.EWOULDBLOCK) || el < 900*time.Millisecond || el > 2*time.Second {
+			t.Errorf("withLog on a locked log: %v after %v, want EWOULDBLOCK after about 1 s", err, el)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("withLog on a locked log is still waiting after 3 s")
+		syscall.Flock(int(holder.Fd()), syscall.LOCK_UN)
+		<-done
+	}
+
+	// Positive control: a plain LOCK_EX waits.
+	other, _ := os.OpenFile(log, os.O_RDWR, 0)
+	defer other.Close()
+	locked := make(chan struct{})
+	go func() { syscall.Flock(int(other.Fd()), syscall.LOCK_EX); close(locked) }()
+	select {
+	case <-locked:
+		t.Error("positive control: a plain LOCK_EX did not wait")
+	case <-time.After(300 * time.Millisecond):
+	}
+	syscall.Flock(int(holder.Fd()), syscall.LOCK_UN)
+	<-locked
+
+	// The lock comes free after the file at the path was replaced: fn reads the file withLog opened and locked.
+	got = ""
+	done = make(chan error, 1)
+	go func() {
+		done <- d.withLog(".hindsight/state/allowances.jsonl", func(records io.Reader, _ func([]byte) error) error {
+			b, _ := io.ReadAll(records)
+			got = string(b)
+			return nil
+		})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	os.WriteFile(log+".new", []byte("newer\n"), 0o600)
+	os.Rename(log+".new", log)
+	syscall.Flock(int(other.Fd()), syscall.LOCK_UN)
+	if err := <-done; err != nil || got != "new\n" {
+		t.Errorf("records once the lock came free: %q, %v; want the opened file's new", got, err)
+	}
+}
+
+// No file the layer opens reaches a process started later: every open has O_CLOEXEC.
+func TestRepoFileCloseOnExec(t *testing.T) {
+	root, d := layerRepo(t)
+	log := filepath.Join(root, ".hindsight", "state", "allowances.jsonl")
+	putFile(t, log, "")
+	os.Chmod(log, 0o600)
+	var want syscall.Stat_t
+	if err := syscall.Stat(log, &want); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	d.withLog(".hindsight/state/allowances.jsonl", func(io.Reader, func([]byte) error) error {
+		for fd := 3; fd < 4096; fd++ {
+			var st syscall.Stat_t
+			if syscall.Fstat(fd, &st) != nil || st.Dev != want.Dev || st.Ino != want.Ino {
+				continue
+			}
+			found = true
+			flags, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+			if e != 0 || flags&syscall.FD_CLOEXEC == 0 {
+				t.Errorf("the log's fd %d has no FD_CLOEXEC (%v)", fd, e)
+			}
+		}
+		return nil
+	})
+	if !found {
+		t.Fatal("the log's fd was not found")
+	}
+}
+
+func TestRepoFileCalls(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	putFile(t, in("cfg/claude/settings.json"), "{}\n")
+	symlink(t, "cfg/claude", in(".claude"))
+	putFile(t, in(".hindsight/lessons/L-2.md"), "two\n")
+	putFile(t, in(".hindsight/lessons/L-1.md"), "one\n")
+	symlink(t, "../../docs/a.md", in(".hindsight/lessons/L-3.md"))
+
+	// statIn tells missing and refused apart; a folder is a folder.
+	if fi, err := d.statIn(".claude/settings.json", inRepoLinks); err != nil || fi.Name() != "settings.json" || !fi.Mode().IsRegular() || fi.Size() != 3 {
+		t.Errorf("statIn through .claude: %v, %v", fi, err)
+	}
+	if _, err := d.statIn(".claude/nope.json", inRepoLinks); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("statIn of a missing file: %v", err)
+	}
+	_, err := d.statIn(".claude/settings.json", noLinks)
+	wantRefused(t, "statIn noLinks through .claude", err, reasonLink)
+	if fi, err := d.statIn("docs", noLinks); err != nil || !fi.IsDir() {
+		t.Errorf("statIn of a folder: %v, %v", fi, err)
+	}
+
+	// listIn: entries by name, each as fstatat shows it, a link itself; a FIFO in place of the folder is refused.
+	ents, err := d.listIn(".hindsight/lessons", noLinks)
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	if err != nil || strings.Join(names, " ") != "L-1.md L-2.md L-3.md" || ents[2].Type()&fs.ModeSymlink == 0 || !ents[0].Type().IsRegular() {
+		t.Errorf("listIn: %v, %v", names, err)
+	}
+	if _, err := d.listIn("nope", noLinks); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("listIn of a missing folder: %v", err)
+	}
+	mkfifo(t, in("fifo"))
+	quick(t, "listIn of a FIFO", func() {
+		_, err := d.listIn("fifo", noLinks)
+		wantRefused(t, "listIn of a FIFO", err, reasonOpen(syscall.ENOTDIR))
+	})
+
+	// resolveIn: the path the links lead to, missing folders kept as text.
+	symlink(t, "AGENTS.md", in("CLAUDE.md"))
+	for rel, want := range map[string]string{"CLAUDE.md": "AGENTS.md", ".claude/settings.json": "cfg/claude/settings.json", "new/dir/f": "new/dir/f"} {
+		if got, err := d.resolveIn(rel, inRepoLinks); err != nil || got != want {
+			t.Errorf("resolveIn %s: %q, %v; want %s", rel, got, err, want)
+		}
+	}
+
+	// openIn stops at the size at the open, so lines appended later are not read; a file over its limit is refused.
+	state := in(".hindsight/state/events.jsonl")
+	putFile(t, state, "1\n")
+	r, err := d.openIn(".hindsight/state/events.jsonl", 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := os.OpenFile(state, os.O_WRONLY|os.O_APPEND, 0)
+	f.Write([]byte("2\n"))
+	f.Close()
+	if b, _ := io.ReadAll(r); string(b) != "1\n" {
+		t.Errorf("openIn read %q, want only the line there at the open", b)
+	}
+	r.Close()
+	_, err = d.openIn(".hindsight/state/events.jsonl", 3)
+	wantRefused(t, "openIn over its limit", err, reasonOver(3))
+
+	// removeIn: the file the links lead to under inRepoLinks, a link itself under noLinks, never a folder.
+	if err := d.removeIn(".claude/settings.json", inRepoLinks); err != nil || fileExists(in("cfg/claude/settings.json")) {
+		t.Errorf("removeIn through .claude: %v", err)
+	}
+	if err := d.removeIn(".hindsight/lessons/L-3.md", noLinks); err != nil || isLink(in(".hindsight/lessons/L-3.md")) || !fileExists(in("docs/a.md")) {
+		t.Errorf("removeIn of a link under noLinks: %v", err)
+	}
+	if err := d.removeIn("docs", noLinks); !errors.Is(err, syscall.EISDIR) || !fileExists(in("docs")) {
+		t.Errorf("removeIn of a folder: %v", err)
+	}
+
+	// renameIn renames inside one folder, never through a link; mkdirIn makes the folders.
+	if err := d.renameIn(".hindsight/lessons", "L-1.md", "L-9.md"); err != nil || !fileExists(in(".hindsight/lessons/L-9.md")) {
+		t.Errorf("renameIn: %v", err)
+	}
+	wantRefused(t, "renameIn through a link", d.renameIn(".claude", "a", "b"), reasonLink)
+	if err := d.mkdirIn(".hindsight/state/hook-backups", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(in(".hindsight/state/hook-backups")); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("mkdirIn: %v, %v", fi, err)
+	}
+	wantRefused(t, "mkdirIn through a link", d.mkdirIn(".claude/x", 0o755), reasonLink)
+}
+
+// After a memory stop no call changes a file, wherever it would write.
+func TestRepoFileMemoryStop(t *testing.T) {
+	root, d := layerRepo(t)
+	in := func(p string) string { return filepath.Join(root, p) }
+	putFile(t, in("f"), "x")
+	putFile(t, in(".hindsight/state/events.jsonl"), "")
+	os.Chmod(in(".hindsight/state/events.jsonl"), 0o600)
+	h := hooksDir{dir: in(".git/hooks"), parts: []string{".git", "hooks"}}
+	gitMemoryErr(nil)
+	t.Cleanup(func() { takeMemoryHit() })
+	for name, call := range map[string]func() error{
+		"writeIn":  func() error { return d.writeIn("g", []byte("x"), 0o644, noLinks) },
+		"appendIn": func() error { return d.appendIn(".hindsight/state/events.jsonl", []byte("x\n")) },
+		"withLog": func() error {
+			return d.withLog(".hindsight/state/a.jsonl", func(io.Reader, func([]byte) error) error { return nil })
+		},
+		"removeIn":     func() error { return d.removeIn("f", noLinks) },
+		"renameIn":     func() error { return d.renameIn("docs", "a.md", "b.md") },
+		"mkdirIn":      func() error { return d.mkdirIn("m", 0o755) },
+		"writeHookIn":  func() error { return d.writeHookIn(h, "pre-commit", "", []byte("x"), 0o755) },
+		"removeHookIn": func() error { return d.removeHookIn(h, "pre-commit") },
+		"renameHookIn": func() error { return d.renameHookIn(h, "a", "b") },
+	} {
+		if err := call(); err == nil || !strings.Contains(err.Error(), "more than 1 GB") {
+			t.Errorf("%s after a memory stop: %v", name, err)
+		}
+	}
+	if fileExists(in("g")) || !fileExists(in("f")) || fileExists(in("m")) || fileExists(in(".git/hooks/pre-commit")) || !fileExists(in("docs/a.md")) || fileExists(in(".hindsight/state/a.jsonl")) {
+		t.Error("a file changed after a memory stop")
+	}
+	if b, _ := os.ReadFile(in(".hindsight/state/events.jsonl")); len(b) != 0 {
+		t.Errorf("events.jsonl: %q", b)
+	}
+}
+
+// The hooks walk: the folder as git gives it, entering .git on that path only, a link on it refused, and status following an in-repo link.
+func TestRepoFileHooksWalk(t *testing.T) {
+	tr := newTestRepo(t)
+	root, _ := filepath.EvalSymlinks(tr.root)
+	in := func(p string) string { return filepath.Join(root, p) }
+	r := &Repo{Root: tr.root}
+	d, _ := r.files()
+	h, err := hooksDirOf(r)
+	if err != nil || h.common || h.global || strings.Join(h.parts, "/") != ".git/hooks" {
+		t.Fatalf("hooksDirOf: %+v, %v", h, err)
+	}
+	putFile(t, in("scripts/pc"), "hs check --staged\n")
+	os.Remove(in(".git/hooks/pre-commit"))
+	symlink(t, "../../scripts/pc", in(".git/hooks/pre-commit"))
+	if b, err := d.readHookIn(h, "pre-commit", 1<<20, inRepoLinks); err != nil || string(b) != "hs check --staged\n" {
+		t.Errorf("status through ../../scripts/pc: %q, %v", b, err)
+	}
+	if p, err := d.resolveHookIn(h, "pre-commit"); err != nil || p != "scripts/pc" {
+		t.Errorf("resolveHookIn through ../../scripts/pc: %q, %v", p, err)
+	}
+	_, err = d.readHookIn(h, "pre-commit", 1<<20, noLinks)
+	wantRefused(t, "install's read of a linked pre-commit", err, reasonLink)
+	os.Remove(in(".git/hooks/pre-commit"))
+	if err := d.writeHookIn(h, "pre-commit", "", []byte("ours\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := d.readHookIn(h, "pre-commit", 1<<20, noLinks); err != nil || string(b) != "ours\n" {
+		t.Errorf("readHookIn: %q, %v", b, err)
+	}
+	if err := d.renameHookIn(h, "pre-commit", "pre-commit.x"); err != nil || !fileExists(in(".git/hooks/pre-commit.x")) {
+		t.Errorf("renameHookIn: %v", err)
+	}
+	if err := d.removeHookIn(h, "pre-commit.x"); err != nil || fileExists(in(".git/hooks/pre-commit.x")) {
+		t.Errorf("removeHookIn: %v", err)
+	}
+
+	// core.hooksPath that does not exist yet is made; one whose folder is a link is refused.
+	tr.git("config", "core.hooksPath", ".githooks")
+	h, err = hooksDirOf(r)
+	if err != nil || strings.Join(h.parts, "/") != ".githooks" {
+		t.Fatalf("hooksDirOf with .githooks: %+v, %v", h, err)
+	}
+	if err := d.writeHookIn(h, "pre-commit", "", []byte("ours\n"), 0o755); err != nil || !fileExists(in(".githooks/pre-commit")) {
+		t.Errorf("a .githooks that did not exist: %v", err)
+	}
+	os.RemoveAll(in(".githooks"))
+	os.MkdirAll(in("scripts/hooks"), 0o755)
+	symlink(t, "scripts/hooks", in(".githooks"))
+	h, err = hooksDirOf(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, "a .githooks link", d.writeHookIn(h, "pre-commit", "", []byte("x"), 0o755), reasonLink)
+	if fileExists(in("scripts/hooks/pre-commit")) {
+		t.Error("a hook was written through the .githooks link")
+	}
+}
+
+// A linked worktree: .git is a gitfile, refused by name and by identity, and its hooks live in the common folder outside the top.
+func TestRepoFileLinkedWorktree(t *testing.T) {
+	tr := newTestRepo(t)
+	wt := filepath.Join(filepath.Dir(tr.root), "wt")
+	tr.git("worktree", "add", "-q", wt)
+	wt, _ = filepath.EvalSymlinks(wt)
+	in := func(p string) string { return filepath.Join(wt, p) }
+	gitfile, _ := os.ReadFile(in(".git"))
+	r := &Repo{Root: wt}
+	d, _ := r.files()
+	symlink(t, ".git", in("CLAUDE.md"))
+	wantRefused(t, "CLAUDE.md -> .git, a gitfile", d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks), reasonGit)
+	if err := os.Link(in(".git"), in("gitfile")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.readIn("gitfile", 1<<20, noLinks)
+	wantRefused(t, "the gitfile by another name", err, reasonGit)
+	if b, _ := os.ReadFile(in(".git")); string(b) != string(gitfile) {
+		t.Errorf(".git changed: %q", b)
+	}
+	h, err := hooksDirOf(r)
+	if err != nil || !h.common || strings.Join(h.parts, "/") != "hooks" {
+		t.Fatalf("hooksDirOf in a linked worktree: %+v, %v", h, err)
+	}
+	main, _ := filepath.EvalSymlinks(tr.root)
+	putFile(t, filepath.Join(main, "pc"), "hs check --staged\n")
+	symlink(t, "../../pc", filepath.Join(main, ".git", "hooks", "pre-commit"))
+	_, err = d.readHookIn(h, "pre-commit", 1<<20, inRepoLinks)
+	wantRefused(t, "a link at pre-commit outside the top", err, reasonLink)
+	_, err = d.resolveHookIn(h, "pre-commit")
+	wantRefused(t, "resolveHookIn of a link outside the top", err, reasonLink)
+}
+
+func TestRepoFileStatOutside(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	in := func(p string) string { return filepath.Join(base, p) }
+	putFile(t, in("a/.hindsight/config.toml"), "version = 1\n")
+	symlink(t, "a", in("l"))
+	symlink(t, "a/.hindsight", in(".hindsight"))
+	if fi, err := statOutside(in("a/.hindsight")); err != nil || !fi.IsDir() || fi.Name() != ".hindsight" {
+		t.Errorf("statOutside of a folder: %v, %v", fi, err)
+	}
+	if _, err := statOutside(in("b/.hindsight")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("statOutside of a missing folder: %v", err)
+	}
+	_, err := statOutside(in("l/.hindsight"))
+	wantRefused(t, "statOutside through a link", err, reasonLink)
+	_, err = statOutside(in(".hindsight"))
+	wantRefused(t, "statOutside of a .hindsight link", err, reasonHSLink)
+	_, err = statOutside("a/.hindsight")
+	wantRefused(t, "statOutside of a relative path", err, reasonOpen(syscall.EINVAL))
+	if fi, err := os.Stat(in("l/.hindsight")); err != nil || !fi.IsDir() {
+		t.Errorf("positive control: os.Stat follows l: %v", err)
+	}
+}
+
+func TestRepoFileRefusalErr(t *testing.T) {
+	for _, c := range []struct {
+		code, name string
+		err        error
+		want       HSError
+	}{
+		{"HS041", "", &fileRefused{".claude/settings.json", reasonNotRegular}, HSError{Code: "HS041", Message: ".claude/settings.json cannot be read, so it was not changed: is not a regular file"}},
+		{"HS020", "", isFolder(".hindsight/lessons/L-1.md"), HSError{Code: "HS020", Message: ".hindsight/lessons/L-1.md cannot be read: is a folder"}},
+		{"HS030", "", notExist(".hindsight/config.toml"), HSError{Code: "HS030", Message: ".hindsight/config.toml cannot be read: no such file or directory"}},
+		{"HS020", "", errors.New("x"), HSError{Code: "HS020", Message: "a file in this repo cannot be read: x"}},
+		{"HS041", "CLAUDE.md", &fileRefused{"CLAUDE.md", reasonLeaves}, HSError{Code: "HS020", Message: "CLAUDE.md links outside this repo, so it was not changed"}},
+		{"HS041", "", &fileRefused{".claude/settings.json", reasonGit}, HSError{Code: "HS020", Message: ".claude/settings.json links into the repo's git folder, so it was not changed"}},
+		{"HS020", "", &fileRefused{"CLAUDE.md", reasonHS}, HSError{Code: "HS020", Message: "CLAUDE.md links into .hindsight, so it was not changed"}},
+		{"HS020", "", refuseRepo("x"), HSError{Code: "HS002", Message: "Hindsight does not read this repo: x"}},
+	} {
+		got := refusalErr(c.code, c.name, c.err)
+		if got.Code != c.want.Code || got.Message != c.want.Message {
+			t.Errorf("refusalErr(%s, %q, %v): %s %q, want %s %q", c.code, c.name, c.err, got.Code, got.Message, c.want.Code, c.want.Message)
+		}
+	}
+}

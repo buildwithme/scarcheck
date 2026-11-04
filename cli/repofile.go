@@ -5,11 +5,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 )
 
 // linkRule says what a walk does with a link at a part of rel.
@@ -26,167 +31,1493 @@ type fileRefused struct{ Rel, Reason string }
 
 func (e *fileRefused) Error() string { return e.Rel + " " + e.Reason }
 
+// The reasons a fileRefused gives, besides reasonOver and reasonOpen.
+const (
+	reasonNotRegular = "is not a regular file"
+	reasonAbsLink    = "is an absolute link; make it relative"
+	reasonLeaves     = "is a link that leaves the repo"
+	reasonBadLink    = "is a link hs cannot read"
+	reasonGit        = "links into the repo's git folder"
+	reasonHS         = "links into .hindsight"
+	reasonHSLink     = "is a link, and hs reads and writes .hindsight files only where they are"
+	reasonLink       = "is a link"
+	reasonHardLink   = "has more than one name (a hard link)"
+	reasonTooMany    = "has too many parts or links"
+)
+
+func reasonOver(max int64) string { return "is over " + sizeText(int(max)) }
+
+func reasonOpen(err error) string { return "cannot be opened: " + errText(err) }
+
+// errText is an OS error number's text, without the path a PathError holds.
+func errText(err error) string {
+	var n syscall.Errno
+	if errors.As(err, &n) {
+		return n.Error()
+	}
+	return err.Error()
+}
+
+// The limits of one walk, and of a stream.
+const (
+	maxParts  = 1024 // names held at once, the open folders included
+	maxSteps  = 4096 // names looked up in all, links' targets included
+	maxLinks  = 40
+	maxStream = 64 << 20
+)
+
+// stateIgnoreText is the .gitignore at the top of .hindsight/state, as ensureDir writes it.
+const stateIgnoreText = "# Local only: prompts, commands and hook logs. Never commit.\n*\n"
+
+// Test seams: nil in production.
+var (
+	repoFileSeam  func(rel string)  // between the last name's fstatat and its open or create
+	repoEnterSeam func(name string) // between a folder's fstatat and its open
+	repoDirSeam   func(path string) // after a walk opened a folder; path is below the walk's base
+)
+
+// --- the system calls, each retried on EINTR, each open with O_CLOEXEC ---
+
+// eintr runs f again while the OS cuts it short with EINTR, as Go's os package does.
+func eintr(f func() error) error {
+	for {
+		if err := f(); err != syscall.EINTR {
+			return err
+		}
+	}
+}
+
+// atName refuses a name holding / or NUL: openat follows a link in the middle of a/b even with O_NOFOLLOW.
+func atName(name string) error {
+	if name == "" || strings.ContainsAny(name, "/\x00") {
+		return syscall.EINVAL
+	}
+	return nil
+}
+
+func openAt(dirfd int, name string, flags int, mode uint32) (fd int, err error) {
+	if err := atName(name); err != nil {
+		return -1, err
+	}
+	err = eintr(func() (err error) { fd, err = rawOpenat(dirfd, name, flags|syscall.O_CLOEXEC, mode); return })
+	return fd, err
+}
+
+// statAt is fstatat without following a link at name.
+func statAt(dirfd int, name string, st *syscall.Stat_t) error {
+	if err := atName(name); err != nil {
+		return err
+	}
+	return eintr(func() error { return rawFstatat(dirfd, name, st) })
+}
+
+func readlinkAt(dirfd int, name string, buf []byte) (n int, err error) {
+	if err := atName(name); err != nil {
+		return 0, err
+	}
+	err = eintr(func() (err error) { n, err = rawReadlinkat(dirfd, name, buf); return })
+	return n, err
+}
+
+func mkdirAt(dirfd int, name string, mode uint32) error {
+	if err := atName(name); err != nil {
+		return err
+	}
+	return eintr(func() error { return rawMkdirat(dirfd, name, mode) })
+}
+
+func renameAt(dirfd int, from, to string) error {
+	if err := atName(from); err != nil {
+		return err
+	}
+	if err := atName(to); err != nil {
+		return err
+	}
+	return eintr(func() error { return rawRenameat(dirfd, from, dirfd, to) })
+}
+
+func unlinkAt(dirfd int, name string) error {
+	if err := atName(name); err != nil {
+		return err
+	}
+	return eintr(func() error { return rawUnlinkat(dirfd, name) })
+}
+
+func fstat(fd int, st *syscall.Stat_t) error {
+	return eintr(func() error { return syscall.Fstat(fd, st) })
+}
+
+func writeAll(fd int, b []byte) error {
+	for len(b) > 0 {
+		var n int
+		if err := eintr(func() (err error) { n, err = syscall.Write(fd, b); return }); err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+// fileReader reads an open file from its start for at most left bytes, so a file that grows is not read past that.
+type fileReader struct {
+	fd        int
+	off, left int64
+}
+
+func (r *fileReader) Read(p []byte) (int, error) {
+	if r.left <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.left {
+		p = p[:r.left]
+	}
+	var n int
+	err := eintr(func() (err error) { n, err = syscall.Pread(r.fd, p, r.off); return })
+	if err != nil {
+		return 0, err
+	}
+	if n <= 0 {
+		r.left = 0
+		return 0, io.EOF
+	}
+	r.off, r.left = r.off+int64(n), r.left-int64(n)
+	return n, nil
+}
+
+func (r *fileReader) Close() error {
+	if r.fd < 0 {
+		return nil
+	}
+	err := syscall.Close(r.fd)
+	r.fd = -1
+	return err
+}
+
+// fileID is a file's device and inode: the layer tells folders apart by it, never by name.
+type fileID struct{ dev, ino uint64 }
+
+func idOf(st *syscall.Stat_t) fileID { return fileID{uint64(st.Dev), uint64(st.Ino)} }
+
+func isDirStat(st *syscall.Stat_t) bool { return st.Mode&syscall.S_IFMT == syscall.S_IFDIR }
+
+// statInfo is an fs.FileInfo from fstatat; Sys is the *syscall.Stat_t, as with os.Lstat.
+type statInfo struct {
+	name string
+	st   syscall.Stat_t
+}
+
+func (s *statInfo) Name() string       { return s.name }
+func (s *statInfo) Size() int64        { return s.st.Size }
+func (s *statInfo) ModTime() time.Time { return statMtime(&s.st) }
+func (s *statInfo) IsDir() bool        { return isDirStat(&s.st) }
+func (s *statInfo) Sys() any           { return &s.st }
+
+func (s *statInfo) Mode() fs.FileMode {
+	m := fs.FileMode(s.st.Mode & 0o777)
+	switch s.st.Mode & syscall.S_IFMT {
+	case syscall.S_IFDIR:
+		m |= fs.ModeDir
+	case syscall.S_IFLNK:
+		m |= fs.ModeSymlink
+	case syscall.S_IFIFO:
+		m |= fs.ModeNamedPipe
+	case syscall.S_IFSOCK:
+		m |= fs.ModeSocket
+	case syscall.S_IFCHR:
+		m |= fs.ModeDevice | fs.ModeCharDevice
+	case syscall.S_IFBLK:
+		m |= fs.ModeDevice
+	}
+	if s.st.Mode&syscall.S_ISUID != 0 {
+		m |= fs.ModeSetuid
+	}
+	if s.st.Mode&syscall.S_ISGID != 0 {
+		m |= fs.ModeSetgid
+	}
+	if s.st.Mode&syscall.S_ISVTX != 0 {
+		m |= fs.ModeSticky
+	}
+	return m
+}
+
+type dirEntry struct{ info *statInfo }
+
+func (e dirEntry) Name() string               { return e.info.name }
+func (e dirEntry) IsDir() bool                { return e.info.IsDir() }
+func (e dirEntry) Type() fs.FileMode          { return e.info.Mode().Type() }
+func (e dirEntry) Info() (fs.FileInfo, error) { return e.info, nil }
+
+func notExist(rel string) error { return &fs.PathError{Op: "open", Path: rel, Err: syscall.ENOENT} }
+
+func isFolder(rel string) error { return &fs.PathError{Op: "read", Path: rel, Err: syscall.EISDIR} }
+
+// plainName: a name an at-call gets whole must be one plain part, not one like .git.
+func plainName(n string) bool { return n != "." && n != ".." && atName(n) == nil && !likeGit(n) }
+
+const dirFlags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
+// openDir opens the folder name in dirfd and checks it is the file st shows, so a swap after the fstatat fails.
+func openDir(dirfd int, name string, st *syscall.Stat_t) (int, error) {
+	fd, err := openAt(dirfd, name, dirFlags, 0)
+	if err != nil {
+		return -1, err
+	}
+	var ost syscall.Stat_t
+	if err := fstat(fd, &ost); err != nil {
+		syscall.Close(fd)
+		return -1, err
+	}
+	if idOf(&ost) != idOf(st) {
+		syscall.Close(fd)
+		return -1, syscall.ESTALE
+	}
+	return fd, nil
+}
+
+// openParts opens the folder parts name below base, a folder at each part; base stays open.
+func openParts(base int, parts []string) (int, error) {
+	fd, cur := -1, base
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		var st syscall.Stat_t
+		var err error = syscall.EINVAL
+		if p != "." && p != ".." {
+			if err = statAt(cur, p, &st); err == nil && !isDirStat(&st) {
+				err = syscall.ENOTDIR
+			}
+		}
+		next := -1
+		if err == nil {
+			next, err = openDir(cur, p, &st)
+		}
+		if fd >= 0 {
+			syscall.Close(fd)
+		}
+		if err != nil {
+			return -1, err
+		}
+		fd, cur = next, next
+	}
+	if fd < 0 {
+		return openAt(base, ".", dirFlags, 0)
+	}
+	return fd, nil
+}
+
+// openPath opens the folder p (absolute, links resolved) from / one part at a time, so a link at any part fails.
+func openPath(p string) (int, error) {
+	var root int
+	err := eintr(func() (err error) {
+		root, err = rawOpenat(atFdcwd, "/", dirFlags|syscall.O_CLOEXEC, 0)
+		return
+	})
+	if err != nil {
+		return -1, err
+	}
+	defer syscall.Close(root)
+	return openParts(root, strings.Split(p, "/"))
+}
+
+// --- the top folder ---
+
+// repoTop is one repo's top folder, open for the whole process, and the identities walks judge folders by.
+type repoTop struct {
+	path                     string // the top, links resolved by piece 1b
+	fd, commonFd             int
+	top, dotGit, git, common fileID
+	hs                       fileID // .hindsight, when it was there at the open
+	hasHS                    bool
+}
+
 // repoDir is the repo's top level, where every read and write under the repo starts.
 type repoDir struct {
 	root string
+	mu   sync.Mutex
+	t    *repoTop
 }
 
-func (r *Repo) files() (*repoDir, error) { return &repoDir{root: r.Root}, nil }
+var (
+	repoDirsMu sync.Mutex
+	repoDirs   = map[string]*repoDir{} // Repo.Root -> its layer
+	repoTops   = map[string]*repoTop{} // the top -> its open folder, so each repo is opened once
+)
 
-func (d *repoDir) full(rel string) string { return filepath.Join(d.root, filepath.FromSlash(rel)) }
-
-func (d *repoDir) readIn(rel string, max int64, rule linkRule) ([]byte, error) {
-	return os.ReadFile(d.full(rel))
+// files is r's layer. The top opens at the first call that needs it, so a write refused after a memory stop needs no repo.
+func (r *Repo) files() (*repoDir, error) {
+	repoDirsMu.Lock()
+	defer repoDirsMu.Unlock()
+	d := repoDirs[r.Root]
+	if d == nil {
+		d = &repoDir{root: r.Root}
+		repoDirs[r.Root] = d
+	}
+	return d, nil
 }
 
-func (d *repoDir) openIn(rel string, max int64) (io.ReadCloser, error) {
-	f, err := os.Open(d.full(rel))
+// ready opens the top once, after piece 1b's repo check; rel is the file a failure is reported for.
+func (d *repoDir) ready(rel string) (*repoTop, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.t != nil {
+		return d.t, nil
+	}
+	g, err := gitRepoOf(d.root)
 	if err != nil {
 		return nil, err
 	}
-	return f, nil
+	repoDirsMu.Lock()
+	defer repoDirsMu.Unlock()
+	if t := repoTops[g.top]; t != nil {
+		d.t = t
+		return t, nil
+	}
+	t, err := openTop(g)
+	var herr *HSError
+	if errors.As(err, &herr) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, &fileRefused{rel, reasonOpen(err)}
+	}
+	repoTops[g.top], d.t = t, t
+	return t, nil
+}
+
+// openTop opens g's top, git folder and common folder, and requires the top's .git to be the entry piece 1b checked.
+func openTop(g gitRepo) (*repoTop, error) {
+	fd, err := openPath(g.top)
+	if err != nil {
+		return nil, err
+	}
+	t := &repoTop{path: g.top, fd: fd, commonFd: -1}
+	if err := t.ids(g); err != nil {
+		syscall.Close(t.fd)
+		if t.commonFd >= 0 {
+			syscall.Close(t.commonFd)
+		}
+		return nil, err
+	}
+	return t, nil
+}
+
+func (t *repoTop) ids(g gitRepo) error {
+	var st syscall.Stat_t
+	if err := fstat(t.fd, &st); err != nil {
+		return err
+	}
+	t.top = idOf(&st)
+	if err := statAt(t.fd, ".git", &st); err != nil || !sameInode(&st, g.dotGit) {
+		return refuseRepo(tilde(sub(g.top, ".git")) + " changed after Hindsight checked it")
+	}
+	t.dotGit = idOf(&st)
+	var err error
+	if t.git, err = t.folder(g.gitDir, false); err != nil {
+		return err
+	}
+	if t.common, err = t.folder(g.common, true); err != nil {
+		return err
+	}
+	if statAt(t.fd, ".hindsight", &st) == nil && isDirStat(&st) {
+		t.hs, t.hasHS = idOf(&st), true
+	}
+	return nil
+}
+
+// folder opens p, relative to the top when it is inside it, and gives its identity; keep keeps it open as the common folder.
+func (t *repoTop) folder(p string, keep bool) (fileID, error) {
+	var fd int
+	var err error
+	if rest, ok := strings.CutPrefix(p, strings.TrimSuffix(t.path, "/")+"/"); ok {
+		fd, err = openParts(t.fd, strings.Split(rest, "/"))
+	} else {
+		fd, err = openPath(p)
+	}
+	if err != nil {
+		return fileID{}, err
+	}
+	var st syscall.Stat_t
+	if err := fstat(fd, &st); err != nil {
+		syscall.Close(fd)
+		return fileID{}, err
+	}
+	if p == sub(t.path, ".git") && idOf(&st) != t.dotGit {
+		syscall.Close(fd)
+		return fileID{}, refuseRepo(tilde(p) + " changed after Hindsight checked it")
+	}
+	if keep {
+		t.commonFd = fd
+	} else {
+		syscall.Close(fd)
+	}
+	return idOf(&st), nil
+}
+
+// --- the walk ---
+
+// frame is one folder a walk holds open.
+type frame struct {
+	fd   int
+	name string // its name in the folder below it on the stack
+	kind int
+}
+
+const (
+	plainDir = iota
+	hsDir    // .hindsight itself
+	inHSDir  // a folder below .hindsight, outside state
+	stateDir // .hindsight/state, or a folder below it
+)
+
+// step is one name a walk looks up: a part of rel, of a link's target, or of the hooks folder.
+type step struct {
+	name  string
+	hooks bool // the hooks folder's own path: no link there, and the git folder may be entered
+}
+
+type walkOpts struct {
+	mk       bool   // make missing folders
+	dirMode  uint32 // their mode; 0755 when 0, and always 0700 under .hindsight/state
+	dirs     bool   // the last name is a folder to enter as well
+	keepLink bool   // a link at the last name is the result itself, neither followed nor refused
+	text     bool   // a missing folder ends the walk, the names below it kept as text
+}
+
+// walk goes down names one at a time from an open folder, each looked up and opened relative to the one before.
+type walk struct {
+	walkOpts
+	t       *repoTop
+	rel     string // what a refusal names
+	rule    linkRule
+	fromTop bool // the base is the top, not the common folder
+	stack   []frame
+	name    string // the last name, in the folder on top of the stack; "" when the result is that folder
+	st      syscall.Stat_t
+	exists  bool
+	rest    []string
+	links   int
+	steps   int
+}
+
+func (d *repoDir) walkIn(rel string, rule linkRule, o walkOpts) (*walk, error) {
+	t, err := d.ready(rel)
+	if err != nil {
+		return nil, err
+	}
+	w := &walk{walkOpts: o, t: t, rel: rel, rule: rule, fromTop: true, stack: []frame{{fd: t.fd}}}
+	var steps []step
+	if rel != "" || !o.dirs {
+		if steps, err = w.relSteps(rel); err != nil {
+			return nil, err
+		}
+	}
+	if err := w.run(steps); err != nil {
+		w.close()
+		return nil, err
+	}
+	return w, nil
+}
+
+// relSteps splits a caller's rel; an empty part, . or .. there is refused.
+func (w *walk) relSteps(rel string) ([]step, error) {
+	parts := strings.Split(rel, "/")
+	if len(parts) > maxParts {
+		return nil, w.refuse(reasonTooMany)
+	}
+	out := make([]step, len(parts))
+	for i, p := range parts {
+		if p == "" || p == "." || p == ".." || atName(p) != nil {
+			return nil, w.refuse(reasonOpen(syscall.EINVAL))
+		}
+		out[i] = step{name: p}
+	}
+	return out, nil
+}
+
+func (w *walk) run(q []step) error {
+	for len(q) > 0 {
+		s := q[0]
+		q = q[1:]
+		if w.steps++; w.steps > maxSteps {
+			return w.refuse(reasonTooMany)
+		}
+		last := len(q) == 0
+		cur := w.stack[len(w.stack)-1]
+		switch s.name {
+		case "", ".":
+			if last {
+				return w.self()
+			}
+			continue
+		case "..":
+			if len(w.stack) == 1 {
+				return w.refuse(reasonLeaves) // above the top, even if the path comes back
+			}
+			w.pop()
+			if last {
+				return w.self()
+			}
+			continue
+		}
+		if !s.hooks && likeGit(s.name) {
+			return w.refuse(reasonGit)
+		}
+		var st syscall.Stat_t
+		err := statAt(cur.fd, s.name, &st)
+		if err == syscall.ENOENT {
+			switch {
+			case last && !w.dirs:
+				w.name = s.name
+				return nil
+			case slices.ContainsFunc(q, func(s step) bool { return s.name == ".." }):
+				return w.refuse(reasonBadLink) // as resolveLink: nothing to go up from
+			case w.text:
+				w.name = s.name
+				for _, r := range q {
+					w.rest = append(w.rest, r.name)
+				}
+				return nil
+			case !w.mk:
+				return notExist(w.rel)
+			}
+			if err := w.mkdir(cur, s.name); err != nil {
+				return err
+			}
+			err = statAt(cur.fd, s.name, &st)
+		}
+		if err != nil {
+			return w.osErr(err)
+		}
+		switch st.Mode & syscall.S_IFMT {
+		case syscall.S_IFLNK:
+			if last && w.keepLink {
+				return w.final(s.name, &st)
+			}
+			if s.hooks || w.rule == noLinks {
+				return w.refuse(w.linkReason(cur, s.name))
+			}
+			t, err := w.target(cur.fd, s.name)
+			if err != nil {
+				return err
+			}
+			if q = append(t, q...); len(q)+len(w.stack)-1 > maxParts {
+				return w.refuse(reasonTooMany)
+			}
+		case syscall.S_IFDIR:
+			if last && !w.dirs {
+				return w.final(s.name, &st)
+			}
+			if err := w.enter(s, &st); err != nil {
+				return err
+			}
+			if last {
+				return w.self()
+			}
+		default:
+			if last && !w.dirs {
+				return w.final(s.name, &st)
+			}
+			return w.osErr(syscall.ENOTDIR)
+		}
+	}
+	return w.self()
+}
+
+func (w *walk) linkReason(cur frame, name string) string {
+	if cur.kind != plainDir || len(w.stack) == 1 && w.fromTop && strings.EqualFold(name, ".hindsight") {
+		return reasonHSLink
+	}
+	return reasonLink
+}
+
+// target is the link name's target as steps. A target that fills the buffer with its NUL may be cut, so it is refused.
+func (w *walk) target(dirfd int, name string) ([]step, error) {
+	if w.links++; w.links > maxLinks {
+		return nil, w.refuse(reasonTooMany)
+	}
+	buf := make([]byte, readlinkSize)
+	n, err := readlinkAt(dirfd, name, buf)
+	if err != nil {
+		return nil, w.osErr(err)
+	}
+	if n <= 0 || n >= len(buf)-1 {
+		return nil, w.refuse(reasonBadLink)
+	}
+	if buf[0] == '/' {
+		return nil, w.refuse(reasonAbsLink)
+	}
+	parts := strings.Split(string(buf[:n]), "/")
+	out := make([]step, len(parts))
+	for i, p := range parts {
+		out[i] = step{name: p}
+	}
+	return out, nil
+}
+
+// enter opens the folder s in the folder on top of the stack and pushes it, unless the rules refuse it.
+func (w *walk) enter(s step, st *syscall.Stat_t) error {
+	cur := w.stack[len(w.stack)-1]
+	id := idOf(st)
+	if !s.hooks && (id == w.t.dotGit || id == w.t.git || id == w.t.common) {
+		return w.refuse(reasonGit)
+	}
+	kind := plainDir
+	switch {
+	case cur.kind == hsDir && strings.EqualFold(s.name, "state"), cur.kind == stateDir:
+		kind = stateDir
+	case cur.kind != plainDir:
+		kind = inHSDir
+	case w.isHS(id):
+		if err := w.intoHS(s); err != nil {
+			return err
+		}
+		kind = hsDir
+	}
+	if repoEnterSeam != nil {
+		repoEnterSeam(s.name)
+	}
+	fd, err := openDir(cur.fd, s.name, st)
+	if err != nil {
+		return w.osErr(err)
+	}
+	w.stack = append(w.stack, frame{fd: fd, name: s.name, kind: kind})
+	if kind == stateDir && cur.kind == hsDir && w.mk {
+		if err := w.stateIgnore(fd); err != nil {
+			return err
+		}
+	}
+	if repoDirSeam != nil {
+		repoDirSeam(w.path())
+	}
+	return nil
+}
+
+// isHS: id is .hindsight, as the top held it at its open or holds it now (hs init makes it later).
+func (w *walk) isHS(id fileID) bool {
+	if w.t.hasHS && id == w.t.hs {
+		return true
+	}
+	var st syscall.Stat_t
+	return w.fromTop && len(w.stack) == 1 && statAt(w.t.fd, ".hindsight", &st) == nil && idOf(&st) == id
+}
+
+// intoHS is the rule for a walk that enters .hindsight; a check skips it without a count, as missing.
+func (w *walk) intoHS(s step) error {
+	switch {
+	case s.hooks || w.rule == noLinks:
+		return nil
+	case w.rule == checkRead && w.fromTop && len(w.stack) == 1:
+		return notExist(w.rel)
+	}
+	return w.refuse(reasonHS)
+}
+
+// final makes name, which st shows, the result, unless it is the git folder, the top's .git or .hindsight.
+func (w *walk) final(name string, st *syscall.Stat_t) error {
+	w.name, w.st, w.exists = name, *st, true
+	id := idOf(st)
+	if id == w.t.dotGit || id == w.t.git || id == w.t.common {
+		return w.refuse(reasonGit)
+	}
+	if isDirStat(st) && w.stack[len(w.stack)-1].kind == plainDir && w.isHS(id) {
+		return w.intoHS(step{name: name})
+	}
+	return nil
+}
+
+// self makes the folder on top of the stack the result.
+func (w *walk) self() error {
+	w.name, w.exists = "", true
+	if err := fstat(w.dir(), &w.st); err != nil {
+		return w.osErr(err)
+	}
+	return nil
+}
+
+func (w *walk) mkdir(cur frame, name string) error {
+	mode := w.dirMode
+	if mode == 0 {
+		mode = 0o755
+	}
+	if cur.kind == stateDir || cur.kind == hsDir && strings.EqualFold(name, "state") {
+		mode = 0o700
+	}
+	if err := mkdirAt(cur.fd, name, mode); err != nil && err != syscall.EEXIST {
+		return w.osErr(err)
+	}
+	return nil
+}
+
+// stateIgnore drops the "*" .gitignore at the top of .hindsight/state, as ensureDir does, so no state file is committed.
+func (w *walk) stateIgnore(dirfd int) error {
+	var st syscall.Stat_t
+	if statAt(dirfd, ".gitignore", &st) != syscall.ENOENT {
+		return nil
+	}
+	fd, err := openAt(dirfd, ".gitignore", syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err == syscall.EEXIST {
+		return nil
+	}
+	if err != nil {
+		return w.osErr(err)
+	}
+	err = writeAll(fd, []byte(stateIgnoreText))
+	if cerr := syscall.Close(fd); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return &fs.PathError{Op: "write", Path: ".hindsight/state/.gitignore", Err: err}
+	}
+	return nil
+}
+
+func (w *walk) pop() {
+	syscall.Close(w.dir())
+	w.stack = w.stack[:len(w.stack)-1]
+}
+
+// close closes the folders the walk opened; its base stays open for the process.
+func (w *walk) close() {
+	for len(w.stack) > 1 {
+		w.pop()
+	}
+}
+
+func (w *walk) dir() int { return w.stack[len(w.stack)-1].fd }
+
+// path is the result below the walk's base, as text.
+func (w *walk) path() string {
+	var parts []string
+	for _, f := range w.stack[1:] {
+		parts = append(parts, f.name)
+	}
+	if w.name != "" {
+		parts = append(parts, w.name)
+	}
+	return strings.Join(append(parts, w.rest...), "/")
+}
+
+func (w *walk) refuse(reason string) error { return &fileRefused{w.rel, reason} }
+
+// osErr: a missing file is fs.ErrNotExist; any other OS error refuses the file.
+func (w *walk) osErr(err error) error {
+	if err == syscall.ENOENT {
+		return notExist(w.rel)
+	}
+	return w.refuse(reasonOpen(err))
+}
+
+// regular: the result is a regular file of at most max bytes (max < 0: any size).
+func (w *walk) regular(max int64) error {
+	switch {
+	case !w.exists:
+		return notExist(w.rel)
+	case isDirStat(&w.st):
+		return isFolder(w.rel)
+	case w.st.Mode&syscall.S_IFMT != syscall.S_IFREG:
+		return w.refuse(reasonNotRegular)
+	case max >= 0 && w.st.Size > max:
+		return w.refuse(reasonOver(max))
+	}
+	return nil
+}
+
+// openFile opens the result, which fstatat showed as a regular file, and checks the open file is that one and still fits.
+func (w *walk) openFile(flags int, max int64) (int, error) {
+	if err := w.regular(max); err != nil {
+		return -1, err
+	}
+	if repoFileSeam != nil {
+		repoFileSeam(w.rel)
+	}
+	fd, err := openAt(w.dir(), w.name, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return -1, w.osErr(err)
+	}
+	id := idOf(&w.st)
+	err = fstat(fd, &w.st)
+	if err == nil {
+		err = w.regular(max)
+	} else {
+		err = w.osErr(err)
+	}
+	if err == nil && idOf(&w.st) != id {
+		err = w.refuse(reasonOpen(syscall.ESTALE))
+	}
+	if err != nil {
+		syscall.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+// read reads the result, a regular file of at most max bytes.
+func (w *walk) read(max int64) ([]byte, error) {
+	fd, err := w.openFile(syscall.O_RDONLY, max)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(fd)
+	b, err := io.ReadAll(&fileReader{fd: fd, left: max + 1})
+	if err != nil {
+		return nil, w.refuse(reasonOpen(err))
+	}
+	if int64(len(b)) > max {
+		return nil, w.refuse(reasonOver(max))
+	}
+	return b, nil
+}
+
+// replace writes data to a new temp file in the result's folder, sets perm on the open file, syncs it and renames it over the name.
+func (w *walk) replace(data []byte, perm uint32) error {
+	dir := w.dir()
+	var tmp string
+	var fd int
+	var err error
+	for range 100 {
+		tmp = ".hs-tmp-" + strconv.FormatUint(rand.Uint64(), 36)
+		if fd, err = openAt(dir, tmp, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY|syscall.O_NOFOLLOW, 0o600); err != syscall.EEXIST {
+			break
+		}
+	}
+	if err != nil {
+		return &fs.PathError{Op: "create", Path: w.rel, Err: err}
+	}
+	err = writeAll(fd, data)
+	if err == nil {
+		err = eintr(func() error { return syscall.Fchmod(fd, perm) })
+	}
+	if err == nil {
+		err = eintr(func() error { return rawFsync(fd) }) // a power cut must not leave an empty file behind the rename
+	}
+	if cerr := syscall.Close(fd); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = renameAt(dir, tmp, w.name)
+	}
+	if err != nil {
+		unlinkAt(dir, tmp)
+		return &fs.PathError{Op: "write", Path: w.rel, Err: err}
+	}
+	return nil
+}
+
+// unlink removes the result, a file or a link itself; a folder is refused with EISDIR on every system.
+func (w *walk) unlink() error {
+	switch {
+	case !w.exists:
+		return notExist(w.rel)
+	case w.name == "" || isDirStat(&w.st):
+		return isFolder(w.rel)
+	}
+	if err := unlinkAt(w.dir(), w.name); err == syscall.ENOENT {
+		return notExist(w.rel)
+	} else if err != nil {
+		return &fs.PathError{Op: "remove", Path: w.rel, Err: err}
+	}
+	return nil
+}
+
+func (w *walk) rename(oldName, newName string) error {
+	if !plainName(oldName) || !plainName(newName) {
+		return w.refuse(reasonOpen(syscall.EINVAL))
+	}
+	if err := renameAt(w.dir(), oldName, newName); err == syscall.ENOENT {
+		return notExist(path.Join(w.rel, oldName))
+	} else if err != nil {
+		return &fs.PathError{Op: "rename", Path: path.Join(w.rel, oldName), Err: err}
+	}
+	return nil
+}
+
+// --- the calls ---
+
+func (d *repoDir) readIn(rel string, max int64, rule linkRule) ([]byte, error) {
+	w, err := d.walkIn(rel, rule, walkOpts{})
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	return w.read(max)
+}
+
+// openIn streams a state file up to its size at the open: lines appended later are not read.
+func (d *repoDir) openIn(rel string, max int64) (io.ReadCloser, error) {
+	w, err := d.walkIn(rel, noLinks, walkOpts{})
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	fd, err := w.openFile(syscall.O_RDONLY, max)
+	if err != nil {
+		return nil, err
+	}
+	return &fileReader{fd: fd, left: w.st.Size}, nil
 }
 
 func (d *repoDir) statIn(rel string, rule linkRule) (fs.FileInfo, error) {
-	return os.Stat(d.full(rel))
+	w, err := d.walkIn(rel, rule, walkOpts{})
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	if !w.exists {
+		return nil, notExist(rel)
+	}
+	return &statInfo{path.Base(rel), w.st}, nil
 }
 
+// listIn lists the folder rel by name, each entry as fstatat shows it, a link itself.
 func (d *repoDir) listIn(rel string, rule linkRule) ([]fs.DirEntry, error) {
-	return os.ReadDir(d.full(rel))
+	w, err := d.walkIn(rel, rule, walkOpts{dirs: true})
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	fd, err := openAt(w.dir(), ".", dirFlags, 0)
+	if err != nil {
+		return nil, w.osErr(err)
+	}
+	syscall.SetNonblock(fd, false) // so os.NewFile reads it as a plain folder
+	f := os.NewFile(uintptr(fd), rel)
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return nil, w.refuse(reasonOpen(err))
+	}
+	slices.Sort(names)
+	out := make([]fs.DirEntry, 0, len(names))
+	for _, n := range names {
+		var st syscall.Stat_t
+		if err := statAt(w.dir(), n, &st); err == syscall.ENOENT {
+			continue // removed while listed
+		} else if err != nil {
+			return nil, w.refuse(reasonOpen(err))
+		}
+		out = append(out, dirEntry{&statInfo{n, st}})
+	}
+	return out, nil
 }
 
 // resolveIn is the path below the top, slash-separated, of the file rel's links lead to.
 func (d *repoDir) resolveIn(rel string, rule linkRule) (string, error) {
-	real, err := resolveLink(d.full(rel))
+	w, err := d.walkIn(rel, rule, walkOpts{text: true})
 	if err != nil {
 		return "", err
 	}
-	out, err := filepath.Rel(d.root, real)
-	if err != nil || !within(real, d.root) || out == ".." || strings.HasPrefix(out, ".."+string(filepath.Separator)) {
-		return "", &fileRefused{rel, "is a link that leaves the repo"}
-	}
-	if inGitDir(d.root, real) {
-		return "", &fileRefused{rel, "links into the repo's git folder"}
-	}
-	return filepath.ToSlash(out), nil
+	defer w.close()
+	return w.path(), nil
 }
 
+// writeIn replaces rel through a temp file; under inRepoLinks the file the links lead to gets the bytes and the links stay.
 func (d *repoDir) writeIn(rel string, data []byte, mode os.FileMode, rule linkRule) error {
-	return writeAtomic(d.full(rel), data, mode)
-}
-
-func (d *repoDir) appendIn(rel string, data []byte) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	if err := memoryStopped(); err != nil {
 		return err
 	}
-	p := d.full(rel)
-	if err := stateLink(p); err != nil {
-		return err
-	}
-	if err := ensureDir(&Repo{Root: d.root}, path.Dir(rel)); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	w, err := d.walkIn(rel, rule, walkOpts{mk: true})
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	f.Chmod(0o600) // a file made before 0600 was the rule is tightened too
-	_, err = f.Write(data)
-	return err
+	defer w.close()
+	perm := uint32((mode &^ umask).Perm())
+	if w.exists {
+		if err := w.regular(-1); err != nil {
+			return err
+		}
+		perm = uint32(w.st.Mode & 0o777)
+	}
+	if err := w.replace(data, perm); err != nil {
+		return err
+	}
+	if w.stack[len(w.stack)-1].kind != stateDir {
+		wrote++ // the local record is not a file the user asked for
+	}
+	return nil
+}
+
+func (d *repoDir) appendIn(rel string, data []byte) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	fd, err := d.openLog(rel, syscall.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	err = writeAll(fd, data)
+	if cerr := syscall.Close(fd); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return &fs.PathError{Op: "write", Path: rel, Err: err}
+	}
+	return nil
+}
+
+// openLog opens the state file rel to append (acc is O_WRONLY or O_RDWR), made 0600 when missing; it must have one name.
+func (d *repoDir) openLog(rel string, acc int) (int, error) {
+	if !strings.HasPrefix(rel, ".hindsight/state/") {
+		return -1, &fileRefused{rel, reasonOpen(syscall.EINVAL)}
+	}
+	w, err := d.walkIn(rel, noLinks, walkOpts{mk: true})
+	if err != nil {
+		return -1, err
+	}
+	defer w.close()
+	flags := acc | syscall.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	for tries := 0; !w.exists; tries++ {
+		if repoFileSeam != nil {
+			repoFileSeam(rel)
+		}
+		fd, err := openAt(w.dir(), w.name, flags|syscall.O_CREAT|syscall.O_EXCL, 0o600)
+		if err == nil {
+			return fd, nil
+		}
+		if err != syscall.EEXIST || tries > 0 {
+			return -1, w.osErr(err)
+		}
+		if err := w.restat(); err != nil {
+			return -1, err
+		}
+	}
+	fd, err := w.openFile(flags, -1)
+	if err != nil {
+		return -1, err
+	}
+	if w.st.Nlink != 1 {
+		syscall.Close(fd) // an append writes through every name of the file
+		return -1, w.refuse(reasonHardLink)
+	}
+	syscall.Fchmod(fd, 0o600) // a file made before 0600 was the rule is tightened too
+	return fd, nil
+}
+
+// restat looks at the last name again, after a create found something there.
+func (w *walk) restat() error {
+	var st syscall.Stat_t
+	err := statAt(w.dir(), w.name, &st)
+	switch {
+	case err == syscall.ENOENT:
+		return nil
+	case err != nil:
+		return w.osErr(err)
+	case st.Mode&syscall.S_IFMT == syscall.S_IFLNK:
+		return w.refuse(w.linkReason(w.stack[len(w.stack)-1], w.name))
+	}
+	return w.final(w.name, &st)
 }
 
 // withLog runs fn with the log at rel locked (flock), so two parallel hooks never use the same record.
 func (d *repoDir) withLog(rel string, fn func(records io.Reader, add func([]byte) error) error) error {
-	if err := memoryStopped(); err != nil {
-		return err
+	writeMu.Lock()
+	err := memoryStopped()
+	fd := -1
+	if err == nil {
+		fd, err = d.openLog(rel, syscall.O_RDWR)
 	}
-	p := d.full(rel)
-	if err := stateLink(p); err != nil {
-		return err
-	}
-	if err := ensureDir(&Repo{Root: d.root}, path.Dir(rel)); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	writeMu.Unlock()
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return err
+	defer syscall.Close(fd)
+	if err := lockLog(fd); err != nil {
+		return &fs.PathError{Op: "lock", Path: rel, Err: err}
+	}
+	var st syscall.Stat_t
+	if err := fstat(fd, &st); err != nil {
+		return &fileRefused{rel, reasonOpen(err)}
+	}
+	if st.Size > maxStream {
+		return &fileRefused{rel, reasonOver(maxStream)}
 	}
 	add := func(b []byte) error {
-		_, err := f.Write(b)
-		return err
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if err := memoryStopped(); err != nil {
+			return err
+		}
+		if err := writeAll(fd, b); err != nil {
+			return &fs.PathError{Op: "write", Path: rel, Err: err}
+		}
+		return nil
 	}
-	return fn(struct{ io.Reader }{f}, add) // the wrapper keeps the *os.File inside the layer
+	return fn(struct{ io.Reader }{&fileReader{fd: fd, left: st.Size}}, add) // the wrapper hides Close, so fn cannot close the log
 }
 
+// lockLog takes the log's lock without waiting on it, tried every 20 ms for up to 1 s: a hook never waits on another process.
+func lockLog(fd int) error {
+	until := time.Now().Add(time.Second)
+	for {
+		err := rawFlock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == syscall.EINTR:
+			continue
+		case err != syscall.EWOULDBLOCK || time.Now().After(until):
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// removeIn deletes rel: under noLinks a link there itself, under inRepoLinks the file the links lead to.
 func (d *repoDir) removeIn(rel string, rule linkRule) error {
-	return removeFile(d.full(rel))
-}
-
-func (d *repoDir) renameIn(dirRel, oldName, newName string) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	if err := memoryStopped(); err != nil {
 		return err
 	}
-	return os.Rename(filepath.Join(d.full(dirRel), oldName), filepath.Join(d.full(dirRel), newName))
+	w, err := d.walkIn(rel, rule, walkOpts{keepLink: rule == noLinks})
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	return w.unlink()
 }
 
+// renameIn renames oldName to newName in the folder dirRel ("" is the top).
+func (d *repoDir) renameIn(dirRel, oldName, newName string) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	w, err := d.walkIn(dirRel, noLinks, walkOpts{dirs: true})
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	return w.rename(oldName, newName)
+}
+
+// mkdirIn makes the missing folders of rel with mode (0700 under .hindsight/state).
 func (d *repoDir) mkdirIn(rel string, mode os.FileMode) error {
-	return os.MkdirAll(d.full(rel), mode)
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	w, err := d.walkIn(rel, noLinks, walkOpts{mk: true, dirs: true, dirMode: uint32(mode.Perm())})
+	if err != nil {
+		return err
+	}
+	w.close()
+	return nil
 }
 
-// hooksDir is the folder git runs hooks from, as gitHooksDir judges it.
+// --- the hooks folder ---
+
+// hooksDir is the folder git runs hooks from, as gitHooksDir judges it, as names below the top or the common folder.
 type hooksDir struct {
-	dir string
+	dir    string   // the folder gitHooksDir gave, for messages and for a global one's path
+	parts  []string // the folder's names below its base
+	common bool     // the base is the common folder, outside the top (a linked worktree, a submodule)
+	global bool     // a core.hooksPath of the person's own outside the repo: used by path
 }
 
+// hooksDirOf takes the folder git gives as text, links not resolved, so a link on its path is refused by the walk.
 func hooksDirOf(r *Repo) (hooksDir, error) {
 	dir, err := gitHooksDir(r.Root)
-	return hooksDir{dir: dir}, err
+	h := hooksDir{dir: dir}
+	if err != nil {
+		return h, err
+	}
+	d, _ := r.files()
+	t, err := d.ready("hooks")
+	if err != nil {
+		return h, err
+	}
+	p, err := git(r.Root, "rev-parse", "--git-path", "hooks")
+	if err != nil {
+		return h, err
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = sub(r.Root, p) // as gitHooksDir: relative to the folder the call ran in, joined as text
+	}
+	var ok bool
+	if h.parts, ok = partsBelow(p, t.top); !ok {
+		h.parts, h.common = partsBelow(p, t.common)
+		h.global = !h.common // gitHooksDir lets only the person's own core.hooksPath out of the repo
+	}
+	return h, nil
 }
 
-// readHookIn follows a link at name only under inRepoLinks, and only while it stays in the repo, as hs hooks status shows it.
+// partsBelow is p's names below the folder id, found by comparing each folder above p with it by identity, as within does.
+func partsBelow(p string, id fileID) ([]string, bool) {
+	segs := strings.Split(p, "/")
+	for i := len(segs); i > 0; i-- {
+		head := strings.Join(segs[:i], "/")
+		if head == "" {
+			head = "/"
+		}
+		fi, err := os.Lstat(head)
+		if err != nil {
+			continue
+		}
+		if st, ok := statOf(fi); !ok || idOf(st) != id {
+			continue
+		}
+		var parts []string
+		for _, s := range segs[i:] {
+			if s != "" && s != "." {
+				parts = append(parts, s)
+			}
+		}
+		return parts, true
+	}
+	return nil, false
+}
+
+// hookWalk goes down h's folder from its base with noLinks, entering the git folder there only, then to name by rule.
+func (d *repoDir) hookWalk(h hooksDir, name string, rule linkRule, o walkOpts) (*walk, error) {
+	rel := strings.Join(append(slices.Clone(h.parts), name), "/")
+	t, err := d.ready(rel)
+	if err != nil {
+		return nil, err
+	}
+	w := &walk{walkOpts: o, t: t, rel: rel, rule: rule, fromTop: !h.common, stack: []frame{{fd: t.fd}}}
+	if h.common {
+		w.stack[0].fd = t.commonFd
+		w.rule = noLinks // a link at a hook outside the top is shown, not followed
+	}
+	steps := make([]step, 0, len(h.parts)+1)
+	for _, p := range h.parts {
+		steps = append(steps, step{name: p, hooks: true})
+	}
+	if name != "" || !o.dirs {
+		if !plainName(name) {
+			return nil, w.refuse(reasonOpen(syscall.EINVAL))
+		}
+		steps = append(steps, step{name: name})
+	}
+	if err := w.run(steps); err != nil {
+		w.close()
+		return nil, err
+	}
+	return w, nil
+}
+
+// readHookIn reads a hook; under inRepoLinks a link at name is followed from the hooks folder, .. included, as hs hooks status shows it.
 func (d *repoDir) readHookIn(h hooksDir, name string, max int64, rule linkRule) ([]byte, error) {
-	p := filepath.Join(h.dir, name)
-	if rule == noLinks || !isLink(p) {
-		return readHook(p)
+	if h.global {
+		return readOutside(filepath.Join(h.dir, name), max)
 	}
-	real, ok := insideRoot(d.root, p)
-	if !ok {
-		return nil, &fileRefused{name, "is a link that leaves the repo"}
+	w, err := d.hookWalk(h, name, rule, walkOpts{})
+	if err != nil {
+		return nil, err
 	}
-	return readRegular(real, syscall.O_NOFOLLOW)
+	defer w.close()
+	return w.read(max)
 }
 
-func (d *repoDir) writeHookIn(h hooksDir, name, keep string, data []byte, mode os.FileMode) error {
-	if keep != "" {
-		keep = filepath.Join(h.dir, keep)
+// resolveHookIn is the file name leads to on the status walk, below the top; in a hooks folder outside the top it is that file's own path, and a link there is refused.
+func (d *repoDir) resolveHookIn(h hooksDir, name string) (string, error) {
+	if h.global {
+		return filepath.Join(h.dir, name), nil
 	}
-	return writeHook(filepath.Join(h.dir, name), keep, data, mode)
+	w, err := d.hookWalk(h, name, inRepoLinks, walkOpts{text: true})
+	if err != nil {
+		return "", err
+	}
+	defer w.close()
+	if h.common {
+		return filepath.Join(h.dir, name), nil
+	}
+	return w.path(), nil
+}
+
+// readOutside reads a hook in a folder of the person's own, without following a link at it or waiting on a FIFO.
+func readOutside(p string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, &fileRefused{p, reasonNotRegular}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err == nil && int64(len(b)) > max {
+		return nil, &fileRefused{p, reasonOver(max)}
+	}
+	return b, err
+}
+
+// writeHookIn writes a hook with exactly mode, never through a link; with keep, the old hook is first renamed to keep, as one step for Ctrl-C.
+func (d *repoDir) writeHookIn(h hooksDir, name, keep string, data []byte, mode os.FileMode) error {
+	if h.global {
+		if keep != "" {
+			keep = filepath.Join(h.dir, keep)
+		}
+		return writeGlobalHook(filepath.Join(h.dir, name), keep, data, mode)
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	w, err := d.hookWalk(h, name, noLinks, walkOpts{mk: true})
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	if w.exists {
+		if err := w.regular(-1); err != nil {
+			return err
+		}
+	}
+	if keep != "" {
+		if err := w.keep(keep); err != nil {
+			return err
+		}
+		wrote++
+	}
+	if err := w.replace(data, uint32(mode.Perm())); err != nil {
+		return err
+	}
+	wrote++
+	return nil
+}
+
+// keep renames the result to keep, which must be free, so no hook of the person's is written over.
+func (w *walk) keep(keep string) error {
+	if !plainName(keep) {
+		return w.refuse(reasonOpen(syscall.EINVAL))
+	}
+	var st syscall.Stat_t
+	if err := statAt(w.dir(), keep, &st); err == nil {
+		return &fs.PathError{Op: "rename", Path: keep, Err: syscall.EEXIST}
+	} else if err != syscall.ENOENT {
+		return w.osErr(err)
+	}
+	if err := renameAt(w.dir(), w.name, keep); err != nil {
+		return &fs.PathError{Op: "rename", Path: w.rel, Err: err}
+	}
+	return nil
 }
 
 func (d *repoDir) removeHookIn(h hooksDir, name string) error {
-	return removeFile(filepath.Join(h.dir, name))
-}
-
-func (d *repoDir) renameHookIn(h hooksDir, oldName, newName string) error {
+	if h.global {
+		return removeFile(filepath.Join(h.dir, name))
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	if err := memoryStopped(); err != nil {
 		return err
 	}
-	return os.Rename(filepath.Join(h.dir, oldName), filepath.Join(h.dir, newName))
+	w, err := d.hookWalk(h, name, noLinks, walkOpts{keepLink: true})
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	return w.unlink()
+}
+
+func (d *repoDir) renameHookIn(h hooksDir, oldName, newName string) error {
+	if h.global {
+		if err := memoryStopped(); err != nil {
+			return err
+		}
+		return os.Rename(filepath.Join(h.dir, oldName), filepath.Join(h.dir, newName))
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	w, err := d.hookWalk(h, "", noLinks, walkOpts{dirs: true})
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	return w.rename(oldName, newName)
+}
+
+// statOutside is the entry at p, an absolute path with its links resolved, walked from / with noLinks before any repo is open.
+func statOutside(p string) (fs.FileInfo, error) {
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	if !strings.HasPrefix(p, "/") || slices.ContainsFunc(parts, func(s string) bool { return s == "" || s == "." || s == ".." }) {
+		return nil, &fileRefused{p, reasonOpen(syscall.EINVAL)}
+	}
+	cur, err := openPath("/")
+	if err != nil {
+		return nil, &fileRefused{p, reasonOpen(err)}
+	}
+	defer func() { syscall.Close(cur) }()
+	for i, name := range parts {
+		var st syscall.Stat_t
+		switch err := statAt(cur, name, &st); {
+		case err == syscall.ENOENT:
+			return nil, notExist(p)
+		case err != nil:
+			return nil, &fileRefused{p, reasonOpen(err)}
+		case st.Mode&syscall.S_IFMT == syscall.S_IFLNK && strings.EqualFold(name, ".hindsight"):
+			return nil, &fileRefused{p, reasonHSLink}
+		case st.Mode&syscall.S_IFMT == syscall.S_IFLNK:
+			return nil, &fileRefused{p, reasonLink}
+		case i == len(parts)-1:
+			return &statInfo{name, st}, nil
+		case !isDirStat(&st):
+			return nil, &fileRefused{p, reasonOpen(syscall.ENOTDIR)}
+		}
+		next, err := openDir(cur, name, &st)
+		if err != nil {
+			return nil, &fileRefused{p, reasonOpen(err)}
+		}
+		syscall.Close(cur)
+		cur = next
+	}
+	return nil, notExist(p)
 }
 
 // refusalErr turns a layer error into the caller's code; name "" shows the refused file's own path.
 func refusalErr(code, name string, err error) *HSError {
+	var herr *HSError
+	if errors.As(err, &herr) {
+		return herr // the repo check's own error, from the layer's first call in a repo
+	}
 	why := err.Error()
 	var fr *fileRefused
-	if errors.As(err, &fr) {
+	var pe *fs.PathError
+	switch {
+	case errors.As(err, &fr):
 		why = fr.Reason
 		if name == "" {
 			name = fr.Rel
+		}
+	case errors.As(err, &pe):
+		why = errText(pe.Err)
+		if errors.Is(err, syscall.EISDIR) {
+			why = "is a folder"
+		}
+		if name == "" {
+			name = pe.Path
+		}
+	}
+	if name == "" {
+		name = "a file in this repo"
+	}
+	if fr != nil {
+		// a link out of the repo or into git's or hs's own folder is HS020 whoever asks, with today's texts
+		fix := "Replace the link with a file, or point it at a file in the work tree"
+		msg := ""
+		switch fr.Reason {
+		case reasonLeaves:
+			msg, fix = " links outside this repo, so it was not changed", "Replace the link with a file, or point it inside the repo"
+		case reasonGit:
+			msg = " links into the repo's git folder, so it was not changed"
+		case reasonHS:
+			msg = " links into .hindsight, so it was not changed"
+		}
+		if msg != "" {
+			return &HSError{Code: "HS020", Exit: 1, Message: visible(name) + msg, Why: visible(fr.Error()) + ".", Fix: []string{fix}}
 		}
 	}
 	switch code {
