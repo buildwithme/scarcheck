@@ -133,16 +133,9 @@ func TestHooksSettingsCannotBeRead(t *testing.T) {
 				fifo := ""
 				if k.name == "fifo" {
 					fifo = p
-					// Positive control: a plain read waits on it.
-					read := make(chan struct{})
-					go func() { os.ReadFile(p); close(read) }()
-					select {
-					case <-read:
-						t.Error("positive control: os.ReadFile of the FIFO did not wait")
-					case <-time.After(300 * time.Millisecond):
-						releaseFIFO(p)
-						<-read
-					}
+					// Positive control: a plain read waits on it. It runs in a child, killed at its
+					// deadline, so a read that never ends cannot hang the suite.
+					e2eWaits(t, 300*time.Millisecond, "cat of the FIFO", "cat", p)
 				}
 				code, o := hkTimed(t, 3*time.Second, fifo, tr.root, "hooks", "status")
 				want := tg.rel + " cannot be read: " + k.reason
@@ -1038,5 +1031,25 @@ func TestPromptAllowNoHome(t *testing.T) {
 	_, out, _ := hkHook("user-prompt-submit", tr.root, map[string]any{"prompt": "hs:allow L-001 legacy"})
 	if want := "Hindsight: could not record hs:allow L-001 (the home folder is not known, so there is no allow key), so nothing was allowed.\n"; out != want {
 		t.Errorf("user-prompt-submit with no home:\n got %q\nwant %q", out, want)
+	}
+}
+
+// Check 7 of docs/specs/hands-off-p1e-budgets.md: a .github/workflows of more than maxNames entries
+// is refused, so hs hooks status returns at once and counts no workflow in it; at maxNames it reads
+// the folder whole.
+func TestListCapHooksStatus(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write(".github/workflows/ci.yml", "run: hs check\n")
+	wf := filepath.Join(tr.root, ".github", "workflows")
+	manyNames(t, wf, 1, maxNames) // and ci.yml
+	code, o := hkTimed(t, 3*time.Second, "", tr.root, "hooks", "status")
+	if l := hkRow(o, "ci"); code != 0 || !strings.Contains(l, " on ") {
+		t.Errorf("hooks status with %d workflow entries: exit %d, want 0 with ci on:\n%s", maxNames, code, o)
+	}
+	manyNames(t, wf, maxNames, maxNames+1)
+	code, o = hkTimed(t, 3*time.Second, "", tr.root, "hooks", "status")
+	if l := hkRow(o, "ci"); code != 0 || !strings.Contains(l, " off ") {
+		t.Errorf("hooks status with %d workflow entries: exit %d, want 0 with ci off:\n%s", maxNames+1, code, o)
 	}
 }

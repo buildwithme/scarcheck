@@ -46,16 +46,23 @@ const (
 	reasonHardLink   = "has more than one name (a hard link)"
 	reasonTooMany    = "has too many parts or links"
 	reasonSwapped    = "changed while hs opened it"
+	reasonManyNames  = "holds more than 10000 entries" // maxNames
 )
 
 // errSwapped: the file or folder opened is not the one fstatat showed, so another was swapped in.
 var errSwapped = errors.New(reasonSwapped)
+
+// errManyNames: a folder listed holds more than maxNames entries, and the rest were not read.
+var errManyNames = errors.New(reasonManyNames)
 
 func reasonOver(max int64) string { return "is over " + sizeText(int(max)) }
 
 func reasonOpen(err error) string {
 	if errors.Is(err, errSwapped) {
 		return reasonSwapped
+	}
+	if errors.Is(err, errManyNames) {
+		return reasonManyNames
 	}
 	return "cannot be opened: " + errText(err)
 }
@@ -69,13 +76,15 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// The limits of one walk, and of a stream.
+// The limits of one walk, of a stream and of a folder listing.
 const (
 	maxParts  = 1024 // names held at once, the open folders included
 	maxSteps  = 4096 // names looked up in all, links' targets included
 	maxLinks  = 40
 	maxStream = 64 << 20
-	maxName   = 255 // the longest name macOS and Linux take, in bytes
+	maxName   = 255   // the longest name macOS and Linux take, in bytes
+	maxNames  = 10000 // entries a listing takes
+	nameChunk = 256   // names a listing reads at a time
 )
 
 // stateIgnoreText is the .gitignore at the top of .hindsight/state, as ensureDir writes it.
@@ -87,6 +96,7 @@ var (
 	repoEnterSeam func(name string) // between a folder's fstatat and its open
 	repoDirSeam   func(path string) // after a walk opened a folder; path is below the walk's base
 	repoLogSeam   func(rel string)  // after withLog opened the log, before it locks it
+	repoNamesSeam func(n int)       // after each chunk a listing reads, with its number of names
 )
 
 // --- the system calls, each retried on EINTR, each open with O_CLOEXEC ---
@@ -1176,7 +1186,8 @@ func (d *repoDir) statIn(rel string, rule linkRule) (fs.FileInfo, error) {
 	return &statInfo{path.Base(rel), w.st}, nil
 }
 
-// listIn lists the folder rel by name, each entry as fstatat shows it, a link itself.
+// listIn lists the folder rel by name, each entry as fstatat shows it, a link itself; a folder of
+// more than maxNames entries is refused.
 func (d *repoDir) listIn(rel string, rule linkRule) ([]fs.DirEntry, error) {
 	w, err := d.walkIn(rel, rule, walkOpts{dirs: true})
 	if err != nil {
@@ -1187,14 +1198,10 @@ func (d *repoDir) listIn(rel string, rule linkRule) ([]fs.DirEntry, error) {
 	if err != nil {
 		return nil, w.osErr(err)
 	}
-	syscall.SetNonblock(fd, false) // so os.NewFile reads it as a plain folder
-	f := os.NewFile(uintptr(fd), rel)
-	names, err := f.Readdirnames(-1)
-	f.Close()
+	names, err := namesOf(fd)
 	if err != nil {
 		return nil, w.refuse(reasonOpen(err))
 	}
-	slices.Sort(names)
 	out := make([]fs.DirEntry, 0, len(names))
 	for _, n := range names {
 		var st syscall.Stat_t
@@ -2283,21 +2290,39 @@ var (
 	scanClock   = time.Now     // the clock of the session-start hook's 30 ms
 )
 
-// readNames lists the open folder fd by name, sorted in byte order.
+// readNames lists the open folder fd by name, sorted in byte order, as namesOf does.
 func readNames(fd int) ([]string, error) {
 	lfd, err := openAt(fd, ".", dirFlags, 0)
 	if err != nil {
 		return nil, err
 	}
+	return namesOf(lfd)
+}
+
+// namesOf lists the folder lfd, which it closes, by name, sorted in byte order. It reads the names
+// a chunk at a time and stops with errManyNames past maxNames, so a folder of millions of entries
+// is never read whole.
+func namesOf(lfd int) ([]string, error) {
 	syscall.SetNonblock(lfd, false) // so os.NewFile reads it as a plain folder
 	f := os.NewFile(uintptr(lfd), ".")
-	names, err := f.Readdirnames(-1)
-	f.Close()
-	if err != nil {
-		return nil, err
+	defer f.Close()
+	var names []string
+	for {
+		chunk, err := f.Readdirnames(nameChunk)
+		if repoNamesSeam != nil {
+			repoNamesSeam(len(chunk))
+		}
+		names = append(names, chunk...)
+		switch {
+		case len(names) > maxNames:
+			return nil, errManyNames
+		case err == io.EOF:
+			slices.Sort(names)
+			return names, nil
+		case err != nil:
+			return nil, err
+		}
 	}
-	slices.Sort(names)
-	return names, nil
 }
 
 // lessonCount is the number of lessons in h's home, from a listing of its .hindsight/lessons/ with

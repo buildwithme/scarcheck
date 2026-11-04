@@ -56,6 +56,19 @@ func mkfifo(t *testing.T, p string) {
 	}
 }
 
+// manyNames puts the empty files e-<from> to e-<to - 1> in dir.
+func manyNames(t *testing.T, dir string, from, to int) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := from; i < to; i++ {
+		if err := os.WriteFile(filepath.Join(dir, "e-"+strconv.Itoa(i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // wantRefused fails unless err is a fileRefused with reason.
 func wantRefused(t *testing.T, what string, err error, reason string) {
 	t.Helper()
@@ -301,16 +314,9 @@ func TestRepoFileReader(t *testing.T) {
 		r.Close()
 	}
 
-	// Positive controls: without the layer the FIFO waits and /dev/zero has no end.
-	waited := make(chan struct{})
-	go func() { os.ReadFile(in("fifo")); close(waited) }()
-	select {
-	case <-waited:
-		t.Error("os.ReadFile of the FIFO returned: the fixture is not a FIFO")
-	case <-time.After(time.Second):
-	}
-	releaseFIFO(in("fifo"))
-	<-waited
+	// Positive controls: without the layer the FIFO waits and /dev/zero has no end. The FIFO is read
+	// by a child, killed at its deadline, so a read that never ends cannot hang the suite.
+	e2eWaits(t, time.Second, "cat of the FIFO", "cat", in("fifo"))
 	f, err := os.Open(in("zero"))
 	if err != nil {
 		t.Fatal(err)
@@ -1646,5 +1652,113 @@ func TestRepoFileHomeWritesCounted(t *testing.T) {
 	}
 	if c := count(); c != n+1 {
 		t.Errorf("saving the credentials counted %d files, want 1", c-n)
+	}
+}
+
+// Check 7 of docs/specs/hands-off-p1e-budgets.md, its listing part: listIn, readNames, lessonCount
+// and listHome read a folder of maxNames entries whole, and refuse one with more after reading at
+// most one chunk of names past maxNames.
+func TestListCapNames(t *testing.T) {
+	root, d := layerRepo(t)
+	dir := filepath.Join(root, ".hindsight", "lessons")
+	putFile(t, filepath.Join(dir, "L-1.md"), "")
+	manyNames(t, dir, 1, maxNames)
+	t.Setenv("HS_TEST_HOME", t.TempDir())
+	sessions, _ := homePath(homeConfig, "sessions")
+	if err := os.MkdirAll(filepath.Dir(sessions), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, dir, sessions) // listHome follows it, so it lists the same folder
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	read := 0
+	repoNamesSeam = func(n int) { read += n }
+	t.Cleanup(func() { repoNamesSeam = nil })
+	lists := []struct {
+		name  string
+		whole int  // what it gives for maxNames entries
+		raw   bool // its error is errManyNames itself, which its callers turn into the reason
+		list  func() (int, error)
+	}{
+		{"listIn", maxNames, false, func() (int, error) { e, err := d.listIn(".hindsight/lessons", noLinks); return len(e), err }},
+		{"readNames", maxNames, true, func() (int, error) { n, err := readNames(fd); return len(n), err }},
+		{"lessonCount", 1, false, func() (int, error) { return lessonCount(pathHome{home: root}) }},
+		{"listHome", maxNames, false, func() (int, error) { e, err := listHome(homeConfig, "sessions"); return len(e), err }},
+	}
+	// Positive control: maxNames entries are read and listed whole.
+	for _, l := range lists {
+		read = 0
+		if n, err := l.list(); err != nil || n != l.whole || read != maxNames {
+			t.Errorf("%s of %d entries: gave %d, want %d; read %d names; %v", l.name, maxNames, n, l.whole, read, err)
+		}
+	}
+	for _, total := range []int{maxNames + 1, maxNames + 4*nameChunk} {
+		manyNames(t, dir, maxNames, total)
+		for _, l := range lists {
+			read = 0
+			what := l.name + " of " + strconv.Itoa(total) + " entries"
+			_, err := l.list()
+			if l.raw && !errors.Is(err, errManyNames) {
+				t.Errorf("%s: %v, want %v", what, err, errManyNames)
+			} else if !l.raw {
+				wantRefused(t, what, err, reasonManyNames)
+			}
+			if read > maxNames+nameChunk {
+				t.Errorf("%s read %d names, want at most %d", what, read, maxNames+nameChunk)
+			}
+		}
+	}
+}
+
+// Check 7: hs check stops with HS020 when .hindsight/lessons holds more than maxNames entries.
+func TestListCapCheck(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	dir := filepath.Join(tr.root, ".hindsight", "lessons")
+	there, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manyNames(t, dir, 0, maxNames-len(there))
+	// Positive control: at maxNames entries hs check reads the folder.
+	if code, so, se := hsRun(tr.root, "check"); code != 0 || strings.Contains(so+se, reasonManyNames) {
+		t.Errorf("hs check with %d entries in .hindsight/lessons: exit %d, want 0:\n%s%s", maxNames, code, so, se)
+	}
+	manyNames(t, dir, maxNames-len(there), maxNames+1-len(there))
+	want := ".hindsight/lessons cannot be read: " + reasonManyNames
+	if code, so, se := hsRun(tr.root, "check"); code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, want) {
+		t.Errorf("hs check with %d entries in .hindsight/lessons: exit %d, want 1 with HS020 %q:\n%s%s", maxNames+1, code, want, so, se)
+	}
+}
+
+// Check 7: the workspace scan skips a folder of more than maxNames entries as it skips one it
+// cannot read, so a repo in it is not found; at maxNames it looks in.
+func TestListCapScan(t *testing.T) {
+	f := newFixture(t)
+	ws := filepath.Join(wsTemp(t), "ws")
+	f.repo(filepath.Join(ws, "a"), setUp(nil))
+	big := filepath.Join(ws, "big")
+	f.repo(filepath.Join(big, "r"), setUp(nil))
+	manyNames(t, big, 1, maxNames) // and r
+	scan := func() string {
+		found, stopped, err := scanRepos(ws, false)
+		var got []string
+		for _, s := range found {
+			got = append(got, strings.TrimPrefix(s.tree, ws+"/"))
+		}
+		if stopped || err != nil {
+			t.Errorf("the scan stopped %v, %v", stopped, err)
+		}
+		return strings.Join(got, " ")
+	}
+	if got := scan(); got != "a big/r" {
+		t.Errorf("the scan with %d entries in big found %q, want a big/r", maxNames, got)
+	}
+	manyNames(t, big, maxNames, maxNames+1)
+	if got := scan(); got != "a" {
+		t.Errorf("the scan with %d entries in big found %q, want a", maxNames+1, got)
 	}
 }
