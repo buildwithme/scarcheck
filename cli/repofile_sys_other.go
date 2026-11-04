@@ -30,6 +30,8 @@ func rawRenameat(fromfd int, from string, tofd int, to string) error {
 	return errors.ErrUnsupported
 }
 
+func rawLinkat(fromfd int, from string, tofd int, to string) error { return errors.ErrUnsupported }
+
 func rawUnlinkat(dirfd int, name string) error { return errors.ErrUnsupported }
 
 func rawFlock(fd, how int) error { return errors.ErrUnsupported }

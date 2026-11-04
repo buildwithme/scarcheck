@@ -665,7 +665,7 @@ exit 0`, helper, 3*gb)))
 	putFile(t, keep, "x")
 	hookRepo := fakeRepo(t)
 	hook := filepath.Join(hookRepo, ".git", "hooks", "pre-commit")
-	putFile(t, hook, preCommitScript)
+	putFile(t, hook, preCommitScript(false))
 	// A settings file install created, with its signed backup: uninstall would delete it.
 	sr := &Repo{Root: hookRepo}
 	settings := filepath.Join(hookRepo, ".claude", "settings.json")
@@ -2260,12 +2260,12 @@ func TestHooksFolder(t *testing.T) {
 	t.Run("a hook of 1 MB is read, one over 1 MB is kept as pre-commit.local", func(t *testing.T) {
 		_, _, dir := setup(t)
 		hook := filepath.Join(dir, ".git", "hooks", "pre-commit")
-		pad := func(n int) string { return preCommitScript + strings.Repeat("#", n-len(preCommitScript)) }
+		pad := func(n int) string { return preCommitScript(false) + strings.Repeat("#", n-len(preCommitScript(false))) }
 		putFile(t, hook, pad(maxHookFile))
 		if code, o := hs(dir, "install", "pre-commit"); code != 0 || strings.Contains(o, "kept your hook") || exists(hook+".local") {
 			t.Errorf("install over hs's own 1 MB hook: exit %d, .local there %v\n%s", code, exists(hook+".local"), o)
 		}
-		if b, _ := os.ReadFile(hook); string(b) != preCommitScript {
+		if b, _ := os.ReadFile(hook); string(b) != preCommitScript(false) {
 			t.Errorf("hs's own 1 MB hook was not rewritten: %d bytes", len(b))
 		}
 		big := pad(maxHookFile + 1)

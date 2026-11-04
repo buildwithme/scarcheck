@@ -329,7 +329,7 @@ func TestPreCommitKeepsUserHooks(t *testing.T) {
 	p := filepath.Join(root, ".git", "hooks", "pre-commit")
 	mine := "#!/bin/sh\nnpm test\nhs check --staged\n"
 	os.WriteFile(p, []byte(mine), 0o755)
-	if err := installPreCommit(g, r, false); err != nil {
+	if err := installPreCommit(g, r, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(p); string(b) != mine {
@@ -337,7 +337,7 @@ func TestPreCommitKeepsUserHooks(t *testing.T) {
 	}
 	os.WriteFile(p, []byte("#!/bin/sh\nnpm test\n"), 0o755)
 	os.WriteFile(p+".local", []byte("older"), 0o755)
-	if err := installPreCommit(g, r, false); err == nil {
+	if err := installPreCommit(g, r, false, false); err == nil {
 		t.Fatal("must refuse to overwrite pre-commit.local")
 	}
 	if b, _ := os.ReadFile(p + ".local"); string(b) != "older" {

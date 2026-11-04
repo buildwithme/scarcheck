@@ -323,6 +323,7 @@ type Candidate struct {
 	Bad       string    `json:"bad_command,omitempty"`  // the last command before the correction
 	Good      string    `json:"good_command,omitempty"` // the first command after it
 	Dismissed bool      `json:"dismissed,omitempty"`
+	Tree      string    `json:"tree,omitempty"` // the worktree id of the work tree the session ran in; "" for the main checkout
 }
 
 // shortSession is for display only; ids and evidence keep the full session id.

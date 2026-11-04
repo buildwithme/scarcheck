@@ -642,13 +642,13 @@ func TestE2EHooksFolderStillWorks(t *testing.T) {
 	t.Run("a hook over 1 MB is kept as pre-commit.local", func(t *testing.T) {
 		tr := setup(t)
 		hook := filepath.Join(tr.root, ".git", "hooks", "pre-commit")
-		big := preCommitScript + strings.Repeat("#", maxHookFile+1-len(preCommitScript))
+		big := preCommitScript(false) + strings.Repeat("#", maxHookFile+1-len(preCommitScript(false)))
 		putFile(t, hook, big)
 		hooks(t, tr, "install", "pre-commit").want(t, "install", 0, "kept your hook as pre-commit.local")
 		if b, _ := os.ReadFile(hook + ".local"); string(b) != big {
 			t.Errorf("the hook past 1 MB was not kept as pre-commit.local: %d bytes", len(b))
 		}
-		if b, _ := os.ReadFile(hook); string(b) != preCommitScript {
+		if b, _ := os.ReadFile(hook); string(b) != preCommitScript(false) {
 			t.Errorf("pre-commit is not hs's hook: %d bytes", len(b))
 		}
 		e2eNoCrash(t, "hs hooks")

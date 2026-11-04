@@ -8,9 +8,10 @@ import (
 	"unsafe"
 )
 
-// renameat, unlinkat, readlinkat and mkdirat in <sys/syscall.h>; openat and fstatat64 are in fill_sys_darwin.go.
+// renameat, linkat, unlinkat, readlinkat and mkdirat in <sys/syscall.h>; openat and fstatat64 are in fill_sys_darwin.go.
 const (
 	sysRenameat   = 465
+	sysLinkat     = 471
 	sysUnlinkat   = 472
 	sysReadlinkat = 473
 	sysMkdirat    = 475
@@ -69,6 +70,22 @@ func rawRenameat(fromfd int, from string, tofd int, to string) error {
 		return err
 	}
 	if _, _, e := syscall.Syscall6(sysRenameat, uintptr(fromfd), uintptr(unsafe.Pointer(p)), uintptr(tofd), uintptr(unsafe.Pointer(q)), 0, 0); e != 0 {
+		return e
+	}
+	return nil
+}
+
+// rawLinkat gives the file from a second name, to; flags 0, so a link at from is linked itself.
+func rawLinkat(fromfd int, from string, tofd int, to string) error {
+	p, err := syscall.BytePtrFromString(from)
+	if err != nil {
+		return err
+	}
+	q, err := syscall.BytePtrFromString(to)
+	if err != nil {
+		return err
+	}
+	if _, _, e := syscall.Syscall6(sysLinkat, uintptr(fromfd), uintptr(unsafe.Pointer(p)), uintptr(tofd), uintptr(unsafe.Pointer(q)), 0, 0); e != 0 {
 		return e
 	}
 	return nil

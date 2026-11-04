@@ -755,7 +755,7 @@ func TestHooksPathThroughALinkIsNotGlobal(t *testing.T) {
 	if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 || !strings.Contains(o, want) || fileExists(hook) {
 		t.Errorf("install: exit %d, hook written %v; want 0, %q and no hook:\n%s", c, fileExists(hook), want, o)
 	}
-	putFile(t, hook, preCommitScript)
+	putFile(t, hook, preCommitScript(false))
 	if c, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); c != 0 || !strings.Contains(o, want) || !fileExists(hook) {
 		t.Errorf("uninstall: exit %d, hook there %v; want 0, %q and the hook kept:\n%s", c, fileExists(hook), want, o)
 	}
@@ -892,7 +892,7 @@ exec '`+realGit+`' "$@"`))
 	if code != 0 || !fileExists(own) {
 		t.Errorf("install: exit %d, hook in ~/globalhooks %v; want 0 and the hook there:\n%s", code, fileExists(own), o)
 	}
-	putFile(t, filepath.Join(victim, "deep", "pre-commit"), preCommitScript)
+	putFile(t, filepath.Join(victim, "deep", "pre-commit"), preCommitScript(false))
 	if c, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); c != 0 || !fileExists(filepath.Join(victim, "deep", "pre-commit")) || fileExists(own) {
 		t.Errorf("uninstall: exit %d, the victim's hook kept %v, ours removed %v:\n%s", c, fileExists(filepath.Join(victim, "deep", "pre-commit")), !fileExists(own), o)
 	}
@@ -916,7 +916,7 @@ func TestHooksPathOwnIntoTheRepo(t *testing.T) {
 	if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 || !strings.Contains(o, want) || fileExists(hook) {
 		t.Errorf("install: exit %d, hook written %v; want 0, %q and no hook:\n%s", c, fileExists(hook), want, o)
 	}
-	putFile(t, hook, preCommitScript)
+	putFile(t, hook, preCommitScript(false))
 	if c, o := hkRun(tr.root, "hooks", "uninstall", "pre-commit"); c != 0 || !strings.Contains(o, want) || !fileExists(hook) {
 		t.Errorf("uninstall: exit %d, hook there %v; want 0, %q and the hook kept:\n%s", c, fileExists(hook), want, o)
 	}

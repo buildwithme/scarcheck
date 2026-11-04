@@ -49,9 +49,12 @@ func defaultConfig() Config {
 	return c
 }
 
-// Repo is a git work tree with a .hindsight folder.
+// Repo is a git work tree with a .hindsight folder. Root is the work tree: every git call and every
+// checked file uses it. Home is the folder that holds .hindsight/: Root, unless a linked worktree
+// borrows its main checkout's (section 1 of docs/specs/workspace.md).
 type Repo struct {
 	Root string
+	Home string
 	Cfg  Config
 }
 
@@ -101,7 +104,7 @@ func openRepo(dir string) (*Repo, *HSError) {
 	if herr != nil {
 		return nil, herr
 	}
-	r := &Repo{Root: root, Cfg: defaultConfig()}
+	r := &Repo{Root: root, Home: root, Cfg: defaultConfig()}
 	d, err := r.files()
 	if err != nil {
 		return nil, refusalErr("HS030", ".hindsight/config.toml", err)

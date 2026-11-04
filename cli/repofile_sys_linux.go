@@ -40,6 +40,23 @@ func rawRenameat(fromfd int, from string, tofd int, to string) error {
 	return syscall.Renameat(fromfd, from, tofd, to)
 }
 
+// rawLinkat by number: Go's syscall package does not export Linkat here. flags 0, so a link at
+// from is linked itself.
+func rawLinkat(fromfd int, from string, tofd int, to string) error {
+	p, err := syscall.BytePtrFromString(from)
+	if err != nil {
+		return err
+	}
+	q, err := syscall.BytePtrFromString(to)
+	if err != nil {
+		return err
+	}
+	if _, _, e := syscall.Syscall6(syscall.SYS_LINKAT, uintptr(fromfd), uintptr(unsafe.Pointer(p)), uintptr(tofd), uintptr(unsafe.Pointer(q)), 0, 0); e != 0 {
+		return e
+	}
+	return nil
+}
+
 func rawUnlinkat(dirfd int, name string) error { return syscall.Unlinkat(dirfd, name) }
 
 func rawFlock(fd, how int) error { return syscall.Flock(fd, how) }

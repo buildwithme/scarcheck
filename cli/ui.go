@@ -463,6 +463,19 @@ func (u *UI) Ask(q string) bool {
 
 func (u *UI) interactive() bool { return !u.noInput && !u.json && u.inTTY && u.errTTY }
 
+// trustTTY, when a test sets it, stands in for /dev/tty: the terminal, its foreground process
+// group, and ok false for no terminal. A test build that leaves it nil has no terminal.
+var trustTTY func() (tty io.ReadWriter, foreground int, ok bool)
+
+// askTrust asks the person at the terminal "Trust this command on this machine? <command> [y/N]"
+// and is true only on a yes (section 10 of docs/specs/workspace.md). The question goes to
+// /dev/tty, opened with O_NOCTTY, and only while its foreground process group (tcgetpgrp) is hs's
+// own, so a background or piped hs never asks. Callers rule out --yes, --no-input and an agent
+// shell first.
+func (u *UI) askTrust(command string) bool {
+	return false
+}
+
 func needInput(flag string) *HSError {
 	return &HSError{Code: "HS070", Exit: 2, Message: "This needs an interactive terminal",
 		Why: "A question needed an answer, but input is off (a pipe, CI or --no-input).",

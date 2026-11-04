@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -37,6 +38,14 @@ func targetByName(n string) (target, bool) {
 		}
 	}
 	return target{}, false
+}
+
+// workspaceOf is r's workspace (section 8 of docs/specs/workspace.md): the git work tree that holds
+// r's home, from step 1 run on the folder above Home, so for a worktree the folder above its main
+// checkout. "" when the home is in no other work tree.
+func workspaceOf(r *Repo) (string, error) {
+	h, err := findHome(filepath.Dir(r.Home))
+	return h.tree, err
 }
 
 var (

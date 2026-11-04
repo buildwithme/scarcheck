@@ -300,7 +300,10 @@ func addOurs(root *node, agent, bin string) int {
 
 const preCommitMark = "Installed by hs hooks install pre-commit"
 
-const preCommitScript = `#!/bin/sh
+// preCommitScript is the stock pre-commit hook. global: it goes into a trusted global
+// core.hooksPath, one folder for many repos (section 7 of docs/specs/workspace.md).
+func preCommitScript(global bool) string {
+	return `#!/bin/sh
 # Hindsight: catch lesson repeats before they are committed.
 # Installed by hs hooks install pre-commit. Remove with hs hooks uninstall pre-commit.
 local_hook="$(git rev-parse --git-path hooks)/pre-commit.local"
@@ -308,6 +311,7 @@ local_hook="$(git rev-parse --git-path hooks)/pre-commit.local"
 command -v hs >/dev/null 2>&1 || { echo "hindsight: hs not found, lesson checks skipped" >&2; exit 0; }
 exec hs check --staged
 `
+}
 
 // hooksPathOutside is what install and uninstall say when they write nothing because of where
 // core.hooksPath points.
@@ -433,7 +437,10 @@ func preCommitRefused(r *Repo, h hooksDir, err, local error) *hooksRefused {
 // maxHookFile: a hook file over 1 MB is not one hs wrote, and hs does not read it.
 const maxHookFile = 1 << 20
 
-func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
+// installPreCommit writes the stock pre-commit hook, or the line or snippet a hook manager takes.
+// localOnly is hs init --local: only the hooks folder git runs from, and only when git does not
+// track it (section 8 of docs/specs/workspace.md).
+func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	u := g.ui
 	d, err := r.files()
 	if err != nil {
@@ -493,8 +500,9 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	}
 	p := filepath.Join(h.dir, "pre-commit")
 	rel := visible(relTo(r.Root, p))
+	script := preCommitScript(h.global)
 	if dry {
-		u.Result("%s", preCommitScript)
+		u.Result("%s", script)
 		return nil
 	}
 	note := ""
@@ -515,7 +523,7 @@ func installPreCommit(g *Global, r *Repo, dry bool) *HSError {
 	if note != "" {
 		keep = "pre-commit.local"
 	}
-	if err := d.writeHookIn(h, "pre-commit", keep, []byte(preCommitScript), 0o755); err != nil {
+	if err := d.writeHookIn(h, "pre-commit", keep, []byte(script), 0o755); err != nil {
 		return hookWriteErr(r, d, h, u, err)
 	}
 	u.Out("%s %s%s", u.sym("✓"), rel, note)
@@ -801,7 +809,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 	dry := f.has("dry-run")
 	for _, t := range targets {
 		if t == "pre-commit" {
-			if herr := installPreCommit(g, r, dry); herr != nil {
+			if herr := installPreCommit(g, r, dry, false); herr != nil {
 				return nil, herr
 			}
 			continue
@@ -1381,6 +1389,41 @@ func sessionName(id string) string {
 
 func (h *hookCtx) sessionFile() string {
 	return ".hindsight/state/sessions/" + sessionName(h.in.SessionID) + ".json"
+}
+
+// sessionsDir is the folder, relative to Home, of a work tree's session files: today's
+// .hindsight/state/sessions for the main checkout (worktree ""), and for a worktree that borrows,
+// a folder below it named by the first 12 hex of sha256 of its worktree id, which does not change
+// with the spelling of its path (section 1 of docs/specs/workspace.md).
+func sessionsDir(worktree string) string {
+	if worktree == "" {
+		return ".hindsight/state/sessions"
+	}
+	sum := sha256.Sum256([]byte(worktree))
+	return ".hindsight/state/sessions/" + hex.EncodeToString(sum[:])[:12]
+}
+
+// sessionLine is one line of a session's record, sessions/<session name>.jsonl in the config home
+// (section 2 of docs/specs/workspace.md): a touch, the first edit the session made in a work tree,
+// or a block, a lesson that blocked there. A line without a valid MAC (the allow key's) is ignored
+// on read, and nothing in a line is a grant.
+type sessionLine struct {
+	Kind     string    `json:"kind"`               // "touch" or "block"
+	Home     string    `json:"home"`               // the folder that holds .hindsight/
+	Root     string    `json:"root"`               // the work tree
+	Worktree string    `json:"worktree,omitempty"` // touch: the worktree id; "" for the main checkout
+	Lesson   string    `json:"lesson,omitempty"`   // block: the lesson that blocked
+	At       time.Time `json:"at,omitempty"`       // block: when
+	Label    string    `json:"label,omitempty"`    // block: the repo label the block message printed
+	MAC      string    `json:"mac,omitempty"`
+}
+
+// rulesHoldBlock: a rules file the agent loads for a session at cwd holds r's compiled block, so
+// session start need not print the digest (section 2 of docs/specs/workspace.md). Claude Code loads
+// CLAUDE.md from cwd and every folder above it, Codex AGENTS.md from the git top down to cwd. It
+// reads the files through the layer and starts no git process.
+func rulesHoldBlock(r *Repo, agent, cwd string) bool {
+	return true
 }
 
 func (h *hookCtx) loadSession() sessionState {

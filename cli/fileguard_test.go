@@ -67,9 +67,10 @@ func guardExempt(file string) bool {
 	return strings.HasPrefix(file, "repofile") || file == "home.go" || file == "home_hstest.go"
 }
 
-// guardWhole: files named whole: piece 1c's fill, cleanup and lock code, and the memory guard.
+// guardWhole: files named whole: piece 1c's fill, cleanup and lock code, the memory guard, and the
+// parent walk and terminal group of the trust question (docs/specs/workspace.md section 10).
 func guardWhole(file string) bool {
-	return strings.HasPrefix(file, "fill") || file == "cancel.go" || strings.HasPrefix(file, "memwatch_")
+	return strings.HasPrefix(file, "fill") || file == "cancel.go" || strings.HasPrefix(file, "memwatch_") || strings.HasPrefix(file, "procparent_")
 }
 
 // guardNamed are the functions that touch files outside the layer, by file and function
@@ -84,8 +85,8 @@ var guardNamed = map[string][]string{
 	"repo.go": {"resolveLink", "realPath"},
 	// runCommand hands the fill's lock (an *os.File) to the command it starts.
 	"check.go": {"runCommand"},
-	// isTTY stats stdio.
-	"ui.go": {"isTTY"},
+	// isTTY stats stdio. askTrust asks the trust question on /dev/tty.
+	"ui.go": {"isTTY", "UI.askTrust"},
 	// hooksFolder is piece 1b's hooks folder check. runningBinary resolves the hs binary's path.
 	"hooks.go": {"allowKey", "lockedFile", "hooksFolder", "runningBinary"},
 }
@@ -96,25 +97,29 @@ var guardCalls = map[string][]string{
 		"repoDir.writeIn", "repoDir.appendIn", "repoDir.withLog", "repoDir.removeIn", "repoDir.mkdirIn", "repoDir.readHookIn",
 		"repoDir.resolveHookIn", "repoDir.writeHookIn", "repoDir.removeHookIn", "repoDir.renameHookIn", "hooksDirOf", "refusalErr",
 		"reasonOpen", "reasonOver", "homePath", "readHome", "writeHome", "removeHome", "statHome", "openOutside", "appendOutside",
-		"statOutside", "systemLink"},
-	"home.go":            {"homeDir"},
-	"gitrepo.go":         {"findRepo", "isLink", "sameFile", "within"},
-	"repo.go":            {"resolveLink", "realPath"},
-	"hooks.go":           {"allowKey", "lockedFile", "hooksFolder", "runningBinary"},
-	"check.go":           {"runCommand"},
-	"ui.go":              {"isTTY"},
-	"gitx.go":            {"checkIndexFile", "configOutside", "defaultGitCandidates", "gitPathCheck", "gitRepo.usable"},
-	"memwatch_darwin.go": {"procMemory"},
-	"memwatch_linux.go":  {"procMemory"},
-	"memwatch_other.go":  {"procMemory"},
-	"cancel.go":          {"cancelAll", "cancelled", "endCommand", "killGroups", "startCommand", "stdioBroken"},
-	"fill.go":            {"errnoText", "fillMachine", "fillMissing", "fillRefused", "fillTree"},
-	"fill_clean.go":      {"commandLock"},
-	"fill_limits.go":     {"awaitHandler", "stopIfSignalled", "watchSignals"},
-	"fill_sys_darwin.go": {"deathSignal"},
-	"fill_sys_linux.go":  {"deathSignal"},
-	"fill_sys_other.go":  {"deathSignal"},
-	"fill_write.go":      {"foldName", "likeGit", "treeListErr"},
+		"statOutside", "systemLink", "Repo.homeFiles", "rootFiles", "repoDir.createIn", "findHome", "scanRepos", "lessonCount",
+		"appendHome", "listHome"},
+	"home.go":              {"homeDir"},
+	"gitrepo.go":           {"findRepo", "isLink", "sameFile", "within"},
+	"repo.go":              {"resolveLink", "realPath"},
+	"hooks.go":             {"allowKey", "lockedFile", "hooksFolder", "runningBinary"},
+	"check.go":             {"runCommand"},
+	"ui.go":                {"isTTY", "UI.askTrust"},
+	"gitx.go":              {"checkIndexFile", "configOutside", "defaultGitCandidates", "gitPathCheck", "gitRepo.usable"},
+	"memwatch_darwin.go":   {"procMemory"},
+	"memwatch_linux.go":    {"procMemory"},
+	"memwatch_other.go":    {"procMemory"},
+	"procparent_darwin.go": {"agentParent", "tcgetpgrp"},
+	"procparent_linux.go":  {"agentParent", "tcgetpgrp"},
+	"procparent_other.go":  {"agentParent", "tcgetpgrp"},
+	"cancel.go":            {"cancelAll", "cancelled", "endCommand", "killGroups", "startCommand", "stdioBroken"},
+	"fill.go":              {"errnoText", "fillMachine", "fillMissing", "fillRefused", "fillTree"},
+	"fill_clean.go":        {"commandLock"},
+	"fill_limits.go":       {"awaitHandler", "stopIfSignalled", "watchSignals"},
+	"fill_sys_darwin.go":   {"deathSignal"},
+	"fill_sys_linux.go":    {"deathSignal"},
+	"fill_sys_other.go":    {"deathSignal"},
+	"fill_write.go":        {"foldName", "likeGit", "treeListErr"},
 }
 
 // guardUsed are the guarded members the last scan saw in use.

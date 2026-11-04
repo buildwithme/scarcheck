@@ -406,6 +406,11 @@ func commandEnv(environ []string, f *fill) []string {
 
 // --- hs check ---
 
+// skipUnsetFlag is hs check --staged --skip-unset (section 7 of docs/specs/workspace.md): a repo
+// with no home skips its checks with one line instead of HS003. Only its name so far: cmdCheck
+// does not take it yet, so it is still an unknown flag.
+const skipUnsetFlag = "skip-unset"
+
 func cmdCheck(g *Global, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{"staged": false, "all": false, "base": true, "lesson": true,
 		"ci": false, "format": true, "timeout": true, "fix": false, "allow-skip": false})

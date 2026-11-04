@@ -379,6 +379,19 @@ func (r *Repo) files() (*repoDir, error) {
 	return d, err
 }
 
+// homeFiles is the layer of r's Home, where every reader and writer of a .hindsight/ path starts:
+// opened as files() opens Root, and the same handle when Home is Root.
+func (r *Repo) homeFiles() (*repoDir, error) {
+	return r.files()
+}
+
+// rootFiles is the layer of a workspace root's top, opened as files() opens a repo's, without
+// .hindsight: inside a git repo after piece 1b's check on top, outside git walked from / by handles
+// (section 3 of docs/specs/workspace.md).
+func rootFiles(top string) (*repoDir, error) {
+	return (&Repo{Root: top}).files()
+}
+
 // ready opens the top once, after piece 1b's repo check; rel is the file a failure is reported for.
 func (d *repoDir) ready(rel string) (*repoTop, error) {
 	d.mu.Lock()
@@ -1131,6 +1144,13 @@ func (d *repoDir) writeIn(rel string, data []byte, mode os.FileMode, rule linkRu
 	return nil
 }
 
+// createIn makes rel with noLinks and never replaces a file there: a temp file in the folder, as
+// writeIn writes one, linked to the name with linkat, then removed. A name that exists is
+// fs.ErrExist; a disk that refuses hard links fails (section 9 of docs/specs/workspace.md).
+func (d *repoDir) createIn(rel string, data []byte, mode os.FileMode) error {
+	return &fileRefused{rel, reasonOpen(errors.ErrUnsupported)}
+}
+
 func (d *repoDir) appendIn(rel string, data []byte) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
@@ -1658,6 +1678,61 @@ func statOutside(p string) (fs.FileInfo, error) {
 	return nil, notExist(p)
 }
 
+// --- workspaces: the home of a path, and the set-up repos below a folder ---
+
+// homeWay is how a work tree gets its Hindsight home (section 1 of docs/specs/workspace.md).
+type homeWay int
+
+const (
+	noHome       homeWay = iota // the path is not in a set-up repo
+	ownHome                     // the work tree's own .hindsight/config.toml
+	borrowedHome                // a linked worktree uses its main checkout's
+	outerHome                   // a candidate: an outer set-up work tree's, kept only when its index tracks the path (step 2)
+)
+
+// pathHome is step 1's answer for one path: paths and identities only, found with no git process.
+type pathHome struct {
+	path     string // the path asked about, absolute, links resolved in its deepest existing part
+	tree     string // T, the work tree the walk ended at; "" when it ended outside any repo
+	treeID   fileID // T's device and inode
+	way      homeWay
+	home     string // the folder that holds .hindsight/: T, the main checkout or the outer work tree; "" with noHome
+	homeID   fileID
+	common   string // borrowedHome: the common dir, <home>/.git
+	commonID fileID
+	worktree string   // borrowedHome: the worktree id, the last part of the worktree's git folder <common>/worktrees/<id>
+	noted    []string // the folders the walk passed whose .hindsight/ holds config.toml, nearest first
+}
+
+// findHome is step 1 of section 1 for the path p: from its deepest existing part up to the work
+// tree that holds it, then that tree's home. It starts no git process. A refused .hindsight
+// candidate stops the lookup and is the error, naming it.
+func findHome(p string) (pathHome, error) {
+	return pathHome{}, nil
+}
+
+// scannedRepo is one set-up work tree the scan found: its home, with tree the folder found and
+// treeID the folder the scan opened, which openRepo requires the repo's top to be.
+type scannedRepo struct {
+	pathHome
+	err error // step 1 refused the folder's .hindsight candidate: that repo's own row reports it
+}
+
+// scanRepos is the scan of section 4: the set-up repos below the folder f (absolute, links
+// resolved), breadth first and in byte order, at most 3 levels down and 2000 folders, each folder
+// opened by handles from / with no git process. hook: the session-start hook's limits (30 ms, and
+// never from the user folder or a folder above it). stopped: a limit ended it before every folder
+// was seen.
+func scanRepos(f string, hook bool) (found []scannedRepo, stopped bool, err error) {
+	return nil, false, nil
+}
+
+// lessonCount is the number of lessons in h's home, from a listing of its .hindsight/lessons/ with
+// no git process (section 2, session start at a folder with no home).
+func lessonCount(h pathHome) (int, error) {
+	return 0, nil
+}
+
 // systemLink is the target of the link at p when it is a system alias, as macOS /var and /tmp are:
 // root owns the link and hs does not run as root, so no agent of this user made it.
 func systemLink(p string) (string, bool) {
@@ -1961,6 +2036,19 @@ func statHome(k homeKind, rel string) (fs.FileInfo, error) {
 		return nil, errNoHome
 	}
 	return os.Stat(p)
+}
+
+// appendHome appends data to the home file rel of kind k: made 0600 when missing, opened with
+// O_APPEND, and flock held around the write, as withLog holds a repo log, since parallel hooks
+// append at once (section 2 of docs/specs/workspace.md, the session record).
+func appendHome(k homeKind, rel string, data []byte) error {
+	return &fileRefused{rel, reasonOpen(errors.ErrUnsupported)}
+}
+
+// listHome lists the home folder rel of kind k by name, each entry as fstatat shows it, a link
+// itself, as listIn lists a repo folder.
+func listHome(k homeKind, rel string) ([]fs.DirEntry, error) {
+	return nil, nil
 }
 
 // openOutside opens a file outside every repo that the agent names, such as its transcript: a

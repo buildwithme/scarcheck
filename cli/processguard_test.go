@@ -79,9 +79,23 @@ var runsOnce = map[string]struct {
 
 // The raw system calls hs makes: syscall.SYS_ names, and macOS numbers Go's syscall package has no name for.
 var (
-	allowedSysNames  = []string{"FCNTL", "POLL", "PPOLL", "OPENAT", "UNLINKAT", "FSTATAT", "NEWFSTATAT", "FCHMODAT", "WAITID", "SETATTRLISTAT", "READLINKAT"}
-	allowedSysDarwin = map[int64]string{173: "waitid", 336: "proc_info", 463: "openat", 465: "renameat", 467: "fchmodat", 470: "fstatat64", 472: "unlinkat", 473: "readlinkat", 475: "mkdirat", 524: "setattrlistat"}
+	allowedSysNames  = []string{"FCNTL", "POLL", "PPOLL", "OPENAT", "UNLINKAT", "FSTATAT", "NEWFSTATAT", "FCHMODAT", "WAITID", "SETATTRLISTAT", "READLINKAT", "LINKAT"}
+	allowedSysDarwin = map[int64]string{173: "waitid", 202: "sysctl", 336: "proc_info", 463: "openat", 465: "renameat", 467: "fchmodat", 470: "fstatat64", 471: "linkat", 472: "unlinkat", 473: "readlinkat", 475: "mkdirat", 524: "setattrlistat"}
 )
+
+// onlySys are syscall.SYS_ names only the functions named may use, each as the number of a raw
+// system call whose second argument is the one request named (syscall.<request>, in a uintptr
+// conversion or not). The trust question reads the terminal's foreground group with ioctl, and no
+// other ioctl runs: TIOCSTI, say, types into the terminal.
+var onlySys = map[string]struct {
+	in      []string // "file:function"
+	request string
+}{"IOCTL": {[]string{"procparent_darwin.go:tcgetpgrp", "procparent_linux.go:tcgetpgrp"}, "TIOCGPGRP"}}
+
+func onlySysMsg(where, name string) string {
+	o := onlySys[name]
+	return where + " uses syscall.SYS_" + name + ", which only " + strings.Join(o.in, " and ") + " may use, with syscall." + o.request + " as the request"
+}
 
 // rawSyscall matches the syscall package's functions that take a system call number.
 var rawSyscall = regexp.MustCompile(`^(Raw|AllThreads)?Syscall(\d*|N|NoError)$`)
@@ -895,6 +909,30 @@ func sysNumber(gf *guardFile, arg ast.Expr, sysOK map[string]bool) bool {
 	return false
 }
 
+// onlySysCall: n, syscall.SYS_<name>, is the number of a raw system call in a function onlySys
+// names for it, with its request as the call's second argument.
+func onlySysCall(gf *guardFile, where, name string, n *ast.SelectorExpr, parents []ast.Node) bool {
+	o := onlySys[name]
+	if !slices.Contains(o.in, where) || len(parents) == 0 {
+		return false
+	}
+	call, ok := parents[len(parents)-1].(*ast.CallExpr)
+	if !ok || len(call.Args) < 3 || call.Args[0] != ast.Expr(n) {
+		return false
+	}
+	if f, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); !ok || importOf(gf, f.X) != "syscall" || !rawSyscall.MatchString(f.Sel.Name) {
+		return false
+	}
+	req := ast.Unparen(call.Args[2])
+	if c, ok := req.(*ast.CallExpr); ok && len(c.Args) == 1 {
+		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && id.Name == "uintptr" && id.Obj == nil {
+			req = ast.Unparen(c.Args[0])
+		}
+	}
+	s, ok := req.(*ast.SelectorExpr)
+	return ok && importOf(gf, s.X) == "syscall" && s.Sel.Name == o.request
+}
+
 func checkDecl(d guardDecl, pkg *guardPkg) []string {
 	gf := d.gf
 	rel, base := gf.rel, path.Base(gf.rel)
@@ -966,7 +1004,12 @@ func checkDecl(d guardDecl, pkg *guardPkg) []string {
 			case p == "" && slices.Contains(useNo, sel) && !written[n]:
 				bad = append(bad, where+" uses ."+sel)
 			case p == "syscall" && strings.HasPrefix(sel, "SYS_"):
-				if !slices.Contains(allowedSysNames, strings.TrimPrefix(sel, "SYS_")) {
+				switch name := strings.TrimPrefix(sel, "SYS_"); {
+				case onlySys[name].request != "":
+					if !onlySysCall(gf, where, name, n, parents) {
+						bad = append(bad, onlySysMsg(where, name))
+					}
+				case !slices.Contains(allowedSysNames, name):
 					bad = append(bad, sysNameMsg(where, sel))
 				}
 			case p == "syscall" && rawSyscall.MatchString(sel):
@@ -1177,6 +1220,10 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		"func startGitBatchUntil() error {\n\tcmd := gitCommand(nil, \"git\", nil)\n\treturn cmd.Start()\n}\n"
 	gitx := func(extra string) string { return fmt.Sprintf(gitxSrc, extra) }
 	raw := func(file, fn string) string { return rawSysMsg(file+":planted", fn) }
+	tcgetpgrp := func(body string) string {
+		return "func tcgetpgrp(fd uintptr) (int, error) {\n\t" + body + "\n\treturn 0, nil\n}\n"
+	}
+	ioctlMsg := func(where string) string { return onlySysMsg(where, "IOCTL") }
 	const hh = "package main\ntype hh struct{}\nfunc (hh) run() { runGit(\"x\") }\n"
 	const lister = "func plantedList(run func(string, ...string) ([]byte, error)) { run(\"x\") }\n"
 	rows := []planted{
@@ -1389,6 +1436,15 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		{map[string]string{"a_darwin.go": "package main\nconst sysY = 463\n", "a_linux.go": "package main\nconst sysY = 221\n", "b_darwin.go": sysFile + "func planted() { syscall.Syscall(sysY, 0, 0, 0) }\n"}, raw("b_darwin.go", "Syscall")},
 		{map[string]string{"a_darwin_arm64.go": "package main\nconst sysY = 463\n", "a_darwin_amd64.go": "package main\nconst sysY = 59\n", "b_darwin.go": sysFile + "func planted() { syscall.Syscall(sysY, 0, 0, 0) }\n"}, raw("b_darwin.go", "Syscall")},
 		one("+gitx.go", "func planted() { syscall.Syscall(59, 0, 0, 0) }\n", raw("gitx.go", "Syscall")),
+		// ioctl: only tcgetpgrp, and only TIOCGPGRP.
+		one("procparent_linux.go", sysFile+tcgetpgrp("syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCGPGRP), 0)")),
+		one("procparent_darwin.go", sysFile+tcgetpgrp("syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCGPGRP, 0)")),
+		one("procparent_linux.go", sysFile+tcgetpgrp("syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCSTI), 0)"), ioctlMsg("procparent_linux.go:tcgetpgrp")),
+		one("procparent_linux.go", sysFile+tcgetpgrp("r := syscall.TIOCGPGRP; syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(r), 0)"), ioctlMsg("procparent_linux.go:tcgetpgrp")),
+		one("procparent_linux.go", sysFile+tcgetpgrp("_ = syscall.SYS_IOCTL"), ioctlMsg("procparent_linux.go:tcgetpgrp")),
+		one("procparent_other.go", sysFile+tcgetpgrp("syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCGPGRP), 0)"), ioctlMsg("procparent_other.go:tcgetpgrp")),
+		one("+procparent_linux.go", "func planted() { syscall.Syscall(syscall.SYS_IOCTL, 0, uintptr(syscall.TIOCGPGRP), 0) }\n", ioctlMsg("procparent_linux.go:planted")),
+		one("+check.go", "func planted() { syscall.Syscall(syscall.SYS_IOCTL, 0, uintptr(syscall.TIOCGPGRP), 0) }\n", ioctlMsg("check.go:planted")),
 	}
 	// Every helper that reaches git or a command is off limits to the fill.
 	for _, name := range []string{"git", "runGit", "runCommand", "startCommand", "endCommand", "openBrowser", "sshHostName", "commitTree", "indexTree",

@@ -1094,7 +1094,7 @@ func TestPreCommitReadsTheIndexGitCommits(t *testing.T) {
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "hs init")
 	gitDir := filepath.Join(tr.root, ".git")
-	writeScript(t, filepath.Join(gitDir, "hooks", "pre-commit"), strings.TrimPrefix(preCommitScript, "#!/bin/sh\n"))
+	writeScript(t, filepath.Join(gitDir, "hooks", "pre-commit"), strings.TrimPrefix(preCommitScript(false), "#!/bin/sh\n"))
 
 	commit := func(dir string, env []string, args ...string) (string, error) {
 		cmd := exec.Command("git", append([]string{"commit"}, args...)...)
@@ -1206,7 +1206,7 @@ func TestGitRefusals(t *testing.T) {
 		{"symbolic-ref", "HEAD", "refs/heads/x"}, {"merge-base", "--output=" + out, "HEAD"}, {"ls-tree", "--output=" + out, "HEAD"},
 		{"rev-parse", "--verify", "-q", "HEAD\nx"}, {"cat-file", "--batch"},
 		{"diff", "--name-only", "sub/../../a", "sub/../../b"}, {"diff", "--name-only", "./a", "./b"}, {"diff", "HEAD"},
-		{"cat-file", "HEAD"}, {"version", "HEAD"},
+		{"cat-file", "HEAD"}, {"version", "HEAD"}, {"check-ignore", "--stdin"}, {"check-ignore", "-q", ".claude/settings.local.json"},
 	} {
 		if _, err := runGit(dir, args...); err == nil {
 			t.Errorf("runner allowed %q", args)
@@ -1232,6 +1232,7 @@ func TestGitRefusals(t *testing.T) {
 		{"rev-parse", "--verify", "-q", "a+b#c,d"}, {"status", "--porcelain", "--", "--output=x"},
 		{"config", "--get-all", "remote.origin.url"}, repoConfigArgs, {"symbolic-ref", "--quiet", "HEAD"},
 		{"log", "--format=%H", "main..HEAD"}, {"cat-file", "--batch"}, {"version"},
+		{"check-ignore", "-q", "--", ".claude/settings.local.json"}, {"check-ignore", "-q", "--", ".hindsight/config.toml"},
 	} {
 		if err := gitAllowed(args); err != nil {
 			t.Errorf("runner refused %q: %v", args, err)

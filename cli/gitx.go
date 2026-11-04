@@ -632,6 +632,7 @@ var gitOptions = map[string][]string{
 	"symbolic-ref": {"--quiet"},
 	"config":       {"--get", "--get-all", "--get-regexp", "--list", "-z", "--show-scope", "--show-origin", "--includes"},
 	"cat-file":     {"--batch"},
+	"check-ignore": {"-q"},
 	"version":      nil,
 }
 
