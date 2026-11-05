@@ -1015,8 +1015,16 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 // with no home is scanned, and a file with no home is skipped. ok false: not a root, or nothing
 // to check, so the caller gives today's error.
 func checkRoot(g *Global, f *flags, format string) (any, *HSError, bool) {
-	if h, err := findHome(g.dir); err != nil || h.way != noHome {
+	h, err := findHome(g.dir)
+	if err != nil || h.way != noHome && h.way != outerHome {
 		return nil, nil, false
+	}
+	if h.way == outerHome {
+		// Step 2 decides an outer candidate: an outer index that does not track the folder (HS003)
+		// leaves it with no home.
+		if _, herr := openRepo(g.dir); herr == nil || herr.Code != "HS003" {
+			return nil, nil, false
+		}
 	}
 	root, err := resolveLink(g.dir)
 	if err != nil {
@@ -1160,6 +1168,7 @@ func checkRoot(g *Global, f *flags, format string) (any, *HSError, bool) {
 			sk = append(sk, skippedFile{s, "in no set-up repo"})
 		}
 		data["skipped_files"] = sk
+		totals["skipped_files"] += len(sk)
 	}
 	summary := []string{plural(len(trees), "repo", "repos") + " checked"}
 	if failed > 0 {
@@ -1823,15 +1832,38 @@ const (
 	unreadableStep = "a process Hindsight cannot read"
 )
 
+// statParent reads the short name and parent of a Linux /proc/<pid>/stat,
+// "<pid> (<comm>) <state> <ppid> ...", where comm may hold blanks and parentheses. ok false: the
+// step cannot be read. A parent 0 is one outside the pid namespace (a docker exec shell).
+func statParent(s string) (name string, ppid int, ok bool) {
+	i, j := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+	if i < 0 || j < i {
+		return "", 0, false
+	}
+	name, f := s[i+1:j], strings.Fields(s[j+1:])
+	if len(f) < 2 || name == "" {
+		return "", 0, false
+	}
+	if ppid, err := strconv.Atoi(f[1]); err == nil && ppid >= 0 {
+		return name, ppid, true
+	}
+	return "", 0, false
+}
+
 // agentProcess: a process with this short name, executable path and arguments is an agent's.
 // The Claude Code CLI's native install runs ~/.local/share/claude/versions/<version>, whose short
-// name is the version; the npm install runs node with the package's script as an argument.
+// name is the version, started through the link ~/.local/bin/claude: macOS then gives the link's
+// path, and argv[0] is claude, both judged as text (the link is not followed). The npm install
+// runs node with the package's script as an argument.
 func agentProcess(name, exe string, args []string) bool {
 	switch name {
 	case "claude", "Claude", "codex":
 		return true
 	}
 	parts := strings.Split(exe, "/")
+	if parts[len(parts)-1] == "claude" || len(args) > 0 && args[0][strings.LastIndexByte(args[0], '/')+1:] == "claude" {
+		return true
+	}
 	for i, p := range parts {
 		if p == "Claude.app" || p == "claude" && i+1 < len(parts) && parts[i+1] == "versions" {
 			return true

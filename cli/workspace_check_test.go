@@ -162,6 +162,13 @@ func TestWorkspaceCheckAtTheRoot(t *testing.T) {
 	if code != 3 || !strings.Contains(out, "1 file skipped (in no set-up repo): README.md") || !strings.Contains(out, "HS003 · exit 3") {
 		t.Errorf("hs check README.md at the root: exit %d, want the skip line and HS003\n%s", code, out)
 	}
+	// data.totals.skipped_files counts the root's own skipped files with the repos'.
+	env, code = wsJSON(t, ws, "check", "README.md", "b/b.js")
+	data, _ = env["data"].(map[string]any)
+	sk, _ := data["skipped_files"].([]any)
+	if tot, _ := data["totals"].(map[string]any); code != 0 || len(sk) != 1 || tot["skipped_files"] != float64(1) {
+		t.Errorf("hs check README.md b/b.js --json: exit %d, skipped_files %v, totals %v, want 0, README.md, 1", code, sk, data["totals"])
+	}
 
 	// --staged, --ci and CI=1 work in one repo only: today's error at the root.
 	for _, c := range []struct {
@@ -285,6 +292,34 @@ func TestWorkspaceCheckLearnFromTheRoot(t *testing.T) {
 	}
 }
 
+// A root inside a set-up repo whose index does not track it: step 1 finds the outer candidate,
+// step 2 rejects it, so the folder has no home and hs check and hs learn take the root path.
+func TestWorkspaceCheckRootBelowAnOuterRepo(t *testing.T) {
+	f := newFixture(t)
+	noAgent(t)
+	o := filepath.Join(wsTemp(t), "o")
+	f.repo(o, setUp(nil)) // committed before ws exists: o's index does not track ws
+	ws := filepath.Join(o, "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n"})
+	app := filepath.Join(ws, "app")
+	fix := fixRepo(t, f, app, map[string]string{".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
+	if h, err := findHome(ws); err != nil || h.way != outerHome || h.home != o {
+		t.Fatalf("control: step 1 at ws = %+v, %v, want the outer candidate o", h, err)
+	}
+
+	putFile(t, filepath.Join(app, "b.js"), "import x from \"moment\"\n")
+	out, code := wsRun(t, ws, "check")
+	if code != 1 || !strings.HasPrefix(out, "app\n") || !strings.Contains(out, "1 repeat in 1 repo · 1 repo checked") {
+		t.Errorf("hs check at a root below an outer repo: exit %d, want 1 with app's block\n%s", code, out)
+	}
+	os.Remove(filepath.Join(app, "b.js"))
+
+	out, code = wsRun(t, ws, "--no-input", "learn", "--from-commit", fix, "--rule", "Use dayjs.", "--check", `grep:from "moment"`, "--yes")
+	if code != 0 || !strings.Contains(out, "✓ Found "+fix[:7]+" in app\n") || !slices.Contains(lessonEntries(t, app), "L-002.md") {
+		t.Errorf("hs learn at a root below an outer repo: exit %d, want the Found line and L-002 in app\n%s", code, out)
+	}
+}
+
 // Check 11, the learn part: a candidate is learned in the work tree it came from.
 func TestWorkspaceCheckCandidatesPerWorktree(t *testing.T) {
 	f := newFixture(t)
@@ -324,6 +359,33 @@ func TestWorkspaceCheckCandidatesPerWorktree(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "wtsessio, turn 1") || !strings.Contains(out, "L-002 verified") || !slices.Contains(lessonEntries(t, m), "L-002.md") {
 		t.Errorf("no id in the worktree takes the worktree's candidate, saved in the main checkout: exit %d\n%s", code, out)
 	}
+
+	// A Fix line quotes what a candidate holds, so pasting it runs nothing in it; text visible
+	// would escape gets no runnable line. m-2's correction has no fix commit after it yet.
+	cands, err := os.OpenFile(filepath.Join(m, ".hindsight", "state", "candidates.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []Candidate{
+		{ID: "wt-2; echo x", Agent: "claude-code", Session: "wtsession", Turn: 2, Text: "no, use dayjs", At: at, Tree: id},
+		{ID: "wt-3\u200b", Agent: "claude-code", Session: "wtsession", Turn: 3, Text: "no, use dayjs", At: at, Tree: id},
+		{ID: "m-2", Agent: "claude-code", Session: "s;echo x", Turn: 1, Text: "no, use dayjs", At: time.Now().Add(time.Hour).UTC()},
+	} {
+		j, _ := json.Marshal(c)
+		cands.Write(append(j, '\n'))
+	}
+	cands.Close()
+	for _, c := range []struct{ id, code, fix string }{
+		{"wt-2; echo x", "HS070", "cd to that work tree, then hs learn --from-session 'wt-2; echo x'"},
+		{"wt-3\u200b", "HS070", `cd to that work tree, then hs learn --from-session <id>, where <id> is wt-3\u200b`},
+		{"m-2", "HS014", "Commit the fix, then run hs learn --from-session 's;echo x' again"},
+	} {
+		env, _ := wsJSON(t, m, append(learn[1:], c.id)...)
+		e, _ := env["error"].(map[string]any)
+		if fix, _ := e["fix"].([]any); errOf(env) != c.code || len(fix) != 1 || fix[0] != c.fix {
+			t.Errorf("candidate %q: %v, want %s with the Fix line %s", c.id, e, c.code, c.fix)
+		}
+	}
 }
 
 // Check 15: hs init --local, outside and inside a workspace, its refusals, and in worktrees.
@@ -361,6 +423,18 @@ func TestWorkspaceCheckInitLocal(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(solo, ".claude", "settings.json")); err == nil {
 		t.Error("hs init --local wrote .claude/settings.json")
 	}
+	// No agent detected: the fallback targets hold Codex, but no line says its hooks were left out.
+	none := filepath.Join(tmp, "none")
+	f.repo(none, map[string]string{"README.md": "x\n"})
+	exclude(none)
+	if _, names := detectAgents(none); len(names) != 0 {
+		t.Fatalf("control: detectAgents finds %v in a repo with no agent files", names)
+	}
+	out, code = wsRun(t, none, init...)
+	if code != 0 || !strings.Contains(out, "none found, using Claude Code and Codex") || strings.Contains(out, "Codex hooks") ||
+		!strings.Contains(fileBytes(filepath.Join(none, ".claude", "settings.local.json")), "hs hook claude-code") {
+		t.Errorf("hs init --local with no agent detected: exit %d, want the local Claude Code hooks and no Codex line\n%s", code, out)
+	}
 
 	// Inside a workspace: the detected targets, which name the workspace's files.
 	ws := filepath.Join(tmp, "ws")
@@ -384,8 +458,10 @@ func TestWorkspaceCheckInitLocal(t *testing.T) {
 	open := filepath.Join(tmp, "open")
 	f.repo(open, map[string]string{"README.md": "x\n"})
 	env, code = wsJSON(t, open, init[1:]...)
-	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "HS001" ||
-		e["message"] != "git does not ignore .claude/settings.local.json here, so Hindsight would add a file your team sees" {
+	// The same error as hs hooks install claude-code --scope local gives there.
+	if e, _ := env["error"].(map[string]any); code != 1 || errOf(env) != "HS041" ||
+		e["message"] != "git does not ignore .claude/settings.local.json here, so Hindsight would add a file your team sees" ||
+		!slices.Equal(e["fix"].([]any), []any{"Add .claude/settings.local.json to .git/info/exclude, then run this again"}) {
 		t.Errorf("a settings file git does not ignore: exit %d, %v", code, env["error"])
 	}
 	if st := f.git(open, "status", "--porcelain", "--untracked-files=all", "--ignored"); st != "" || f.git(shared, "status", "--porcelain", "--untracked-files=all", "--ignored") != seen {
@@ -711,9 +787,8 @@ func TestWorkspaceCheckParentWalk(t *testing.T) {
 		}
 		t.Fatalf("process %d did not start sleeping", pid)
 	}
-	start := func(bin string, env []string, args ...string) int {
+	startCmd := func(c *exec.Cmd, env []string) int {
 		t.Helper()
-		c := exec.Command(bin, append(sleeper, args...)...)
 		// Its test home goes in the test's folder, which is removed once every process is gone.
 		c.Env = append(os.Environ(), append(env, "HS_WALK_SLEEP=1", "HS_WALK_READY="+ready, "TMPDIR="+tmp)...)
 		if err := c.Start(); err != nil {
@@ -722,6 +797,10 @@ func TestWorkspaceCheckParentWalk(t *testing.T) {
 		t.Cleanup(func() { c.Process.Kill(); c.Wait() })
 		waitReady(c.Process.Pid)
 		return c.Process.Pid
+	}
+	start := func(bin string, env []string, args ...string) int {
+		t.Helper()
+		return startCmd(exec.Command(bin, append(sleeper, args...)...), env)
 	}
 	walk := func(name string, pid int, want string) {
 		t.Helper()
@@ -734,6 +813,26 @@ func TestWorkspaceCheckParentWalk(t *testing.T) {
 	walk("the native installer's folder", start(as(filepath.Join(tmp, "claude", "versions", "9.9.999")), nil), "9.9.999")
 	walk("a Claude.app path", start(as(filepath.Join(tmp, "Claude.app", "Contents", "MacOS", "helper")), nil), "helper")
 	walk("an argument", start(as(filepath.Join(tmp, "b", "node")), nil, "/x/@anthropic-ai/claude-code/cli.js"), "node")
+	// The native install as it is started: through the link ~/.local/bin/claude to its version.
+	// macOS names the process by the link's target and gives the link's path; Linux gives the
+	// target's path and names it by the link. Either way the walk stops at this step, not at an
+	// agent further up.
+	link := filepath.Join(tmp, ".local", "bin", "claude")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(as(filepath.Join(tmp, ".local", "share", "claude", "versions", "9.9.998")), link); err != nil {
+		t.Fatal(err)
+	}
+	want := "9.9.998"
+	if runtime.GOOS == "linux" {
+		want = "claude"
+	}
+	walk("the native installer's link", start(link, nil), want)
+	// argv[0] alone: a process started by the name claude.
+	c := exec.Command(as(filepath.Join(tmp, "d", "9.9.997")), sleeper...)
+	c.Args[0] = "claude"
+	walk("argv[0]", startCmd(c, nil), "9.9.997")
 	// Up through a parent: a plain process whose parent's path names Claude.app.
 	pidFile := filepath.Join(tmp, "pid")
 	start(as(filepath.Join(tmp, "Claude.app", "plantparent")), []string{"HS_WALK_CHILD=" + as(filepath.Join(tmp, "c", "plainchild")), "HS_WALK_PID=" + pidFile})
@@ -757,6 +856,32 @@ func TestWorkspaceCheckParentWalk(t *testing.T) {
 	walk("a parent", child, "plantparent")
 	if agentProcess("sleep", "/bin/sleep", []string{"sleep", "30"}) || agentProcess("claude-helper", "/opt/claude/bin/x", []string{"x", "@anthropic-ai/other"}) {
 		t.Error("a plain process counts as an agent")
+	}
+	if agentProcess("2.1.280", "/Users/x/.local/bin/claudette", []string{"/Users/x/.local/bin/claude-x", "claude"}) {
+		t.Error("a path or argv[0] that only starts with claude, or a later argument claude, counts as an agent")
+	}
+}
+
+// The Linux walk reads each step's short name and parent from /proc/<pid>/stat. A readable parent
+// 0 (a docker exec shell, whose parent is outside the pid namespace) is no parent, so the walk
+// ends there with no agent, as at pid 1; only a stat that cannot be read counts as an agent.
+func TestWorkspaceCheckAgentProcStat(t *testing.T) {
+	for _, c := range []struct {
+		stat, name string
+		ppid       int
+		ok         bool
+	}{
+		{"42 (bash) S 0 42 42 34816 42 4194560\n", "bash", 0, true},
+		{"7 (a (b) c) S 3 7 7 0 -1\n", "a (b) c", 3, true},
+		{"42 () S 1 42\n", "", 0, false},
+		{"42 (bash) S\n", "", 0, false},
+		{"42 (bash) S x 42\n", "", 0, false},
+		{"42 (bash) S -1 42\n", "", 0, false},
+		{"42 bash S 1 42\n", "", 0, false},
+	} {
+		if name, ppid, ok := statParent(c.stat); name != c.name || ppid != c.ppid || ok != c.ok {
+			t.Errorf("statParent(%q) = %q, %d, %v, want %q, %d, %v", c.stat, name, ppid, ok, c.name, c.ppid, c.ok)
+		}
 	}
 }
 

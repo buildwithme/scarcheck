@@ -542,7 +542,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			}
 			return nil, &HSError{Code: "HS070", Exit: 2, Message: "This candidate came from " + where + "; run hs learn --from-session there",
 				Why: "Its fix commit is on that work tree's branch, and its edited files are that work tree's.",
-				Fix: []string{"cd to that work tree, then hs learn --from-session " + visible(cand.ID)}}
+				Fix: []string{sessionFix("cd to that work tree, then ", cand.ID, "")}}
 		}
 		u.Line("%s Correction  %s %s, turn %d: %q", u.sym("●"), agentName(cand.Agent), shortSession(cand.Session), cand.Turn, cand.Text)
 		sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session))
@@ -553,7 +553,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 				why = "Verification compares the commit before the fix with the fix, and\n" + visible(strings.TrimSpace(d[0][2:])) + " still has uncommitted changes."
 			}
 			return nil, &HSError{Code: "HS014", Exit: 1, Message: "The fix is not committed yet", Why: why,
-				Fix:  []string{"Commit the fix, then run hs learn --from-session " + shortSession(cand.Session) + " again"},
+				Fix:  []string{sessionFix("Commit the fix, then run ", shortSession(cand.Session), " again")},
 				Note: "The candidate is kept for 14 days"}
 		}
 		if full, herr = resolveCommit(r.Root, sha); herr != nil {
@@ -776,6 +776,17 @@ func reviewText(f *flags, name string) (string, *HSError) {
 	return v, nil
 }
 
+// sessionFix is a Fix line that runs hs learn --from-session arg between the plain texts before
+// and after, built as fixLine builds one: arg quoted with shQuote, the line shown through
+// visibleSource. An arg visible would escape gets no runnable line: <id> stands in, and the line
+// names the arg through visible.
+func sessionFix(before, arg, after string) string {
+	if visible(arg) != arg {
+		return before + "hs learn --from-session <id>" + after + ", where <id> is " + visible(arg)
+	}
+	return visibleSource(before + "hs learn --from-session " + shQuote(arg) + after)
+}
+
 // commitID is what --from-commit takes at a workspace root: a commit's sha, never a ref name.
 var commitID = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 
@@ -784,8 +795,15 @@ var commitID = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 // it is the repo, as with -C <repo>; --from-session keeps the folder's error.
 func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
 	h, err := findHome(g.dir)
-	if err != nil || h.way != noHome || learnsFromSession(f) {
+	if err != nil || h.way != noHome && h.way != outerHome || learnsFromSession(f) {
 		return openRepo(g.dir)
+	}
+	if h.way == outerHome {
+		// Step 2 decides an outer candidate: an outer index that does not track the folder (HS003)
+		// leaves it with no home.
+		if r, herr := openRepo(g.dir); herr == nil || herr.Code != "HS003" {
+			return r, herr
+		}
 	}
 	root, err := resolveLink(g.dir)
 	if err != nil {

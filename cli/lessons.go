@@ -402,6 +402,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	u.Out("%s %-12s %s · %s", u.sym("✓"), "Git repo", visible(tilde(root)), visible(branch))
 
 	var targets, names []string
+	assumed := false // no agent named or detected: the targets are the fallback list
 	if t := f.str("targets", ""); t != "" {
 		for _, n := range strings.Split(t, ",") {
 			n = strings.TrimSpace(n)
@@ -413,7 +414,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	} else {
 		targets, names = detectAgents(root)
 		if len(targets) == 0 {
-			targets, names = []string{"claude-code", "codex"}, []string{"none found, using Claude Code and Codex"}
+			targets, names, assumed = []string{"claude-code", "codex"}, []string{"none found, using Claude Code and Codex"}, true
 		}
 	}
 	if names == nil {
@@ -554,8 +555,11 @@ agent_allow = false
 		}
 		if local && slices.Contains(hooks, "codex") {
 			// Codex reads hooks from user-scope files only, which a local-only setup does not write.
+			// The line is for a Codex that was named or detected, not one the fallback list assumed.
 			hooks = slices.DeleteFunc(hooks, func(t string) bool { return t == "codex" })
-			u.Warn("Installed no Codex hooks: Codex reads them from your user folder, which --local does not change", "Install them yourself: hs hooks install codex")
+			if !assumed || f.str("hooks", "") != "" {
+				u.Warn("Installed no Codex hooks: Codex reads them from your user folder, which --local does not change", "Install them yourself: hs hooks install codex")
+			}
 		}
 		ok := f.has("yes") || f.str("hooks", "") != ""
 		if len(hooks) == 0 {
@@ -628,13 +632,7 @@ func localOnlyChecks(root string, hooks bool) *HSError {
 	if !hooks {
 		return nil
 	}
-	if _, err := git(root, "check-ignore", "-q", "--", ".claude/settings.local.json"); exitCode(err) == 1 {
-		return &HSError{Code: "HS001", Exit: 2, Message: "git does not ignore .claude/settings.local.json here, so Hindsight would add a file your team sees",
-			Why: "hs init --local puts the Claude Code hooks there.", Fix: []string{"Add .claude/settings.local.json to .git/info/exclude, then run this again"}}
-	} else if herr := gitHSError(err); herr != nil {
-		return herr
-	}
-	return nil
+	return checkIgnored(root) // the error hs hooks install claude-code --scope local gives
 }
 
 // initSeam is a test seam: called once hs init judged its targets, before its first write.
