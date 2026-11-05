@@ -3,14 +3,19 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/bits"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -623,32 +628,74 @@ func (w workTree) Read(p string) ([]byte, error) {
 type objTree struct {
 	root  string
 	files []string
-	blobs map[string]string // path -> object name
-	modes map[string]string // path -> git mode of every entry, in a check's tree, which follows its links; nil in a fill, which reads them raw
-	dirs  map[string]bool   // the folders modes implies, made at the first link
+	blobs map[string]string // path -> object name, in a tree made by hand (a fill, configAtHead), which reads them raw
+	// A check's tree (commitTree, indexTree) keeps every entry git listed, compactly, and follows its
+	// links: paths and ents by entry, in git's order, and each distinct object id once.
+	paths []string
+	ents  []treeEntry
+	order []int32 // the entries by path when git did not list them so; nil when it did
+	ids   []byte  // the distinct object ids, idLen bytes each, numbered by treeEntry.id
+	idLen int
 	batch *gitBatch
 	until time.Time // a replay fill's deadline for the batch reader; zero outside a fill
 	// Sizes first (check reads): git cat-file --batch-check answers each object's size once, and
 	// each link text is read once. onLink, when set, sees a link text's object and size before it
 	// is read, and can refuse the read.
 	check  *gitBatch
-	sizes  map[string]int64
-	links  map[string][]byte
-	onLink func(obj string, size int64) error
+	sizes  []int64 // by id, -1 not asked yet; nil before the first ask
+	links  map[int32][]byte
+	onLink func(id int32, size int64) error
 }
+
+// treeEntry is one entry of a check's tree; its path is the same index of objTree.paths.
+type treeEntry struct {
+	id   int32  // its object, by number in objTree.ids
+	mode uint32 // git's mode as a number
+}
+
+const (
+	modeLink      = 0o120000
+	modeSubmodule = 0o160000 // names a commit of another repo: like a folder, it holds no text
+)
 
 func (o *objTree) Files() ([]string, error) { return o.files, nil }
 
 // Read streams blobs through one long-lived `git cat-file --batch`. In a check's tree a link
 // entry is read as the entry it names.
 func (o *objTree) Read(p string) ([]byte, error) {
-	if o.modes != nil {
-		var err error
-		if p, err = o.resolve(p); err != nil {
-			return nil, err
-		}
+	if o.ents == nil {
+		return o.object(p)
 	}
-	return o.object(p)
+	i, err := o.resolve(p)
+	if err != nil {
+		return nil, err
+	}
+	return o.blob(o.hexID(o.ents[i].id))
+}
+
+// hexID is the object id numbered id, as git names it.
+func (o *objTree) hexID(id int32) string {
+	return hex.EncodeToString(o.ids[int(id)*o.idLen : int(id+1)*o.idLen])
+}
+
+// pathAt is the path of the entry at place k in path order.
+func (o *objTree) pathAt(k int) string {
+	if o.order != nil {
+		return o.paths[o.order[k]]
+	}
+	return o.paths[k]
+}
+
+// find is the entry with path p, the last one git listed when it listed p more than once.
+func (o *objTree) find(p string) (int, bool) {
+	k := sort.Search(len(o.paths), func(k int) bool { return o.pathAt(k) > p })
+	if k == 0 || o.pathAt(k-1) != p {
+		return 0, false
+	}
+	if o.order != nil {
+		return int(o.order[k-1]), true
+	}
+	return k - 1, true
 }
 
 // maxTreeLink is the longest link target a tree's link entry may hold: the longest the work tree's
@@ -660,8 +707,8 @@ const maxTreeLink = readlinkSize - 2
 // most 40 links, no part like .git. A path whose first part is exactly .hindsight, a folder, a
 // submodule or no entry at all is not a file (os.ErrNotExist or EISDIR, which a check does not
 // count); every other refusal is a fileRefused, which it counts.
-func (o *objTree) resolve(p string) (string, error) {
-	refuse := func(reason string) (string, error) { return "", &fileRefused{p, reason} }
+func (o *objTree) resolve(p string) (int, error) {
+	refuse := func(reason string) (int, error) { return 0, &fileRefused{p, reason} }
 	q := strings.Split(p, "/")
 	if len(q) > maxParts {
 		return refuse(reasonTooMany)
@@ -691,21 +738,21 @@ func (o *objTree) resolve(p string) (string, error) {
 			return refuse(reasonGit)
 		}
 		if len(done) == 0 && part == ".hindsight" {
-			return "", os.ErrNotExist // hs's own folder: skipped, as the work tree skips it
+			return 0, os.ErrNotExist // hs's own folder: skipped, as the work tree skips it
 		}
 		cur := path.Join(path.Join(done...), part)
-		mode, ok := o.modes[cur]
+		i, ok := o.find(cur)
 		switch {
-		case mode == "120000":
+		case ok && o.ents[i].mode == modeLink:
 			if links++; links > maxLinks {
 				return refuse(reasonTooMany)
 			}
-			b, err := o.linkText(cur)
+			b, err := o.linkText(i)
 			if errors.Is(err, errObjectTooBig) || err == nil && (len(b) == 0 || len(b) > maxTreeLink) {
 				return refuse(reasonBadLink)
 			}
 			if err != nil {
-				return "", err
+				return 0, err
 			}
 			if b[0] == '/' {
 				return refuse(reasonAbsLink)
@@ -713,8 +760,8 @@ func (o *objTree) resolve(p string) (string, error) {
 			if q = append(strings.Split(string(b), "/"), q...); len(q)+len(done) > maxParts {
 				return refuse(reasonTooMany)
 			}
-		case mode == "160000":
-			return "", os.ErrNotExist // a submodule names a commit of another repo: like a folder, it holds no text
+		case ok && o.ents[i].mode == modeSubmodule:
+			return 0, os.ErrNotExist
 		case ok:
 			done = append(done, part)
 			if slices.ContainsFunc(q, func(s string) bool { return s != "" && s != "." }) {
@@ -726,39 +773,37 @@ func (o *objTree) resolve(p string) (string, error) {
 			if slices.Contains(q, "..") {
 				return refuse(reasonBadLink) // as resolveLink: nothing to go up from
 			}
-			return "", os.ErrNotExist
+			return 0, os.ErrNotExist
 		}
 	}
-	r := path.Join(done...)
-	if _, ok := o.modes[r]; !ok {
-		return "", &fs.PathError{Op: "read", Path: p, Err: syscall.EISDIR} // the top or a folder
+	i, ok := o.find(path.Join(done...))
+	if !ok {
+		return 0, &fs.PathError{Op: "read", Path: p, Err: syscall.EISDIR} // the top or a folder
 	}
-	return r, nil
+	return i, nil
 }
 
-// isDir: some entry of the tree lies below p.
+// isDir: some entry of the tree lies below p. In path order those entries follow p+"/" at once.
 func (o *objTree) isDir(p string) bool {
-	if o.dirs == nil {
-		o.dirs = map[string]bool{}
-		for e := range o.modes {
-			for i := strings.LastIndexByte(e, '/'); i > 0; i = strings.LastIndexByte(e[:i], '/') {
-				if o.dirs[e[:i]] {
-					break
-				}
-				o.dirs[e[:i]] = true
-			}
-		}
-	}
-	return o.dirs[p]
+	dir := p + "/"
+	k := sort.Search(len(o.paths), func(k int) bool { return o.pathAt(k) >= dir })
+	return k < len(o.paths) && strings.HasPrefix(o.pathAt(k), dir)
 }
 
 // object reads the entry p's object as it is, a link's target text included.
 func (o *objTree) object(p string) ([]byte, error) {
-	obj, ok := o.blobs[p]
-	if !ok {
+	if o.ents == nil {
+		obj, ok := o.blobs[p]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return o.blob(obj)
+	}
+	i, ok := o.find(p)
+	if !ok || o.ents[i].mode == modeSubmodule {
 		return nil, os.ErrNotExist
 	}
-	return o.blob(obj)
+	return o.blob(o.hexID(o.ents[i].id))
 }
 
 // blob reads the object obj through the batch reader.
@@ -780,13 +825,16 @@ func (o *objTree) blob(obj string) ([]byte, error) {
 	return data, err
 }
 
-// size is the size of the object obj, asked once of git cat-file --batch-check.
-func (o *objTree) size(obj string) (int64, error) {
-	if n, ok := o.sizes[obj]; ok {
-		return n, nil
+// size is the size of the object numbered id, asked once of git cat-file --batch-check.
+func (o *objTree) size(id int32) (int64, error) {
+	if o.sizes == nil {
+		o.sizes = make([]int64, len(o.ids)/o.idLen)
+		for i := range o.sizes {
+			o.sizes[i] = -1
+		}
 	}
-	if !fullObjectID.MatchString(obj) {
-		return 0, fmt.Errorf("git cat-file --batch-check: \"%s\" is not a full object id", obj)
+	if n := o.sizes[id]; n >= 0 {
+		return n, nil
 	}
 	if o.check == nil {
 		b, err := startGitBatchUntil(o.root, o.until, "--batch-check")
@@ -795,7 +843,7 @@ func (o *objTree) size(obj string) (int64, error) {
 		}
 		o.check = b
 	}
-	n, err := o.check.ask(obj)
+	n, err := o.check.ask(o.hexID(id))
 	if o.check.broken {
 		o.check.close()
 		o.check = nil
@@ -803,40 +851,34 @@ func (o *objTree) size(obj string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if o.sizes == nil {
-		o.sizes = map[string]int64{}
-	}
-	o.sizes[obj] = n
+	o.sizes[id] = n
 	return n, nil
 }
 
-// linkText is the target text of the link entry p, read once per object, sizes first: an empty
+// linkText is the target text of the link entry i, read once per object, sizes first: an empty
 // one or one longer than maxTreeLink comes back empty, unread.
-func (o *objTree) linkText(p string) ([]byte, error) {
-	obj, ok := o.blobs[p]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	if b, ok := o.links[obj]; ok {
+func (o *objTree) linkText(i int) ([]byte, error) {
+	id := o.ents[i].id
+	if b, ok := o.links[id]; ok {
 		return b, nil
 	}
-	n, err := o.size(obj)
+	n, err := o.size(id)
 	if err != nil || n == 0 || n > maxTreeLink {
 		return nil, err
 	}
 	if o.onLink != nil {
-		if err := o.onLink(obj, n); err != nil {
+		if err := o.onLink(id, n); err != nil {
 			return nil, err
 		}
 	}
-	b, err := o.blob(obj)
+	b, err := o.blob(o.hexID(id))
 	if err != nil {
 		return nil, err
 	}
 	if o.links == nil {
-		o.links = map[string][]byte{}
+		o.links = map[int32][]byte{}
 	}
-	o.links[obj] = b
+	o.links[id] = b
 	return b, nil
 }
 
@@ -855,56 +897,257 @@ func (o *objTree) closeBatch() {
 	}
 }
 
-func commitTree(root, rev string) (*objTree, error) {
-	out, err := git(root, "ls-tree", "-r", "-z", "--full-tree", rev)
+// The caps of one listing in a check's run, the fill's included (docs/specs/hands-off-p1e-budgets.md,
+// slice 4). Test seams: production code never changes them.
+var (
+	listMaxEntries = 1000000
+	listMaxPaths   = 100 << 20 // bytes of the paths
+)
+
+// listCount counts one listing's records and their path bytes as git writes them.
+type listCount struct{ n, paths int }
+
+// add counts one more record with a path of n bytes, and is the cap's HS002 past either cap: then
+// the record is not kept.
+func (c *listCount) add(n int) *HSError {
+	c.n++
+	c.paths += n
+	switch {
+	case c.n > listMaxEntries:
+		return listEntriesErr()
+	case c.paths > listMaxPaths:
+		return listPathsErr()
+	}
+	return nil
+}
+
+// listCapPrefix starts the Message of a listing stopped at a cap; the rest is what git listed more of.
+const listCapPrefix = "Hindsight stopped this check: git listed "
+
+func listEntriesErr() *HSError {
+	return listCapErr(fmt.Sprintf("more than %d entries", listMaxEntries),
+		fmt.Sprintf("Hindsight keeps at most %d entries of a tree or the index in one check", listMaxEntries))
+}
+
+func listPathsErr() *HSError {
+	return listCapErr("more than "+sizeText(listMaxPaths)+" of paths",
+		"Hindsight keeps at most "+sizeText(listMaxPaths)+" of paths from one listing in a check")
+}
+
+func listCapErr(what, keeps string) *HSError {
+	return &HSError{Code: "HS002", Exit: 3, Message: listCapPrefix + what,
+		Why: keeps + ", so a repo cannot make it hold them all in memory.",
+		Fix: []string{"Check only what changed: hs check, or hs check --base <ref>"}}
+}
+
+// pathArena keeps a listing's paths in shared strings of about 1 MB, so a path costs its bytes and
+// its string header. A Builder never changes bytes it holds, so each String stays valid.
+type pathArena struct{ b *strings.Builder }
+
+func (a *pathArena) add(p []byte) string {
+	if a.b == nil || a.b.Cap()-a.b.Len() < len(p) {
+		a.b = new(strings.Builder)
+		a.b.Grow(max(1<<20, len(p)))
+	}
+	a.b.Write(p)
+	s := a.b.String()
+	return s[len(s)-len(p):]
+}
+
+// gitNames is one -z listing of names of a check's run, read as git writes it, within the caps.
+func gitNames(dir string, args ...string) ([]string, error) {
+	var names []string
+	var c listCount
+	var a pathArena
+	err := gitEach(dir, func(rec []byte, cut bool) error {
+		if cut {
+			rec = bytes.TrimRight(rec, "\n")
+		}
+		if herr := c.add(len(rec)); herr != nil {
+			return herr
+		}
+		if len(rec) > 0 {
+			names = append(names, a.add(rec))
+		}
+		return nil
+	}, args...)
 	if err != nil {
 		return nil, err
 	}
-	t := &objTree{root: root, blobs: map[string]string{}, modes: map[string]string{}}
-	for _, rec := range strings.Split(out, "\x00") {
-		// "<mode> blob <sha>\t<path>", or "160000 commit <sha>\t<path>" for a submodule
-		meta, path, ok := strings.Cut(rec, "\t")
-		if !ok {
-			continue
-		}
-		if f := strings.Fields(meta); len(f) == 3 {
-			t.modes[path] = f[0]
-			if f[1] == "blob" {
-				t.files = append(t.files, path)
-				t.blobs[path] = f[2]
-			}
-		}
-	}
-	return t, nil
+	return names, nil
+}
+
+func commitTree(root, rev string) (*objTree, error) {
+	// "<mode> blob <sha>\t<path>", or "160000 commit <sha>\t<path>" for a submodule
+	return treeList(root, 2, nil, "ls-tree", "-r", "-z", "--full-tree", rev)
 }
 
 // indexTree is the staged content, as it will be committed. only filters the files a check reads,
 // not the entries, so a staged link resolves against the whole index.
 func indexTree(root string, only map[string]bool) (*objTree, error) {
-	out, err := git(root, "ls-files", "-s", "-z")
+	// "<mode> <sha> <stage>\t<path>"
+	return treeList(root, 1, only, "ls-files", "-s", "-z")
+}
+
+// treeList reads a check's tree listing as git writes it, within the caps: each record
+// "<f0> <f1> <f2>\t<path>" with the mode in f0 and the object id in field idAt becomes one entry.
+// Its files are the entries that are no submodule, those in only when only is not nil, in git's
+// order. A record of another shape is skipped.
+func treeList(root string, idAt int, only map[string]bool, args ...string) (*objTree, error) {
+	t := &objTree{root: root, ents: []treeEntry{}}
+	var ids idSet
+	var c listCount
+	var a pathArena
+	sorted := true
+	err := gitEach(root, func(rec []byte, cut bool) error {
+		if cut {
+			rec = bytes.TrimRight(rec, "\n")
+		}
+		meta, p, ok := bytes.Cut(rec, []byte{'\t'})
+		if herr := c.add(len(p)); herr != nil {
+			return herr
+		}
+		f, three := treeFields(meta)
+		mode, octal := octalMode(f[0])
+		if !ok || !three || !octal {
+			return nil
+		}
+		h := f[idAt]
+		if t.idLen == 0 && (len(h) == 40 || len(h) == 64) {
+			t.idLen = len(h) / 2
+		}
+		if t.idLen == 0 || len(h) != 2*t.idLen {
+			return fmt.Errorf("git %s: \"%s\" is not a full object id", args[0], visible(string(h)))
+		}
+		var id [32]byte
+		if _, err := hex.Decode(id[:t.idLen], h); err != nil {
+			return fmt.Errorf("git %s: \"%s\" is not a full object id", args[0], visible(string(h)))
+		}
+		s := a.add(p)
+		if n := len(t.paths); n > 0 && s < t.paths[n-1] {
+			sorted = false
+		}
+		t.paths = append(t.paths, s)
+		t.ents = append(t.ents, treeEntry{id: ids.add(id[:t.idLen]), mode: mode})
+		return nil
+	}, args...)
 	if err != nil {
 		return nil, err
 	}
-	t := &objTree{root: root, blobs: map[string]string{}, modes: map[string]string{}}
-	for _, rec := range strings.Split(out, "\x00") {
-		meta, path, ok := strings.Cut(rec, "\t")
-		if !ok {
-			continue
+	t.ids = ids.ids
+	if !sorted {
+		t.order = make([]int32, len(t.paths))
+		for i := range t.order {
+			t.order[i] = int32(i)
 		}
-		f := strings.Fields(meta)
-		if len(f) != 3 {
-			continue
+		slices.SortStableFunc(t.order, func(a, b int32) int { return strings.Compare(t.paths[a], t.paths[b]) })
+	}
+	file := func(i int) bool { return t.ents[i].mode != modeSubmodule && (only == nil || only[t.paths[i]]) }
+	n := 0
+	for i := range t.paths {
+		if file(i) {
+			n++
 		}
-		t.modes[path] = f[0]
-		// A submodule (160000) names a commit in another repo: like a folder, it holds no text.
-		if f[0] != "160000" {
-			t.blobs[path] = f[1]
-			if only == nil || only[path] {
-				t.files = append(t.files, path)
-			}
+	}
+	if n == len(t.paths) {
+		t.files = t.paths
+		return t, nil
+	}
+	t.files = make([]string, 0, n)
+	for i, p := range t.paths {
+		if file(i) {
+			t.files = append(t.files, p)
 		}
 	}
 	return t, nil
+}
+
+// idSet numbers a listing's distinct object ids as they arrive and keeps each once in ids: a
+// table of their numbers, open addressing, so a million ids cost their bytes and a few MB more.
+// The seed keeps a repo from choosing ids that all land on one slot.
+type idSet struct {
+	ids   []byte
+	slots []int32 // the number of the id there, plus one; 0 is free
+	seed  uint64
+}
+
+func (s *idSet) add(id []byte) int32 {
+	n := len(id)
+	count := len(s.ids) / n
+	if 2*(count+1) > len(s.slots) {
+		s.grow(n)
+	}
+	mask := len(s.slots) - 1
+	for i := s.slot(id); ; i = (i + 1) & mask {
+		k := s.slots[i]
+		if k == 0 {
+			s.ids = append(s.ids, id...)
+			s.slots[i] = int32(count + 1)
+			return int32(count)
+		}
+		if bytes.Equal(s.ids[int(k-1)*n:int(k)*n], id) {
+			return k - 1
+		}
+	}
+}
+
+// slot is where id's search starts: the top bits of its first 8 bytes, seeded and mixed.
+func (s *idSet) slot(id []byte) int {
+	return int((binary.LittleEndian.Uint64(id) ^ s.seed) * 0x9e3779b97f4a7c15 >> (64 - bits.Len(uint(len(s.slots)-1))))
+}
+
+// grow doubles the table (at first, makes it) and puts every id back in it.
+func (s *idSet) grow(n int) {
+	if s.slots == nil {
+		var b [8]byte
+		rand.Read(b[:])
+		s.seed = binary.LittleEndian.Uint64(b[:])
+	}
+	s.slots = make([]int32, max(2*len(s.slots), 1024))
+	mask := len(s.slots) - 1
+	for k := 0; k < len(s.ids)/n; k++ {
+		i := s.slot(s.ids[k*n : (k+1)*n])
+		for s.slots[i] != 0 {
+			i = (i + 1) & mask
+		}
+		s.slots[i] = int32(k + 1)
+	}
+}
+
+// treeFields splits "<a> <b> <c>" as strings.Fields would, into exactly three fields, without
+// allocating: a listing has a million of them.
+func treeFields(meta []byte) (f [3][]byte, ok bool) {
+	n := 0
+	for {
+		meta = bytes.TrimLeft(meta, " ")
+		if len(meta) == 0 {
+			return f, n == 3
+		}
+		if n == 3 {
+			return f, false
+		}
+		i := bytes.IndexByte(meta, ' ')
+		if i < 0 {
+			i = len(meta)
+		}
+		f[n], meta = meta[:i], meta[i:]
+		n++
+	}
+}
+
+// octalMode is a mode as git lists it, in octal digits.
+func octalMode(b []byte) (uint32, bool) {
+	if len(b) == 0 || len(b) > 7 {
+		return 0, false
+	}
+	var m uint32
+	for _, c := range b {
+		if c < '0' || c > '7' {
+			return 0, false
+		}
+		m = m<<3 | uint32(c-'0')
+	}
+	return m, true
 }
 
 func lines(s string) []string {

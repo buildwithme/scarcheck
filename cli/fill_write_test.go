@@ -694,14 +694,14 @@ func TestListTreeErrorKinds(t *testing.T) {
 			t.Errorf("%s: %v, want the runner's own error %v", c.how, err, want)
 		}
 	}
-	// a list past the runner's output cap: the commit's files, not this repo's git
-	limitSeam(t, &gitOutCap, 1024)
+	// a list past the fill's count: the commit's files, not this repo's git
+	limitSeam(t, &fillMaxCount, 39)
 	many := make([]string, 40)
 	for i := range many {
 		many[i] = fmt.Sprintf("100644 f%02d\x00%s", i, raw(blob))
 	}
 	_, err = listTree(dir, commit(tree(strings.Join(many, ""))))
-	isHS(t, "a list over the output cap", err, "HS002", refused+"its list of files is over 1 KB")
+	isHS(t, "a list past the fill's count", err, "HS002", refused+"more than 39 files and folders")
 }
 
 // gitAtLeast says the git the runner uses is version major.minor or later.

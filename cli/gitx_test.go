@@ -1955,7 +1955,7 @@ exec '`+realGit+`' "$@"`))
 }
 
 // Checks 9 and 2: commitTree's ls-tree fails before any fill in a --filter=tree:0 clone, on a tree
-// holding an empty name, past core.maxTreeDepth and past the runner's output cap; evalAt sorts it
+// holding an empty name, past core.maxTreeDepth and past the entry cap; evalAt sorts it
 // like listTree does: HS012 with the re-clone Fix, or HS002, never cantRunErr's Fix about the check's tool.
 func TestReplayListErrorsAreSorted(t *testing.T) {
 	r := newE2ERepo(t, 3000, nil)
@@ -2004,9 +2004,9 @@ func TestReplayListErrorsAreSorted(t *testing.T) {
 		many = append(many, tfile{fmt.Sprintf("f%02d", i), "100644", "x"})
 	}
 	rev := f.commitOf(dir, many...)
-	limitSeam(t, &gitOutCap, 1024)
+	limitSeam(t, &listMaxEntries, 39)
 	_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, rev)
-	isHS(t, "a list over the output cap", err, "HS002", refused+"its list of files is over 1 KB")
+	isHS(t, "a list past the entry cap", err, "HS002", refused+"its list of files has more than 39 entries")
 }
 
 // The fix needs its parent: hs learn of a root commit, hs lessons verify --commit of one, and hs
@@ -2377,8 +2377,9 @@ func TestCheckFailsOnUnreadableFile(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		tr.write(fmt.Sprintf("untracked/a-rather-long-file-name-%03d.txt", i), "x\n")
 	}
-	if code, out := check(tr, 2048, "check"); code != 3 || !strings.Contains(out, "git output passed 2 KB") || !strings.Contains(out, "HS002") {
-		t.Errorf("check with an untracked list over the cap: exit %d\n%s", code, out)
+	limitSeam(t, &listMaxEntries, 50)
+	if code, out := check(tr, old, "check"); code != 3 || !strings.Contains(out, "git listed more than 50 entries") || !strings.Contains(out, "HS002") {
+		t.Errorf("check with an untracked list over the entry cap: exit %d\n%s", code, out)
 	}
 
 	// An untracked nested repo is listed as a folder ("nested/"): skipped, not an error.
@@ -2433,10 +2434,10 @@ func TestRunnerLimitsAreNotCrashes(t *testing.T) {
 	}
 }
 
-// hs compile goes on when git cannot list HEAD (here ls-tree prints 80 MB): the rules files are
-// written, with a warning that no lesson was checked against HEAD.
+// hs compile goes on when git cannot list HEAD (here ls-tree lists 1000001 entries): the rules
+// files are written, with a warning that no lesson was checked against HEAD.
 func TestCompileGoesOnWhenHeadIsTooBig(t *testing.T) {
-	useGitCandidates(t, fakeGit(t, `[ "$1" = ls-tree ] && exec /usr/bin/head -c 83886080 /dev/zero
+	useGitCandidates(t, fakeGit(t, `[ "$1" = ls-tree ] && exec /usr/bin/head -c 1000001 /dev/zero
 exit 0`))
 	dir := fakeRepo(t)
 	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
@@ -2444,8 +2445,8 @@ exit 0`))
 	t.Setenv("HOME", t.TempDir())
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "compile"}, &out, &errb)
-	if code != 0 || !strings.Contains(errb.String(), "Could not check verified lessons against HEAD") || !strings.Contains(errb.String(), "git output passed 64 MB") {
-		t.Errorf("hs compile with an 80 MB ls-tree: exit %d, want 0 with the warning:\n%s%s", code, out.String(), errb.String())
+	if code != 0 || !strings.Contains(errb.String(), "Could not check verified lessons against HEAD") || !strings.Contains(errb.String(), "git listed more than 1000000 entries") {
+		t.Errorf("hs compile with an ls-tree of 1000001 entries: exit %d, want 0 with the warning:\n%s%s", code, out.String(), errb.String())
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md")); err != nil || !strings.Contains(string(b), "dayjs") {
 		t.Errorf("CLAUDE.md: %v %q", err, b)
@@ -2722,7 +2723,7 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	// Each replay reason, Why and Fix as the code builds it.
 	_, odd := parseTreeRecord("123456 blob " + strings.Repeat("a", 40) + " 1\tP")
 	deep := herrOf(treeListErr(exited(128, "error: exceeded maximum allowed tree depth")))
-	unlisted := listErr(gitSizeErr("git ls-tree", gitOutCap))
+	unlisted := listErr(listEntriesErr())
 	_, noParent := parentOf(dir, head)
 	putFile(t, filepath.Join(dir, ".git", "shallow"), head+"\n")
 	_, shallow := parentOf(dir, head)
@@ -2747,7 +2748,7 @@ func TestRunnerErrorsMatchTheSpec(t *testing.T) {
 	}
 	for code, msgs := range map[string][]string{
 		"HS002": {reason(writeErr(&os.PathError{Err: syscall.EILSEQ}, "P"), syscall.EILSEQ.Error(), "<errno>", ": P", ": <path>"),
-			reason(odd, "123456", "<m>", ": P", ": <path>"), reason(treeListErr(gitSizeErr("git ls-tree", gitOutCap))),
+			reason(odd, "123456", "<m>", ": P", ": <path>"), reason(treeListErr(listEntriesErr())),
 			reason(deep), deep.Fix[0], strings.TrimSuffix(unlisted.Why, "."), unlisted.Fix[0], fillRefused("").Fix[0]},
 		"HS012": {strings.Replace(noParent.Message, short(head), "<sha>", 1), noParent.Fix[0], shallow.Fix[0], fillMissing("").Fix[0],
 			reason(treeListErr(exited(128, "fatal: Not a valid object name abc^")), "abc^", "<name>"),

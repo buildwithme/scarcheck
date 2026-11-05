@@ -69,13 +69,13 @@ var onceCalls = map[string][]string{
 }
 
 // fillWays are the fill's only ways to git: listTree's one runner call, and the fill's own batch reader.
-var fillWays = map[string][]string{"fill_write.go:listTree": {"git", "runGit"}, "fill.go:(*fill).write": {"objTree"}}
+var fillWays = map[string][]string{"fill_write.go:listTree": {"git", "runGit", "gitEach"}, "fill.go:(*fill).write": {"objTree"}}
 
 // runsOnce: these functions call these names, which run git, once: one call, in no loop, closure or goto.
 var runsOnce = map[string]struct {
 	names []string
 	what  string
-}{"fill_write.go:listTree": {[]string{"git", "runGit"}, "the runner"}, "fill.go:fillTree": {[]string{"listTree"}, "listTree"}}
+}{"fill_write.go:listTree": {[]string{"git", "runGit", "gitEach"}, "the runner"}, "fill.go:fillTree": {[]string{"listTree"}, "listTree"}}
 
 // The raw system calls hs makes: syscall.SYS_ names, and macOS numbers Go's syscall package has no name for.
 var (

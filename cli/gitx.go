@@ -788,6 +788,20 @@ func gitRunnerFlags(args []string) []string {
 
 // runGit runs one allowed git call in dir and returns its stdout.
 func runGit(dir string, args ...string) ([]byte, error) {
+	return gitCall(dir, nil, args)
+}
+
+// gitEach runs one allowed listing call in dir and hands each record of its stdout to each as git
+// writes it, so no listing is held whole: a record ends with a NUL, or is cut when the output ends
+// inside it. rec is valid only during the call. It has runGit's deadline, memory guard and strike;
+// a record over gitOutCap stops git with gitSizeErr, and an error from each stops git and comes back
+// as it is.
+func gitEach(dir string, each func(rec []byte, cut bool) error, args ...string) error {
+	_, err := gitCall(dir, each, args)
+	return err
+}
+
+func gitCall(dir string, each func(rec []byte, cut bool) error, args []string) ([]byte, error) {
 	if err := gitAllowed(args); err != nil {
 		return nil, err
 	}
@@ -804,6 +818,9 @@ func runGit(dir string, args ...string) ([]byte, error) {
 	rc, err := gitRepoConfig(dir, r)
 	if err != nil {
 		return nil, err
+	}
+	if each != nil {
+		return gitRun(dir, &r, gitRunnerFlags(args), args, append(gitConfig(args), rc.off...), gitIndexPath(r), each)
 	}
 	return gitRun(dir, &r, gitRunnerFlags(args), args, append(gitConfig(args), rc.off...), gitIndexPath(r))
 }
@@ -867,18 +884,22 @@ func exitCode(err error) int {
 	return -1
 }
 
-func gitRun(dir string, pin *gitRepo, args, shown []string, config [][2]string, index string) ([]byte, error) {
+func gitRun(dir string, pin *gitRepo, args, shown []string, config [][2]string, index string, each ...func(rec []byte, cut bool) error) ([]byte, error) {
 	bin, err := gitBinary()
 	if err != nil {
 		return nil, err
 	}
-	return gitExec(bin, dir, pin, args, shown, config, index)
+	return gitExec(bin, dir, pin, args, shown, config, index, each...)
 }
 
+// gitRecordSeam is a test seam: called for each record a streamed call hands on.
+var gitRecordSeam func()
+
 // gitExec streams stdout into a capped buffer; past the cap git is stopped and the call fails.
-// pin is the repo the call works on (nil for `git version`): git is told it, and the call starts
-// no process once the repo fails pin.usable. The memory guard watches git until Wait returns.
-func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]string, index string) ([]byte, error) {
+// With each (at most one), it hands each record to each instead, as gitEach says, and returns no
+// output. pin is the repo the call works on (nil for `git version`): git is told it, and the call
+// starts no process once the repo fails pin.usable. The memory guard watches git until Wait returns.
+func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]string, index string, each ...func(rec []byte, cut bool) error) ([]byte, error) {
 	name := "git " + strings.Join(shown, " ")
 	if pin != nil {
 		if err := pin.usable(); err != nil {
@@ -893,6 +914,7 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	defer cancel()
 	outCap := gitOutCapFor(args)
 	out := &capBuffer{max: outCap, full: cancel}
+	var recs *recordWriter
 	errb := &capBuffer{max: gitErrCap}
 	env := gitEnviron(homeDir(), hstestBuild, pin, index, config)
 	if args[0] == "check-ignore" {
@@ -901,6 +923,10 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	}
 	cmd := gitCommand(ctx, bin, dir, args, env, wait)
 	cmd.Stdout, cmd.Stderr = out, errb
+	if len(each) > 0 {
+		recs = &recordWriter{each: each[0], max: outCap, stop: cancel}
+		cmd.Stdout = recs
+	}
 	gitLive.Lock()
 	if gitLive.stopped {
 		gitLive.Unlock()
@@ -919,6 +945,7 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	err = cmd.Wait()
 	reaped(cmd.Process)
 	watch.end()
+	gitPeak(name, cmd.ProcessState)
 	if ctx.Err() == nil && diedOfCancel(cmd.ProcessState) { // not the SIGTERM of the deadline or the cap
 		gitCancelKill.Store(true)
 	}
@@ -926,16 +953,77 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 		return nil, kerr
 	}
 	switch {
-	case out.overCap():
+	case out.overCap(), recs != nil && recs.over:
 		return nil, gitSizeErr(name, outCap)
+	case recs != nil && recs.err != nil:
+		return nil, recs.err // the caller stopped git: not its deadline
 	case err != nil && ctx.Err() != nil && pin != nil:
 		return nil, strikeGit(gitTimeErr(name, false))
 	case err != nil && ctx.Err() != nil:
 		return nil, gitTimeErr(name, false) // a version check: a slow candidate must not stop the next one
 	case err != nil:
 		return nil, fmt.Errorf("%s: %w: %s", name, err, cleanStderr(errb.bytes()))
+	case recs != nil && len(recs.rec) > 0:
+		return nil, recs.hand(recs.rec, true)
 	}
 	return out.bytes(), nil
+}
+
+// recordWriter is a streamed call's stdout: it hands each NUL-ended record to each as git writes
+// it. A record over max, or an error from each, stops git and drops the rest. exec's copy goroutine
+// calls Write; gitExec reads the fields once Wait has returned.
+type recordWriter struct {
+	each func(rec []byte, cut bool) error
+	max  int
+	stop func()
+	rec  []byte // the record so far
+	over bool
+	err  error
+}
+
+func (w *recordWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 && !w.over && w.err == nil {
+		i := bytes.IndexByte(p, 0)
+		part := p
+		if i >= 0 {
+			part = p[:i]
+		}
+		if len(w.rec)+len(part) > w.max {
+			w.over = true
+			break
+		}
+		if i < 0 {
+			w.rec = append(w.rec, part...)
+			break
+		}
+		if len(w.rec) > 0 {
+			part = append(w.rec, part...)
+			w.rec = part[:0]
+		}
+		w.err = w.hand(part, false)
+		p = p[i+1:]
+	}
+	if (w.over || w.err != nil) && w.stop != nil {
+		w.stop()
+		w.stop = nil
+	}
+	return n, nil
+}
+
+func (w *recordWriter) hand(rec []byte, cut bool) error {
+	if hstestBuild && gitRecordSeam != nil {
+		gitRecordSeam()
+	}
+	return w.each(rec, cut)
+}
+
+// gitPeak, in test builds with HS_TEST_GIT_PEAKS set, prints a git's resource use on stderr once
+// its Wait has returned, for the tests of git's peak memory (check 9 of hands-off-p1e-budgets.md).
+func gitPeak(name string, ps *os.ProcessState) {
+	if hstestBuild && ps != nil && os.Getenv("HS_TEST_GIT_PEAKS") != "" {
+		fmt.Fprintf(os.Stderr, "hstest: git peak: %s: %+v\n", name, ps.SysUsage())
+	}
 }
 
 // gitLive is every git process this hs started and has not reaped, for the hook timer's kill.
@@ -1233,6 +1321,7 @@ func (b *gitBatch) stop() error {
 		b.waitErr = b.cmd.Wait()
 		reaped(b.cmd.Process)
 		b.watch.end()
+		gitPeak(b.name, b.cmd.ProcessState)
 		if b.ctx.Err() == nil && diedOfCancel(b.cmd.ProcessState) { // not the SIGTERM of the deadline or an out-of-step answer
 			gitCancelKill.Store(true)
 		}

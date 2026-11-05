@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -32,20 +33,39 @@ var (
 	badName = regexp.MustCompile(`fatal: Not a valid object name (\S+)`)
 )
 
-// listTree lists the commit's entries with one runner call: ls-tree -r -z -l --full-tree.
+// listTree lists the commit's entries with one runner call, ls-tree -r -z -l --full-tree, read as
+// git writes it: it stops at the first entry past fillMaxCount, or past the listing caps.
 func listTree(repo, rev string) ([]fillEntry, error) {
-	out, err := runGit(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", rev)
+	var entries []fillEntry
+	var c listCount
+	err := gitEach(repo, func(rec []byte, cut bool) error {
+		if cut {
+			return fillRefused("git listed an entry Hindsight cannot read: " + visible(string(rec)))
+		}
+		if len(entries) == fillMaxCount {
+			return fillRefused(fmt.Sprintf("more than %d files and folders", fillMaxCount))
+		}
+		e, err := parseTreeRecord(string(rec))
+		if err != nil {
+			return err
+		}
+		if herr := c.add(len(e.path)); herr != nil {
+			return herr
+		}
+		entries = append(entries, e)
+		return nil
+	}, "ls-tree", "-r", "-z", "-l", "--full-tree", rev)
 	if err != nil {
 		return nil, treeListErr(err)
 	}
-	return parseTreeList(string(out))
+	return entries, nil
 }
 
 // treeListErr sorts a replay's failed ls-tree (listTree's, or commitTree's in evalAt) by git's words: HS002 for the commit, HS012 for the clone.
 func treeListErr(err error) error {
 	var herr *HSError
-	if errors.As(err, &herr) && herr.Message == gitSizeErr("", gitOutCap).Message {
-		return fillRefused("its list of files is over " + sizeText(gitOutCap)) // the runner's output cap: a list that long is the commit's
+	if errors.As(err, &herr) && strings.HasPrefix(herr.Message, listCapPrefix) {
+		return fillRefused("its list of files has " + strings.TrimPrefix(herr.Message, listCapPrefix)) // a listing cap: a list that long is the commit's
 	}
 	// git's stderr, after its exit or its death by a signal; empty for the runner's own refusals and limits, which go back unchanged
 	code, msg := -1, ""

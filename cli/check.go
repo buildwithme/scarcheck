@@ -344,10 +344,10 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 
 // --- the pass: each file read once for every grep check ---
 
-// contentKey names a file's content before it is read: its blob in a tree, its device and inode in
-// the work tree.
+// contentKey names a file's content before it is read: its blob in a tree (by its number there),
+// its device and inode in the work tree. A run reads one kind only.
 type contentKey struct {
-	obj string
+	obj int32
 	id  fileID
 }
 
@@ -394,29 +394,30 @@ func (kr *keyRead) ranAll(need []int) bool {
 	return true
 }
 
-// treeKey is a tree file's content key, or why it has none.
-type treeKey struct {
-	obj string
-	err error
+// treeKeys are the content keys of a tree run's files, compact: a run can have a million files.
+type treeKeys struct {
+	obj  []int32       // by file: its content's object number, or -1
+	err  map[int]error // by file: why a file a part needs has no content
+	left []int32       // by object: the files still to come with that content
 }
 
 // pass reads each file the grep parts need once and runs every part that applies on that one read:
 // files outer, parts inner. Each content (contentKey) is read once, and again only for a part no
-// earlier path with it needed; what a part found in it goes to every path with it. Past the read
-// cap it returns HS002: in a tree before its first content read, in the work tree before the read
-// that would pass it.
+// earlier path with it needed; what a part found in it goes to every path with it, and in a tree it
+// is kept only while a later path has that content. Past the read cap it returns HS002: in a tree
+// before its first content read, in the work tree before the read that would pass it.
 func (cr *checkRun) pass() *HSError {
 	if !slices.ContainsFunc(cr.parts, func(p *part) bool { return p.re != nil && p.err == nil }) {
 		return nil
 	}
 	keys := map[contentKey]*keyRead{}
 	o, inTree := cr.tree.(*objTree)
-	var ents []treeKey
+	var tk *treeKeys
 	var d *repoDir
 	var derr error
 	if inTree {
 		var err error
-		if ents, err = cr.treeKeys(o); err != nil {
+		if tk, err = cr.treeKeys(o); err != nil {
 			return readCapErr()
 		}
 	} else {
@@ -433,7 +434,7 @@ func (cr *checkRun) pass() *HSError {
 		err := derr
 		switch {
 		case inTree:
-			kr, data, err = cr.readTree(o, ents[i], keys, need)
+			kr, data, err = cr.readTree(o, tk, i, keys, need)
 		case err == nil:
 			kr, data, err = cr.readWork(d, f, keys, need)
 		}
@@ -463,90 +464,94 @@ func (cr *checkRun) needs(f string, need []int) []int {
 // --batch read it sums the sizes of the entries those files are, and before the first content read
 // the sizes of the distinct blobs it would read, link texts included, each sum against the read
 // cap (errReadCap, its only error). A blob over the per-file cap is skipped unread.
-func (cr *checkRun) treeKeys(o *objTree) ([]treeKey, error) {
-	ents := make([]treeKey, len(cr.files))
-	seen := map[string]bool{}
-	count := func(obj string, n int64) error {
-		if seen[obj] {
+func (cr *checkRun) treeKeys(o *objTree) (*treeKeys, error) {
+	tk := &treeKeys{obj: make([]int32, len(cr.files)), err: map[int]error{}, left: make([]int32, len(o.ids)/max(o.idLen, 1))}
+	seen := make([]bool, len(tk.left))
+	count := func(id int32, n int64) error {
+		if seen[id] {
 			return nil
 		}
 		if n > checkReadCap-cr.read {
 			return errReadCap
 		}
-		seen[obj] = true
+		seen[id] = true
 		cr.read += n
 		return nil
 	}
 	var need []int
 	for i, f := range cr.files {
-		obj, ok := o.blobs[f]
-		if need = cr.needs(f, need[:0]); len(need) == 0 || !ok {
+		tk.obj[i] = -1
+		e, ok := o.find(f)
+		if need = cr.needs(f, need[:0]); len(need) == 0 || !ok || o.ents[e].mode == modeSubmodule {
 			continue
 		}
-		n, err := o.size(obj)
+		id := o.ents[e].id
+		n, err := o.size(id)
 		if err != nil {
-			ents[i].err = err
+			tk.err[i] = err
 			continue
 		}
-		if link := o.modes[f] == "120000"; link && (n == 0 || n > maxTreeLink) || !link && n > int64(gitOutCap) {
+		if link := o.ents[e].mode == modeLink; link && (n == 0 || n > maxTreeLink) || !link && n > int64(gitOutCap) {
 			continue // not read
 		}
-		if err := count(obj, n); err != nil {
+		if err := count(id, n); err != nil {
 			return nil, err
 		}
 	}
 	o.onLink = count
 	defer func() { o.onLink = nil }()
 	for i, f := range cr.files {
-		if need = cr.needs(f, need[:0]); len(need) == 0 || ents[i].err != nil {
+		if need = cr.needs(f, need[:0]); len(need) == 0 || tk.err[i] != nil {
 			continue
 		}
-		r := f
-		if o.modes != nil {
-			var err error
-			if r, err = o.resolve(f); errors.Is(err, errReadCap) {
-				return nil, err
-			} else if err != nil {
-				ents[i].err = err
-				continue
-			}
-		}
-		obj, ok := o.blobs[r]
-		if !ok {
-			ents[i].err = os.ErrNotExist
+		e, err := o.resolve(f)
+		if errors.Is(err, errReadCap) {
+			return nil, err
+		} else if err != nil {
+			tk.err[i] = err
 			continue
 		}
-		n, err := o.size(obj)
+		id := o.ents[e].id
+		n, err := o.size(id)
 		switch {
 		case err != nil:
-			ents[i].err = err
+			tk.err[i] = err
 		case n > int64(gitOutCap):
-			ents[i].err = fmt.Errorf("%s is over %s: %w", obj, sizeText(gitOutCap), errObjectTooBig)
+			tk.err[i] = fmt.Errorf("%s is over %s: %w", o.hexID(id), sizeText(gitOutCap), errObjectTooBig)
 		default:
-			if err := count(obj, n); err != nil {
+			if err := count(id, n); err != nil {
 				return nil, err
 			}
-			ents[i].obj = obj
+			tk.obj[i] = id
+			tk.left[id]++
 		}
 	}
-	return ents, nil
+	return tk, nil
 }
 
-// readTree reads the content of a tree file, keyed in e, unless every part in need ran on it.
-func (cr *checkRun) readTree(o *objTree, e treeKey, keys map[contentKey]*keyRead, need []int) (*keyRead, []byte, error) {
-	if e.err != nil {
-		return nil, nil, e.err
+// readTree reads the content of tree file i, keyed in tk, unless every part in need ran on it. Its
+// key stays in keys only while a later file has that content.
+func (cr *checkRun) readTree(o *objTree, tk *treeKeys, i int, keys map[contentKey]*keyRead, need []int) (*keyRead, []byte, error) {
+	id := tk.obj[i]
+	if id < 0 {
+		return nil, nil, tk.err[i]
 	}
-	k := contentKey{obj: e.obj}
+	k := contentKey{obj: id}
 	kr := keys[k]
-	if kr == nil {
+	tk.left[id]--
+	switch {
+	case kr == nil:
 		kr = &keyRead{}
-		keys[k] = kr
+		if tk.left[id] > 0 {
+			keys[k] = kr
+		}
+	case tk.left[id] == 0:
+		delete(keys, k)
 	}
 	if kr.err != nil || kr.ranAll(need) {
 		return kr, nil, kr.err
 	}
-	data, err := o.blob(e.obj)
+	data, err := o.blob(o.hexID(id))
 	if _, skip := skipReason(err); err != nil && !skip {
 		kr.err = err
 	}
@@ -1243,16 +1248,14 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		scope, scopeWord = "staged", "staged files"
 		cr.staged = true
 		cr.commands = r.Cfg.Check.PrecommitCommands || ci
-		var out string
 		if hasHead(r.Root) {
-			out, err = git(r.Root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")
+			files, err = gitNames(r.Root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")
 		} else {
-			out, err = git(r.Root, "ls-files", "-z")
+			files, err = gitNames(r.Root, "ls-files", "-z")
 		}
 		if err != nil {
 			return nil, gitListErr(err)
 		}
-		files = zsplit(out)
 		only := map[string]bool{}
 		for _, p := range files {
 			only[p] = true
@@ -1265,11 +1268,9 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		cr.tree = t
 	case f.has("all"):
 		scope, scopeWord = "all", "files"
-		out, err := git(r.Root, "ls-files", "-z")
-		if err != nil {
+		if files, err = gitNames(r.Root, "ls-files", "-z"); err != nil {
 			return nil, gitListErr(err)
 		}
-		files = zsplit(out)
 	case f.str("base", "") != "":
 		ref := f.str("base", "")
 		scope, scopeWord = "base", "changed files"
@@ -1290,27 +1291,23 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 			return nil, &HSError{Code: "HS012", Exit: 2, Message: "No merge base with " + visible(ref), Why: why,
 				Fix: []string{"git fetch, or run hs check --all"}}
 		}
-		out, err := git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", mb)
-		if err != nil {
+		if files, err = gitNames(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", mb); err != nil {
 			return nil, gitListErr(err)
 		}
-		files = zsplit(out)
 	default:
-		var out string
 		if len(pos) > 0 || !hasHead(r.Root) {
-			out, err = git(r.Root, "ls-files", "-z")
+			files, err = gitNames(r.Root, "ls-files", "-z")
 		} else {
-			out, err = git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", "HEAD")
+			files, err = gitNames(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", "HEAD")
 		}
 		if err != nil {
 			return nil, gitListErr(err)
 		}
-		files = zsplit(out)
-		untracked, err := git(r.Root, "ls-files", "-z", "--others", "--exclude-standard")
+		untracked, err := gitNames(r.Root, "ls-files", "-z", "--others", "--exclude-standard")
 		if err != nil {
 			return nil, gitListErr(err)
 		}
-		files = append(files, zsplit(untracked)...)
+		files = append(files, untracked...)
 		if len(pos) > 0 {
 			scope, scopeWord = "paths", "files"
 		}
