@@ -479,27 +479,6 @@ func TestPostToolUseReadsWhereTheToolNamed(t *testing.T) {
 	}
 }
 
-// findHindsightRoot: a candidate that is refused (a link, a FIFO) ends the walk there; a missing one goes on up.
-func TestFindHindsightRootStopsAtARefusal(t *testing.T) {
-	base, _ := filepath.EvalSymlinks(t.TempDir())
-	in := func(p string) string { return filepath.Join(base, p) }
-	putFile(t, in(".hindsight/config.toml"), "version = 1\n")
-	for _, d := range []string{"a/b", "x/y", "z/y"} {
-		os.MkdirAll(in(d), 0o755)
-	}
-	symlink(t, "../nowhere", in("x/.hindsight"))
-	mkfifo(t, in("z/.hindsight"))
-	for start, want := range map[string]string{"a/b": base, "x/y": in("x"), "z/y": in("z")} {
-		if got := findHindsightRoot(in(start)); got != want {
-			t.Errorf("findHindsightRoot(%s) = %q, want %q", start, got, want)
-		}
-	}
-	// Positive control: by path, x and z have no config, so a walk by path goes on up to base.
-	if fileExists(in("x/.hindsight/config.toml")) || fileExists(in("z/.hindsight/config.toml")) {
-		t.Fatal("positive control: x or z has a config by path")
-	}
-}
-
 // A config hs cannot use stops a hook with one line on stderr and exit 0.
 func TestHookConfigErrorSaysSo(t *testing.T) {
 	tr := newTestRepo(t)

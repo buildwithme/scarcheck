@@ -385,8 +385,9 @@ func (r *Repo) loadCandidates() []*Candidate {
 	return out
 }
 
-// recordCandidates finds corrections in a chunk and appends new candidates.
-func (r *Repo) recordCandidates(agent, session string, ch transcriptChunk, known map[string]bool, prevCmd string) []*Candidate {
+// recordCandidates finds corrections in a chunk and appends new candidates, each with tree, the
+// work tree the session ran in (Candidate.Tree).
+func (r *Repo) recordCandidates(agent, session, tree string, ch transcriptChunk, known map[string]bool, prevCmd string) []*Candidate {
 	var added []*Candidate
 	ci := 0
 	for _, t := range ch.turns {
@@ -398,7 +399,7 @@ func (r *Repo) recordCandidates(agent, session string, ch transcriptChunk, known
 			continue // the first prompt is a request, not a correction
 		}
 		c := &Candidate{ID: session + "-" + strconv.Itoa(t.N), Agent: agent, Session: session, Turn: t.N,
-			Text: redact(strings.TrimSpace(t.Text)), At: t.At, Bad: redact(prevCmd)}
+			Text: redact(strings.TrimSpace(t.Text)), At: t.At, Bad: redact(prevCmd), Tree: tree}
 		for _, call := range ch.calls {
 			if call.AfterTurn == t.N {
 				c.Good = redact(call.Command)

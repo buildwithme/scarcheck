@@ -19,7 +19,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1216,6 +1215,10 @@ func hooksStatus(g *Global) (any, *HSError) {
 	if err != nil {
 		return nil, refusalErr("HS020", "", err)
 	}
+	rules, herr := rulesFiles(r)
+	if herr != nil {
+		return nil, herr
+	}
 	u := g.ui
 	last := map[string]time.Time{}
 	lat := map[string][]float64{}
@@ -1341,9 +1344,13 @@ func hooksStatus(g *Global) (any, *HSError) {
 		u.Result("%-12s %s off  no workflow runs hs check · hs hooks install ci", "ci", u.sym("!"))
 	}
 	data["ci"] = map[string]any{"on": ci}
-	for _, t := range r.Cfg.Compile.Targets {
-		if t == "cursor" || t == "cline" || t == "copilot" {
-			u.Result("%-12s %s n/a  rules file only, no tool hooks yet", t, u.sym("-"))
+	for _, f := range rules {
+		if t := f.Target; t == "cursor" || t == "cline" || t == "copilot" {
+			file := relTo(r.Root, f.Path)
+			if f.Block != "" {
+				file = tilde(f.Path)
+			}
+			u.Result("%-12s %s n/a  rules file only, no tool hooks yet · %s", t, u.sym("-"), visible(file))
 		}
 	}
 	if len(lat) > 0 {
@@ -1596,20 +1603,6 @@ func hookStall(r *Repo, stderr io.Writer) {
 	}
 	fmt.Fprintln(stderr, "hstest: this hook run waits 4 s")
 	time.Sleep(4 * time.Second)
-}
-
-// findHindsightRoot walks up from dir, absolute with its links resolved, to a folder with
-// .hindsight/config.toml, without running git. Each candidate is walked from / without following a
-// link; one that is refused ends the walk there, so openRepo names it.
-func findHindsightRoot(dir string) string {
-	for d := dir; ; d = filepath.Dir(d) {
-		if _, err := statOutside(sub(d, ".hindsight/config.toml")); !errors.Is(err, fs.ErrNotExist) {
-			return d
-		}
-		if filepath.Dir(d) == d {
-			return ""
-		}
-	}
 }
 
 // hookFailLine is what a pre-tool-use run says when a repo that sets guards.fail = "closed" could
@@ -2032,12 +2025,9 @@ func pruneRecords() {
 	}
 }
 
-// Rules file blocks, as compile writes them: a repo's own, and a workspace block named by the
-// repo's home relative to the workspace.
-var (
-	ownBlockRe   = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=[0-9a-f]{12} -->\r?$`)
-	namedBlockRe = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=[0-9a-f]{12} repo=([A-Za-z0-9._/-]+) -->\r?$`)
-)
+// namedBlockRe is a workspace block's start, named by the repo's home relative to the workspace.
+// holdsBlock takes the name as compile spells it; this finds the home under any spelling.
+var namedBlockRe = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=[0-9a-f]{12} repo=([A-Za-z0-9._/-]+) -->\r?$`)
 
 // rulesHoldBlock: a rules file the agent loads for a session at cwd holds r's compiled block, so
 // session start need not print the digest (section 2 of docs/specs/workspace.md). Claude Code loads
@@ -2062,7 +2052,8 @@ func rulesHoldBlock(r *Repo, agent, cwd string) bool {
 			data, _ = io.ReadAll(io.LimitReader(f, maxStateFile))
 			f.Close()
 		}
-		if (dir == r.Root || dir == r.home()) && ownBlockRe.Match(data) {
+		// The added newline counts a start marker on the file's last line, as the hook always has.
+		if (dir == r.Root || dir == r.home()) && holdsBlock(string(data)+"\n", "") {
 			return true
 		}
 		for _, m := range namedBlockRe.FindAllSubmatch(data, -1) {
@@ -3210,7 +3201,7 @@ func (h *hookCtx) stop() int {
 			}
 		}
 	}
-	h.stopCandidates(ch, known, s.LastCmd)
+	h.r.recordCandidates(h.agent, h.in.SessionID, h.tree, ch, known, s.LastCmd)
 	s.Offset = ch.offset
 	if len(ch.turns) > 0 {
 		s.Turns = ch.turns[len(ch.turns)-1].N
@@ -3248,34 +3239,6 @@ func (h *hookCtx) stop() int {
 	b, _ := json.Marshal(map[string]any{"systemMessage": msg, "suppressOutput": true})
 	fmt.Fprintln(h.stdout, string(b))
 	return 0
-}
-
-// stopCandidates is recordCandidates for the stop hook: it finds corrections in a chunk and appends
-// the new candidates, each with the work tree the session ran in (Candidate.Tree).
-func (h *hookCtx) stopCandidates(ch transcriptChunk, known map[string]bool, prevCmd string) {
-	ci := 0
-	for _, t := range ch.turns {
-		for ci < len(ch.calls) && ch.calls[ci].AfterTurn < t.N {
-			prevCmd = ch.calls[ci].Command
-			ci++
-		}
-		if t.N == 1 || !isCorrection(t.Text) {
-			continue // the first prompt is a request, not a correction
-		}
-		c := Candidate{ID: h.in.SessionID + "-" + strconv.Itoa(t.N), Agent: h.agent, Session: h.in.SessionID, Turn: t.N,
-			Text: redact(strings.TrimSpace(t.Text)), At: t.At, Bad: redact(prevCmd), Tree: h.tree}
-		for _, call := range ch.calls {
-			if call.AfterTurn == t.N {
-				c.Good = redact(call.Command)
-				break
-			}
-		}
-		if known[c.ID] {
-			continue
-		}
-		known[c.ID] = true
-		appendJSONL(h.r, ".hindsight/state/candidates.jsonl", c)
-	}
 }
 
 // fixCommitAfter is the first non-merge commit after t that touches files, the files the
