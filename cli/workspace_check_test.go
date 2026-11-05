@@ -422,6 +422,35 @@ func TestWorkspaceCheckInitLocal(t *testing.T) {
 	}
 }
 
+// Check 15: a file tracked as .HINDSIGHT/x is under .hindsight/ on a disk that ignores case, though
+// git's literal pathspec .hindsight does not match it: hs init --local is HS001 and writes nothing.
+func TestWorkspaceCheckInitLocalTrackedOtherCase(t *testing.T) {
+	f := newFixture(t)
+	noAgent(t)
+	dir := filepath.Join(wsTemp(t), "shared")
+	f.repo(dir, map[string]string{".HINDSIGHT/x": "x\n"})
+	if _, err := os.Stat(filepath.Join(dir, ".hindsight", "x")); err != nil {
+		t.Skipf("the temp disk is case-sensitive (%v): .hindsight/ names no folder here", err)
+	}
+	putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".claude/settings.local.json\n")
+	if ls, err := git(dir, "ls-files", "-z", "--", ".hindsight"); ls != "" || err != nil {
+		t.Fatalf("positive control: the literal pathspec .hindsight lists %q, %v", ls, err)
+	}
+	seen := f.git(dir, "status", "--porcelain", "--untracked-files=all", "--ignored")
+	before := entriesUnder(t, filepath.Join(dir, ".HINDSIGHT"))
+	env, code := wsJSON(t, dir, "init", "--local", "--yes", "--no-import")
+	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "HS001" ||
+		e["message"] != "This repo shares .hindsight/ through git, so it cannot be local only" || e["why"] != "git tracks .HINDSIGHT/x." {
+		t.Errorf("a tracked .HINDSIGHT/x: exit %d, %v", code, env["error"])
+	}
+	if st := f.git(dir, "status", "--porcelain", "--untracked-files=all", "--ignored"); st != seen {
+		t.Errorf("a refused hs init --local wrote files:\n%s", st)
+	}
+	if after := entriesUnder(t, filepath.Join(dir, ".HINDSIGHT")); !maps.Equal(after, before) {
+		t.Errorf("a refused hs init --local wrote in .HINDSIGHT/:\n%v", after)
+	}
+}
+
 // Check 17: a new lesson file never replaces one a parallel run saved meanwhile.
 func TestWorkspaceCheckLessonIDsNeverClash(t *testing.T) {
 	f := newFixture(t)

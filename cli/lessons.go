@@ -617,13 +617,13 @@ func mainCheckoutOf(root string) string {
 // localOnlyChecks are hs init --local's checks, all before anything is written: git tracks no file
 // under .hindsight/, and, when the local Claude Code hooks go in, git ignores the file they go in.
 func localOnlyChecks(root string, hooks bool) *HSError {
-	out, err := git(root, "ls-files", "-z", "--", ".hindsight")
+	tracked, err := trackedHome(root)
 	if herr := gitHSError(err); herr != nil {
 		return herr
 	}
-	if tracked := zsplit(out); len(tracked) > 0 {
+	if tracked != "" {
 		return &HSError{Code: "HS001", Exit: 2, Message: "This repo shares .hindsight/ through git, so it cannot be local only",
-			Why: "git tracks " + visible(tracked[0]) + ".", Fix: []string{"Run hs init without --local"}}
+			Why: "git tracks " + visible(tracked) + ".", Fix: []string{"Run hs init without --local"}}
 	}
 	if !hooks {
 		return nil

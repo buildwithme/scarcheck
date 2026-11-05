@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -190,6 +191,44 @@ func TestWorkspaceCompileTrackedLesson(t *testing.T) {
 	wantFile(t, "the compile of a repo that commits a lesson", wsMD, before)
 	if fileExists(filepath.Join(w.ws, "AGENTS.md")) {
 		t.Error("the compile of a repo that commits a lesson wrote the workspace's AGENTS.md")
+	}
+}
+
+// A lesson committed as .HINDSIGHT/lessons/L-001.md is tracked too: a disk that ignores case opens
+// it as .hindsight/lessons/L-001.md, though git's literal pathspec .hindsight does not match it. The
+// nested repo whose config git ignores writes its own CLAUDE.md and leaves the workspace's byte
+// for byte.
+func TestWorkspaceCompileTrackedLessonOtherCase(t *testing.T) {
+	w := newWCWS(t)
+	wsMD := filepath.Join(w.ws, "CLAUDE.md")
+	before := fileBytes(wsMD)
+	pub := filepath.Join(w.ws, "pub")
+	// A file-absent check: a grep check would find its own lesson file in HEAD and hold it back.
+	w.f.repo(pub, map[string]string{"CLAUDE.md": "# pub team\n", "src/a.js": "import d from \"dayjs\"\n",
+		".HINDSIGHT/lessons/L-001.md": "---\nid: L-001\n" + wcLesson2 + "---\n"})
+	if _, err := os.Stat(filepath.Join(pub, ".hindsight", "lessons", "L-001.md")); err != nil {
+		t.Skipf("the temp disk is case-sensitive (%v): .hindsight/ names no folder here", err)
+	}
+	putFile(t, filepath.Join(pub, ".hindsight", "config.toml"), wcConfig(`"pub"`, "claude-code"))
+	putFile(t, filepath.Join(pub, ".git", "info", "exclude"), ".hindsight/config.toml\n")
+	if err := w.f.cmd(pub, "check-ignore", "-q", "--", ".hindsight/config.toml").Run(); err != nil {
+		t.Fatalf("positive control: git does not ignore pub's config: %v", err)
+	}
+	if ls := w.f.git(pub, "ls-files", "--", ".HINDSIGHT"); ls != ".HINDSIGHT/lessons/L-001.md" {
+		t.Fatalf("positive control: git tracks %q under pub's .HINDSIGHT/", ls)
+	}
+	if ls, err := git(pub, "ls-files", "-z", "--", ".hindsight"); ls != "" || err != nil {
+		t.Fatalf("positive control: the literal pathspec .hindsight lists %q, %v", ls, err)
+	}
+
+	wcMust(t, pub)
+	own := fileBytes(filepath.Join(pub, "CLAUDE.md"))
+	if !strings.HasPrefix(own, "# pub team\n\n<!-- hindsight:start v1 sha=") || !strings.HasSuffix(own, "- **L-001** Use pnpm, not npm.\n<!-- hindsight:end -->\n") {
+		t.Errorf("the repo that commits .HINDSIGHT/lessons/ compiles into its own CLAUDE.md:\n%s", own)
+	}
+	wantFile(t, "the compile of a repo that commits .HINDSIGHT/lessons/", wsMD, before)
+	if fileExists(filepath.Join(w.ws, "AGENTS.md")) {
+		t.Error("the compile of a repo that commits .HINDSIGHT/lessons/ wrote the workspace's AGENTS.md")
 	}
 }
 

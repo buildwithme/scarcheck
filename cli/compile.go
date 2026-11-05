@@ -118,11 +118,28 @@ func localOnly(r *Repo) (bool, *HSError) {
 	case err != nil:
 		return false, gitHSError(err)
 	}
-	out, err := runGit(r.home(), "ls-files", "-z", "--", ".hindsight")
+	tracked, err := trackedHome(r.home())
 	if err != nil {
 		return false, gitHSError(err)
 	}
-	return len(out) == 0, nil
+	return tracked == "", nil
+}
+
+// trackedHome is the first path git tracks under .hindsight/ in the work tree at dir, "" for none.
+// It reads the whole index, since a pathspec is literal and so matches case, and counts any first
+// part a disk could open as .hindsight (likeName): .HINDSIGHT/lessons/L-001.md is read as
+// .hindsight/lessons/L-001.md where the disk ignores case.
+func trackedHome(dir string) (string, error) {
+	out, err := runGit(dir, "ls-files", "-z")
+	if err != nil {
+		return "", err
+	}
+	for _, p := range zsplit(string(out)) {
+		if first, _, _ := strings.Cut(p, "/"); likeName(first, ".hindsight") {
+			return p, nil
+		}
+	}
+	return "", nil
 }
 
 var blockNameRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
