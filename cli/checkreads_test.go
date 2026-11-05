@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,8 +25,12 @@ type readsJSON struct {
 			File   string `json:"file"`
 			Line   int    `json:"line"`
 		} `json:"repeats"`
-		NotShown     int           `json:"repeats_not_shown"`
-		SkippedFiles []skippedFile `json:"skipped_files"`
+		NotShown        int           `json:"repeats_not_shown"`
+		SkippedFiles    []skippedFile `json:"skipped_files"`
+		Allowed         []Allowed     `json:"allowed"`
+		AllowedNotShown int           `json:"allowed_not_shown"`
+		Skipped         []Skipped     `json:"skipped"`
+		SkippedNotShown int           `json:"skipped_not_shown"`
 	} `json:"data"`
 	Error *struct {
 		Code    string `json:"code"`
@@ -356,5 +361,167 @@ func TestCheckReadsFindingsCopyTheirLines(t *testing.T) {
 	}
 	if fd.Match != "moment(" || in(fd.Match, src[1]) || !in(fd.Match, fd.frame[1]) {
 		t.Errorf("the match %q is not a part of its copied line", fd.Match)
+	}
+}
+
+// allowedAt lists where the allowed lines of c are, as file:line.
+func (c readsJSON) allowedAt() []string {
+	var out []string
+	for _, a := range c.Data.Allowed {
+		out = append(out, fmt.Sprintf("%s:%d", a.File, a.Line))
+	}
+	return out
+}
+
+// The caps set to 10: 12 allowed lines keep the first 10 and count 2, and a link to their file
+// counts its 12, as do a file of 2 allowed lines read past the cap and a link to it, in JSON only;
+// the findings after them are kept, since allowed lines have a count of their own, and the exit
+// code is 1 as for any finding.
+func TestCheckReadsAllowedCap(t *testing.T) {
+	limitSeam(t, &checkKeepCap, 10)
+	tr := readsRepo(t, `moment\(`)
+	var want []string
+	for i := 1; i <= 10; i++ {
+		want = append(want, fmt.Sprintf("a.js:%d", i))
+	}
+	tr.write("a.js", strings.Repeat("moment() // hs:allow L-001 legacy dates\n", 12)+"\nmoment()\n")
+	symlink(t, "a.js", filepath.Join(tr.root, "b.js"))
+	tr.write("c.js", strings.Repeat("moment() // hs:allow L-001 legacy dates\n", 2))
+	symlink(t, "c.js", filepath.Join(tr.root, "d.js"))
+	c := readsCheck(t, tr, 1, tr.paths("a.js", "b.js", "c.js", "d.js")...)
+	if !slices.Equal(c.allowedAt(), want) || c.Data.AllowedNotShown != 18 {
+		t.Errorf("12 and 2 allowed lines and a link to each: kept %v, %d not shown; want %v and 18", c.allowedAt(), c.Data.AllowedNotShown, want)
+	}
+	if len(c.Data.Repeats) != 2 || c.Data.Repeats[0].Line != 14 || c.Data.Repeats[1].File != "b.js" || c.Data.NotShown != 0 {
+		t.Errorf("the findings after them: %+v, %d not shown; want a.js:14 and b.js:14 kept", c.Data.Repeats, c.Data.NotShown)
+	}
+	out, _ := tr.hs(1, "check", tr.paths("a.js")[0])
+	if strings.Contains(out, "not shown") {
+		t.Errorf("text output names the allowed lines not kept:\n%s", out)
+	}
+	if c := readsCheck(t, tr, 0, tr.paths("README.md")...); c.Data.AllowedNotShown != 0 || c.Data.SkippedNotShown != 0 {
+		t.Errorf("nothing allowed or skipped: %+v, want allowed_not_shown and skipped_not_shown 0", c.Data)
+	}
+}
+
+// The text cap set to 100 bytes: allowed lines keep 90 bytes of 30-byte reasons, and none after
+// the first that does not fit, a shorter one too; a finding whose lines need 29 bytes is kept,
+// since the reasons have a budget of their own.
+func TestCheckReadsAllowedReasonsCap(t *testing.T) {
+	limitSeam(t, &checkTextCap, 100)
+	tr := readsRepo(t, `moment\(`)
+	reason := strings.Repeat("r", 30)
+	tr.write("a.js", strings.Repeat("moment() // hs:allow L-001 "+reason+"\n", 4)+"moment() // hs:allow L-001 ok\n\nmoment() "+strings.Repeat("x", 20)+"\n")
+	c := readsCheck(t, tr, 1, tr.paths("a.js")...)
+	if want := []string{"a.js:1", "a.js:2", "a.js:3"}; !slices.Equal(c.allowedAt(), want) || c.Data.AllowedNotShown != 2 {
+		t.Errorf("5 allowed lines: kept %v, %d not shown; want %v and 2", c.allowedAt(), c.Data.AllowedNotShown, want)
+	}
+	for _, a := range c.Data.Allowed {
+		if a.Reason != reason {
+			t.Errorf("allowed %+v, want the reason %q", a, reason)
+		}
+	}
+	if len(c.Data.Repeats) != 1 || c.Data.Repeats[0].Line != 7 || c.Data.NotShown != 0 {
+		t.Errorf("the finding: %+v, %d not shown; want a.js:7 kept", c.Data.Repeats, c.Data.NotShown)
+	}
+}
+
+// 2000 tracked links to one file with 3 allowed lines, the cap set to 1000: --all and --staged
+// keep the first 1000 of the 6003 in file order and count the rest.
+func TestCheckReadsAllowedLinks(t *testing.T) {
+	limitSeam(t, &checkKeepCap, 1000)
+	tr := readsRepo(t, `moment\(`)
+	tr.write("big.js", strings.Repeat("moment() // hs:allow L-001 legacy dates\n", 3))
+	paths := []string{"big.js"}
+	for i := range 2000 {
+		p := fmt.Sprintf("l%04d.js", i)
+		symlink(t, "big.js", filepath.Join(tr.root, p))
+		paths = append(paths, p)
+	}
+	tr.git("add", "-A")
+	var want []string
+	for i := range 1000 {
+		want = append(want, fmt.Sprintf("%s:%d", paths[i/3], i%3+1))
+	}
+	for _, form := range []string{"--all", "--staged"} {
+		c := readsCheck(t, tr, 0, form)
+		if got := c.allowedAt(); !slices.Equal(got, want) || c.Data.AllowedNotShown != 3*len(paths)-1000 {
+			t.Errorf("hs check %s: %d allowed lines kept, %d not shown; want the first 1000 in file order and %d", form, len(got), c.Data.AllowedNotShown, 3*len(paths)-1000)
+		}
+	}
+}
+
+// The cap set to 5: 3 grep lessons and 3 links out of the repo make 9 skipped entries; the run
+// keeps 5 in today's order (lesson, then file) and counts 4, while skipped_files still counts each
+// file once and fails --ci. The parts' skips name each file once, in the first part that skipped it.
+func TestCheckReadsSkippedCap(t *testing.T) {
+	limitSeam(t, &checkKeepCap, 5)
+	tr := readsRepo(t, `moment\(`)
+	readsLesson(tr, 2, `left-pad`)
+	readsLesson(tr, 3, `lodash`)
+	files := []string{"x0.js", "x1.js", "x2.js"}
+	for _, f := range files {
+		symlink(t, "/etc/hosts", filepath.Join(tr.root, f))
+	}
+	c := readsCheck(t, tr, 0, tr.paths(files...)...)
+	var got []string
+	for _, s := range c.Data.Skipped {
+		got = append(got, s.Lesson+" "+strings.Fields(s.Reason)[0])
+	}
+	want := []string{"L-001 x0.js", "L-001 x1.js", "L-002 x0.js", "L-002 x1.js", "L-003 x0.js"}
+	if !slices.Equal(got, want) || c.Data.SkippedNotShown != 4 {
+		t.Errorf("9 skipped entries: kept %v, %d not shown; want %v and 4", got, c.Data.SkippedNotShown, want)
+	}
+	wantFiles := []skippedFile{{"x0.js", reasonAbsLink}, {"x1.js", reasonAbsLink}, {"x2.js", reasonAbsLink}}
+	if !slices.Equal(c.Data.SkippedFiles, wantFiles) {
+		t.Errorf("skipped_files %+v, want %+v", c.Data.SkippedFiles, wantFiles)
+	}
+	if _, se := tr.hs(1, append([]string{"check", "--ci"}, tr.paths(files...)...)...); !strings.Contains(se, "3 files could not be checked") {
+		t.Errorf("hs check --ci: want HS016 for the 3 files:\n%s", se)
+	}
+
+	cr := &checkRun{tree: workTree{root: tr.root}, files: files}
+	var parts []*part
+	for _, g := range []string{`moment\(`, `left-pad`, `lodash`} {
+		parts = append(parts, cr.add(&Lesson{ID: "L-001"}, Check{Grep: g}))
+	}
+	if herr := cr.finish(); herr != nil {
+		t.Fatal(herr)
+	}
+	if len(parts[0].skips) != 3 || len(parts[1].skips)+len(parts[2].skips) != 0 || !slices.Equal(cr.skips, wantFiles) {
+		t.Errorf("the parts' skips %v %v %v and the run's %v; want the 3 files in the first part", parts[0].skips, parts[1].skips, parts[2].skips, cr.skips)
+	}
+}
+
+// HS_ALLOW entries, the command checks pre-commit skips, a grep check run alone (evalCheck) and
+// the post-tool-use hook's grep go through the run's caps, first come first kept.
+func TestCheckReadsCapsOtherRoutes(t *testing.T) {
+	limitSeam(t, &checkKeepCap, 1)
+	cr := &checkRun{allowEnv: map[string]bool{"L-001": true, "L-002": true}}
+	for _, id := range []string{"L-001", "L-002", "L-003", "L-004"} {
+		cr.run(&Lesson{ID: id, Checks: []Check{{Command: "true"}}})
+	}
+	if herr := cr.finish(); herr != nil {
+		t.Fatal(herr)
+	}
+	if len(cr.allowed) != 1 || cr.allowed[0].Lesson != "L-001" || cr.allowedCap.notShown != 1 {
+		t.Errorf("HS_ALLOW for 2 lessons: kept %+v, %d not shown; want L-001 and 1", cr.allowed, cr.allowedCap.notShown)
+	}
+	if len(cr.skipped) != 1 || cr.skipped[0].Lesson != "L-003" || cr.skippedCap.notShown != 1 {
+		t.Errorf("2 command checks pre-commit skips: kept %+v, %d not shown; want L-003 and 1", cr.skipped, cr.skippedCap.notShown)
+	}
+
+	allows := strings.Repeat("moment() // hs:allow L-005 ok\n", 3)
+	dir := fakeRepo(t)
+	putFile(t, filepath.Join(dir, "a.js"), allows)
+	cr.tree, cr.files = workTree{root: dir}, []string{"a.js"}
+	l := &Lesson{ID: "L-005"}
+	if _, err := evalCheck(Check{Grep: `moment\(`}, l, cr); err != nil || len(cr.allowed) != 1 || cr.allowedCap.notShown != 4 {
+		t.Errorf("a grep check run alone past the cap: kept %+v, %d not shown, %v; want no more and 4", cr.allowed, cr.allowedCap.notShown, err)
+	}
+	hook := &checkRun{}
+	grepFile(regexp.MustCompile(`moment\(`), l, Finding{}, "a.js", []byte(allows), hook)
+	if len(hook.allowed) != 1 || hook.allowedCap.notShown != 2 {
+		t.Errorf("the hook's grep of 3 allowed lines: kept %+v, %d not shown; want 1 and 2", hook.allowed, hook.allowedCap.notShown)
 	}
 }

@@ -74,15 +74,39 @@ type checkRun struct {
 	kept, text int     // findings kept, and the bytes of their lines
 	full       bool    // a cap was reached: no finding is kept from then on
 	read       int64   // distinct content read, against checkReadCap
+	allowedCap listCap // the allowed lines kept, with the bytes of their reasons
+	skippedCap listCap // the skipped entries kept
 }
 
 // The caps of one run (docs/specs/hands-off-p1e-budgets.md, slice 3). Test seams: production code
-// never changes them.
+// never changes them. The allowed lines and the skipped entries have caps of their own with the
+// same numbers: checkKeepCap of each, and checkTextCap of the allowed lines' reasons.
 var (
 	checkReadCap int64 = 4 << 30  // distinct content read: blob sizes in a tree, link texts too; sizes at the open in the work tree
 	checkKeepCap       = 100000   // findings kept
 	checkTextCap       = 64 << 20 // bytes of the kept findings' lines, a line shared by findings once
 )
+
+// listCap counts what a run keeps of one list, as room does for findings: at most checkKeepCap
+// entries and checkTextCap bytes of their text. Past either it keeps none from then on, and counts
+// the rest as not shown.
+type listCap struct {
+	kept, text, notShown int
+	full                 bool
+}
+
+// room says whether the list keeps one more entry whose text adds text bytes, and counts it in or
+// as not shown.
+func (c *listCap) room(text int) bool {
+	if c.full || c.kept >= checkKeepCap || c.text+text > checkTextCap {
+		c.full = true
+		c.notShown++
+		return false
+	}
+	c.kept++
+	c.text += text
+	return true
+}
 
 // part is one entry of a run in today's order: a lesson's code check with what it found, or a
 // lesson's HS_ALLOW, or a command check pre-commit skips. The pass fills the grep parts; finish puts
@@ -111,13 +135,17 @@ func skipPath(p string) bool { return strings.HasPrefix(p, ".hindsight/") }
 // run queues every code check of a lesson as the run's next parts; finish runs them.
 func (cr *checkRun) run(l *Lesson) {
 	if cr.allowEnv[l.ID] {
-		cr.parts = append(cr.parts, &part{allowed: []Allowed{{Lesson: l.ID, Reason: "HS_ALLOW"}}})
+		if cr.allowedCap.room(0) { // its reason is a constant
+			cr.parts = append(cr.parts, &part{allowed: []Allowed{{Lesson: l.ID, Reason: "HS_ALLOW"}}})
+		}
 		return
 	}
 	cr.lessonsOK++
 	for _, c := range l.codeChecks() {
 		if c.Kind() == "command" && !cr.commands {
-			cr.parts = append(cr.parts, &part{skipped: []Skipped{{l.ID, "command", "pre-commit skips command checks (check.precommit_commands)"}}})
+			if cr.skippedCap.room(0) {
+				cr.parts = append(cr.parts, &part{skipped: []Skipped{{l.ID, "command", "pre-commit skips command checks (check.precommit_commands)"}}})
+			}
 			continue
 		}
 		if c.Kind() == "command" && (!cr.ci || cr.unreviewed[l.Path]) && !cr.trusted[commandHash(c.Command)] {
@@ -282,11 +310,12 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 			}
 		}
 	case "grep":
-		one := &checkRun{tree: cr.tree, files: cr.files}
+		one := &checkRun{tree: cr.tree, files: cr.files, allowedCap: cr.allowedCap, skippedCap: cr.skippedCap} // within cr's caps
 		p := one.add(l, c)
 		if herr := one.pass(); herr != nil {
 			return nil, herr
 		}
+		cr.allowedCap, cr.skippedCap = one.allowedCap, one.skippedCap
 		cr.allowed = append(cr.allowed, p.allowed...)
 		cr.skipped = append(cr.skipped, p.skipped...)
 		for _, s := range p.skips {
@@ -334,11 +363,13 @@ type keyRun struct {
 }
 
 // keyGrep is what a grep part found in one content, with no file set: n findings, the ones kept
-// with their lines copied out of the file, and the allowed lines.
+// with their lines copied out of the file, and allows allowed lines, the ones kept with their
+// reasons copied.
 type keyGrep struct {
 	n       int
 	first   Finding
 	found   []Finding
+	allows  int
 	allowed []Allowed
 }
 
@@ -556,6 +587,7 @@ func (cr *checkRun) take(f string, need []int, kr *keyRead, data []byte, err err
 	var src []string
 	var lines map[int]string // the lines of data kept findings hold, copied out of it
 	binary := bytes.IndexByte(data, 0) >= 0
+	listed := false // f is in a part's skips
 	for _, i := range need {
 		p := cr.parts[i]
 		if kr != nil {
@@ -565,7 +597,7 @@ func (cr *checkRun) take(f string, need []int, kr *keyRead, data []byte, err err
 			}
 		}
 		if err != nil {
-			cr.fail(p, f, err)
+			listed = cr.fail(p, f, err, listed)
 			continue
 		}
 		var g *keyGrep
@@ -581,17 +613,23 @@ func (cr *checkRun) take(f string, need []int, kr *keyRead, data []byte, err err
 
 // fail gives part p path f's read error: nothing for a deleted file or a folder (a submodule, a
 // nested repo), a counted skip for one the layer refused or over the per-file cap, and else the
-// error that fails the run.
-func (cr *checkRun) fail(p *part, f string, err error) {
+// error that fails the run. listed says an earlier part has f in its skips, which counts f for
+// the run (checkRun.skip takes the first in part order); it returns whether a part has it now.
+func (cr *checkRun) fail(p *part, f string, err error, listed bool) bool {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
-		return
+		return listed
 	}
 	if reason, ok := skipReason(err); ok {
-		p.skipped = append(p.skipped, Skipped{p.l.ID, p.c.Kind(), f + " " + reason + ", so it was not read"})
-		p.skips = append(p.skips, skippedFile{f, reason})
-		return
+		if cr.skippedCap.room(0) {
+			p.skipped = append(p.skipped, Skipped{p.l.ID, p.c.Kind(), f + " " + reason + ", so it was not read"})
+		}
+		if !listed {
+			p.skips = append(p.skips, skippedFile{f, reason})
+		}
+		return true
 	}
 	p.err = &fileReadErr{f, err}
+	return listed
 }
 
 // grepKey runs grep part p on src, the lines of one content read for path f. What it finds goes to
@@ -630,6 +668,9 @@ func (cr *checkRun) grepKey(p *part, f string, src []string, lines map[int]strin
 		fd.File = f
 		p.findings = append(p.findings, fd)
 	}, func(i int, reason string) {
+		if g.allows++; !cr.allowedCap.room(len(reason)) {
+			return
+		}
 		a := Allowed{Lesson: p.l.ID, Line: i + 1, Reason: strings.Clone(reason)}
 		g.allowed = append(g.allowed, a)
 		a.File = f
@@ -640,7 +681,7 @@ func (cr *checkRun) grepKey(p *part, f string, src []string, lines map[int]strin
 		p.first.File = f
 	}
 	p.n += g.n
-	if g.n == 0 && len(g.allowed) == 0 {
+	if g.n == 0 && g.allows == 0 {
 		return nil
 	}
 	return g
@@ -666,9 +707,13 @@ func (cr *checkRun) give(p *part, g *keyGrep, f string) {
 	}
 	cr.notShown += g.n - len(g.found)
 	for _, a := range g.allowed {
+		if !cr.allowedCap.room(0) { // its reason is the earlier read's
+			continue
+		}
 		a.File = f
 		p.allowed = append(p.allowed, a)
 	}
+	cr.allowedCap.notShown += g.allows - len(g.allowed)
 }
 
 // srcLines are a file's lines as grep checks see them.
@@ -685,7 +730,9 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 	grepLines(re, l.ID, src, func(i int, loc []int) {
 		out = append(out, lineFinding(base, l.ID, src, i, loc, line))
 	}, func(i int, reason string) {
-		cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, File: f, Line: i + 1, Reason: reason})
+		if cr.allowedCap.room(len(reason)) {
+			cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, File: f, Line: i + 1, Reason: reason})
+		}
 	})
 	return out
 }
@@ -1122,7 +1169,8 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 
 	data := map[string]any{"scope": scope, "lessons_checked": cr.lessonsOK, "files_checked": len(files),
 		"duration_ms": elapsed.Milliseconds(), "repeats": nonNil(cr.findings), "skipped": nonNil(append(cr.skipped, cr.cantRun...)),
-		"allowed": nonNil(cr.allowed), "skipped_files": nonNil(cr.skips), "repeats_not_shown": cr.notShown}
+		"allowed": nonNil(cr.allowed), "skipped_files": nonNil(cr.skips), "repeats_not_shown": cr.notShown,
+		"allowed_not_shown": cr.allowedCap.notShown, "skipped_not_shown": cr.skippedCap.notShown}
 
 	for _, s := range cr.untrusted {
 		fix := "Read it, then run it once: hs lessons verify " + s.Lesson
