@@ -126,6 +126,13 @@ func openRepo(dir string) (*Repo, *HSError) {
 	case h.way == noHome:
 		return nil, rootFix(notSetUp(h.tree), dir)
 	}
+	if h.way == outerHome {
+		r, tracked, herr := openOuter(h, []string{h.path})
+		if herr == nil && !tracked[h.path] {
+			herr = rootFix(notSetUp(h.tree), dir)
+		}
+		return r, herr
+	}
 	// The walk from dir finds the same top unless a .git that step 1 walks past is on the way;
 	// then the check runs at the work tree itself.
 	root, herr := repoRoot(dir)
@@ -135,26 +142,55 @@ func openRepo(dir string) (*Repo, *HSError) {
 		}
 	}
 	home := root
-	switch h.way {
-	case outerHome:
-		// Step 2: the outer repo's index tracks the path, so its lessons judge it there.
-		if root, herr = repoRoot(h.home); herr != nil {
-			return nil, herr
-		}
-		out, err := git(root, "ls-files", "-z", "--", filepath.ToSlash(relTo(root, h.path)))
-		if herr := gitHSError(err); herr != nil {
-			return nil, herr
-		}
-		if out == "" {
-			return nil, rootFix(notSetUp(h.tree), dir)
-		}
-		home = root
-	case borrowedHome:
+	if h.way == borrowedHome {
 		if err := (&Repo{Root: root}).checkBorrowed(h); err != nil {
 			return nil, refusalErr("HS002", "", err)
 		}
 		home = h.home
 	}
+	return loadRepo(h, root, home, dir)
+}
+
+// openOuter is step 2 for paths whose step 1 gave the outer candidate h, all in h's work tree T:
+// one ls-files call in the outer work tree for all of them. Nothing runs in T, which an agent
+// may have planted (a gitdir: file naming the outer .git, a link to another repo's .git,
+// objects/info/alternates) for piece 1b to refuse, which would take the files the outer index
+// tracks out of its lessons. tracked holds the paths the outer index tracks; r is the outer repo,
+// nil when it tracks none of them.
+func openOuter(h pathHome, paths []string) (r *Repo, tracked map[string]bool, herr *HSError) {
+	root, herr := repoRoot(h.home)
+	if herr != nil {
+		return nil, nil, herr
+	}
+	// ponytail: one call for all the paths; a list past the argument limit fails as HS002.
+	args := []string{"ls-files", "-z", "--"}
+	for _, p := range paths {
+		args = append(args, filepath.ToSlash(relTo(root, p)))
+	}
+	out, err := git(root, args...)
+	if herr := gitHSError(err); herr != nil {
+		return nil, nil, herr
+	}
+	tracked = map[string]bool{}
+	rel := args[3:]
+	// An entry answers the path it is, or a folder path above it, as a pathspec matches.
+	for _, e := range zsplit(out) {
+		for i, p := range paths {
+			if e == rel[i] || strings.HasPrefix(e, rel[i]+"/") {
+				tracked[p] = true
+			}
+		}
+	}
+	if len(tracked) == 0 {
+		return nil, tracked, nil
+	}
+	r, herr = loadRepo(h, root, root, h.path)
+	return r, tracked, herr
+}
+
+// loadRepo is the Repo of the work tree root whose checks passed, with the config of home, the
+// folder that holds .hindsight/. dir is the folder asked about, for the error's Fix lines.
+func loadRepo(h pathHome, root, home, dir string) (*Repo, *HSError) {
 	r := &Repo{Root: root, Home: home, Cfg: defaultConfig()}
 	d, err := r.homeFiles()
 	if err != nil {

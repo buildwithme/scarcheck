@@ -1215,9 +1215,13 @@ func hooksStatus(g *Global) (any, *HSError) {
 	if err != nil {
 		return nil, refusalErr("HS020", "", err)
 	}
-	rules, herr := rulesFiles(r)
-	if herr != nil {
-		return nil, herr
+	rules, rulesErr := rulesFiles(r)
+	if rulesErr != nil {
+		// A typo in compile.targets does not cost the report: those rows show no file.
+		rules = nil
+		for _, t := range r.Cfg.Compile.Targets {
+			rules = append(rules, rulesFile{Target: t})
+		}
 	}
 	u := g.ui
 	last := map[string]time.Time{}
@@ -1345,13 +1349,21 @@ func hooksStatus(g *Global) (any, *HSError) {
 	}
 	data["ci"] = map[string]any{"on": ci}
 	for _, f := range rules {
-		if t := f.Target; t == "cursor" || t == "cline" || t == "copilot" {
+		t := f.Target
+		switch {
+		case t != "cursor" && t != "cline" && t != "copilot":
+		case f.Path == "":
+			u.Result("%-12s %s n/a  rules file only, no tool hooks yet", t, u.sym("-"))
+		default:
 			file := relTo(r.Root, f.Path)
 			if f.Block != "" {
 				file = tilde(f.Path)
 			}
 			u.Result("%-12s %s n/a  rules file only, no tool hooks yet · %s", t, u.sym("-"), visible(file))
 		}
+	}
+	if rulesErr != nil {
+		u.Warn(fmt.Sprintf("%s (%s), so no rules file is named", rulesErr.Message, rulesErr.Code), "")
 	}
 	if len(lat) > 0 {
 		var parts []string
@@ -1749,6 +1761,12 @@ func (j *hookJob) open(dir string, quiet bool) (*Repo, *HSError) {
 		}
 		return nil, herr
 	}
+	j.judge(r)
+	return r, nil
+}
+
+// judge notes r, just opened, as judged in this call.
+func (j *hookJob) judge(r *Repo) {
 	if len(j.judged) == 0 {
 		j.timer.setRepo(r)
 		hookStall(r, j.stderr)
@@ -1756,7 +1774,37 @@ func (j *hookJob) open(dir string, quiet bool) (*Repo, *HSError) {
 	if !slices.ContainsFunc(j.judged, func(o *Repo) bool { return o.home() == r.home() }) {
 		j.judged = append(j.judged, r)
 	}
-	return r, nil
+}
+
+// openOuter is step 2 for the paths rps of one work tree whose step 1 gave the outer candidate h:
+// one ls-files call for those not asked about yet, each answer kept as open keeps it.
+func (j *hookJob) openOuter(h pathHome, rps []string) {
+	var ask []string
+	for _, rp := range rps {
+		if _, ok := j.opened[rp]; !ok && !slices.Contains(ask, rp) {
+			ask = append(ask, rp)
+		}
+	}
+	if len(ask) == 0 {
+		return
+	}
+	r, tracked, herr := openOuter(h, ask)
+	if herr != nil {
+		hookOpenErr(j.stderr, herr)
+	}
+	for _, rp := range ask {
+		switch {
+		case herr != nil:
+			j.opened[rp] = openHit{nil, herr}
+		case tracked[rp]:
+			j.opened[rp] = openHit{r, nil}
+		default:
+			j.opened[rp] = openHit{nil, notSetUp(h.tree)}
+		}
+	}
+	if r != nil {
+		j.judge(r)
+	}
 }
 
 // hookOpenErr: a repo that cannot be opened fails open like every hook error, but not silently
@@ -1861,10 +1909,24 @@ func (j *hookJob) cwdCtx(lessons bool) *hookCtx {
 // pathCtxs are the handlers for the paths a file tool names, one per repo, each with that repo's
 // paths: at most 8 work trees, counted by identity, are opened and get lessons.
 func (j *hookJob) pathCtxs(paths []string) []*hookCtx {
+	type named struct {
+		rp  string
+		h   pathHome
+		err error
+	}
+	ns := make([]named, len(paths))
+	outer := map[fileID][]string{} // each work tree's paths with an outer candidate, asked about at once
+	for i, p := range paths {
+		rp, h, err := j.pathHome(p)
+		ns[i] = named{rp, h, err}
+		if err == nil && h.way == outerHome {
+			outer[h.treeID] = append(outer[h.treeID], rp)
+		}
+	}
 	var out []*hookCtx
 	trees := map[fileID]bool{}
-	for _, p := range paths {
-		rp, h, err := j.pathHome(p)
+	for i, p := range paths {
+		rp, h, err := ns[i].rp, ns[i].h, ns[i].err
 		if err == nil && h.way == noHome {
 			continue
 		}
@@ -1873,6 +1935,9 @@ func (j *hookJob) pathCtxs(paths []string) []*hookCtx {
 				continue
 			}
 			trees[h.treeID] = true
+		}
+		if err == nil && h.way == outerHome {
+			j.openOuter(h, outer[h.treeID])
 		}
 		r := j.openPath(rp, h, err, false)
 		if r == nil {
@@ -2108,7 +2173,7 @@ func (h *hookCtx) scopeLabel(l *Lesson) string {
 	if s == "repo" || s == "" {
 		s = h.r.Cfg.Repo
 		if s == "" {
-			s = filepath.Base(h.r.Root)
+			s = filepath.Base(h.r.home())
 		}
 	}
 	return l.State + ", " + visible(s)
@@ -2472,12 +2537,7 @@ func recordsDir() string {
 // An existing file is also compared by inode: another Unicode form of the name (APFS ignores
 // it), or a link to the token, is the same file.
 func lockedFile(p string) bool {
-	fold := func(p string) string { return foldKey(filepath.ToSlash(filepath.Clean(p))) }
-	s := fold(p)
-	if s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/") {
-		return true
-	}
-	if d := recordsDir(); d != "" && strings.HasPrefix(s+"/", fold(d)+"/") {
+	if lockedText(p) == stateMsg {
 		return true
 	}
 	if a, err := os.Stat(p); err == nil {
@@ -2488,6 +2548,24 @@ func lockedFile(p string) bool {
 		}
 	}
 	return false
+}
+
+// lockedText is what the protections say of the path p by its text alone, cleaned and folded as
+// lockedFile compares it, with no file system call: stateMsg for the sign-in token, the allow
+// key, the session records and .hindsight/state; configMsg for the two config files of any
+// .hindsight/, set up or not, so a folder planted to stop step 1 inside .hindsight/ (HEAD,
+// objects, refs) does not let a write to them through; "" otherwise.
+func lockedText(p string) string {
+	fold := func(p string) string { return foldKey(path.Clean(filepath.ToSlash(p))) } // text only: path, not filepath
+	s := fold(p)
+	switch d := recordsDir(); {
+	case s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/"),
+		d != "" && strings.HasPrefix(s+"/", fold(d)+"/"):
+		return stateMsg
+	case strings.HasSuffix(s, "/.hindsight/config.toml") || strings.HasSuffix(s, "/.hindsight/config.local.toml"):
+		return configMsg
+	}
+	return ""
 }
 
 // keyGlob is a glob in .hindsight/ or the config folder itself (~/.config/hindsight/*), next
@@ -2652,19 +2730,31 @@ func (j *hookJob) agentAllow(home bool) bool {
 }
 
 // protectFiles is the protections for the paths a file tool names, every one of them, before any
-// lookup and with no git process: the locked files, then .hindsight/state and the config files
+// lookup and with no git process: first the text of every path (lockedText), so paths that are
+// slow to resolve cannot run the hook out of time before a protected one is reached; then each
+// path resolved: the locked files, the config names, then .hindsight/state and the config files
 // under each .hindsight/ that step 1 noted on the way up. at is the refused path.
 func (j *hookJob) protectFiles(paths []string) (msg, at string) {
-	for _, p := range paths {
+	abs := make([]string, len(paths))
+	for i, p := range paths {
 		if !filepath.IsAbs(p) {
 			p = sub(j.in.Cwd, p) // as text: filepath.Join would apply ".." before the links
 		}
+		if msg := lockedText(p); msg != "" {
+			return msg, p
+		}
+		abs[i] = p
+	}
+	for _, p := range abs {
 		rp, err := resolveLink(p)
 		if lockedFile(p) || err == nil && lockedFile(rp) {
 			return stateMsg, p
 		}
 		if err != nil {
 			rp = p
+		}
+		if lockedText(rp) == configMsg {
+			return configMsg, p
 		}
 		h, _ := j.home(filepath.Dir(rp))
 		for _, n := range h.noted {
