@@ -56,20 +56,25 @@ func treeGit(t *testing.T, tr *testRepo, feed func(w io.Writer), args ...string)
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", tr.root}, args...)...)
 	var werr error
+	fed := make(chan struct{})
 	if feed != nil {
 		in, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		go func() {
+			defer close(fed)
 			w := bufio.NewWriterSize(in, 1<<20)
 			feed(w)
 			if werr = w.Flush(); werr == nil {
 				werr = in.Close()
 			}
 		}()
+	} else {
+		close(fed)
 	}
 	out, err := cmd.CombinedOutput()
+	<-fed
 	if err != nil || werr != nil {
 		t.Fatalf("git %v: %v %v\n%s", args, err, werr, out)
 	}
