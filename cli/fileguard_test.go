@@ -41,7 +41,7 @@ var guardMembers = map[string][]string{
 	"syscall": {"EINVAL", "EISDIR", "ELOOP", "ENOTDIR", "SIGABRT", "SIGBUS", "SIGFPE", "SIGHUP", "SIGILL",
 		"SIGKILL", "SIGPIPE", "SIGQUIT", "SIGSEGV", "SIGSYS", "SIGTERM", "SIGTRAP", "Signal", "Stat_t", "Umask", "WaitStatus"},
 	"io/ioutil":     nil,
-	"io/fs":         {"DirEntry", "ErrNotExist", "FileInfo", "ModeSymlink", "PathError"},
+	"io/fs":         {"DirEntry", "ErrExist", "ErrNotExist", "FileInfo", "ModeSymlink", "PathError"},
 	"net":           {"ParseIP"},
 	"path/filepath": {"Abs", "Base", "Dir", "FromSlash", "IsAbs", "Join", "Rel", "Separator", "ToSlash"},
 	"net/http":      {"Client", "ErrUseLastResponse", "NewRequest", "Request"},

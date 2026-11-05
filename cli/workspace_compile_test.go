@@ -164,6 +164,35 @@ func TestWorkspaceCompileWhereItWrites(t *testing.T) {
 	}
 }
 
+// Local only also needs no tracked file under .hindsight/, the rule hs init --local uses: a nested
+// repo whose config git ignores but which commits a lesson writes its own CLAUDE.md and leaves the
+// workspace's byte for byte, so its publisher's lesson text never reaches the workspace's file.
+func TestWorkspaceCompileTrackedLesson(t *testing.T) {
+	w := newWCWS(t)
+	wsMD := filepath.Join(w.ws, "CLAUDE.md")
+	before := fileBytes(wsMD)
+	pub := w.repo(filepath.Join(w.ws, "pub"), "untracked", wcConfig(`"pub"`, "claude-code"))
+	putFile(t, filepath.Join(pub, ".git", "info", "exclude"), ".hindsight/config.toml\n")
+	w.f.git(pub, "add", "--", ".hindsight/lessons/L-001.md")
+	w.f.git(pub, "commit", "-qm", "lessons")
+	if err := w.f.cmd(pub, "check-ignore", "-q", "--", ".hindsight/config.toml").Run(); err != nil {
+		t.Fatalf("positive control: git does not ignore pub's config: %v", err)
+	}
+	if ls := w.f.git(pub, "ls-files", "--", ".hindsight"); ls != ".hindsight/lessons/L-001.md" {
+		t.Fatalf("positive control: git tracks %q under pub's .hindsight/", ls)
+	}
+
+	wcMust(t, pub)
+	own := fileBytes(filepath.Join(pub, "CLAUDE.md"))
+	if !strings.HasPrefix(own, "# pub team\n\n<!-- hindsight:start v1 sha=") || !strings.HasSuffix(own, wcL1+"\n<!-- hindsight:end -->\n") {
+		t.Errorf("the repo that commits a lesson compiles into its own CLAUDE.md:\n%s", own)
+	}
+	wantFile(t, "the compile of a repo that commits a lesson", wsMD, before)
+	if fileExists(filepath.Join(w.ws, "AGENTS.md")) {
+		t.Error("the compile of a repo that commits a lesson wrote the workspace's AGENTS.md")
+	}
+}
+
 // Check 16: two nested repos keep two blocks and each compile replaces only its own; the
 // workspace's own unnamed block stays byte for byte; a hand-edited named block is HS020 for that
 // block only, and the other blocks are still written; --force replaces only the one block.

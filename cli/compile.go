@@ -106,17 +106,23 @@ func compileDestOf(r *Repo, targets []string) (compileDest, *HSError) {
 	return compileDest{top: r.Root, d: d}, nil
 }
 
-// localOnly: git ignores the home's config.toml in the home's own work tree. git never counts a
-// tracked file as ignored, so a repo that shares its config, or will once it is committed, is not.
+// localOnly: git ignores the home's config.toml in the home's own work tree and tracks no file
+// under .hindsight/, the rule hs init --local uses. git never counts a tracked file as ignored, so
+// a repo that shares its config, or will once it is committed, is not; nor is one that ignores its
+// config but commits lessons, whose publisher's lesson text would reach the workspace's files.
 func localOnly(r *Repo) (bool, *HSError) {
 	_, err := runGit(r.home(), "check-ignore", "-q", "--", ".hindsight/config.toml")
 	switch {
-	case err == nil:
-		return true, nil
 	case exitCode(err) == 1:
 		return false, nil
+	case err != nil:
+		return false, gitHSError(err)
 	}
-	return false, gitHSError(err)
+	out, err := runGit(r.home(), "ls-files", "-z", "--", ".hindsight")
+	if err != nil {
+		return false, gitHSError(err)
+	}
+	return len(out) == 0, nil
 }
 
 var blockNameRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)

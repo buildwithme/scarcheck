@@ -894,7 +894,12 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	outCap := gitOutCapFor(args)
 	out := &capBuffer{max: outCap, full: cancel}
 	errb := &capBuffer{max: gitErrCap}
-	cmd := gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, pin, index, config), wait)
+	env := gitEnviron(homeDir(), hstestBuild, pin, index, config)
+	if args[0] == "check-ignore" {
+		// check-ignore refuses literal pathspecs (exit 128); its paths are constants hs passes after --.
+		env = slices.DeleteFunc(env, func(kv string) bool { return kv == "GIT_LITERAL_PATHSPECS=1" })
+	}
+	cmd := gitCommand(ctx, bin, dir, args, env, wait)
 	cmd.Stdout, cmd.Stderr = out, errb
 	gitLive.Lock()
 	if gitLive.stopped {

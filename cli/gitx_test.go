@@ -1238,6 +1238,14 @@ func TestGitRefusals(t *testing.T) {
 			t.Errorf("runner refused %q: %v", args, err)
 		}
 	}
+	// check-ignore through the runner: exit 0 for an ignored path, 1 for one that is not, and neither file exists.
+	putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".claude/settings.local.json\n")
+	for p, want := range map[string]int{".claude/settings.local.json": 0, ".hindsight/config.toml": 1} {
+		_, err := runGit(dir, "check-ignore", "-q", "--", p)
+		if code := exitCode(err); err == nil && want != 0 || err != nil && code != want {
+			t.Errorf("runner check-ignore -q -- %s: %v, want exit %d", p, err, want)
+		}
+	}
 	// Positive controls.
 	f.cmd(dir, "log", "-1", "--format=%s", "--output="+out).Run()
 	if _, err := os.Stat(out); err != nil {
@@ -2819,8 +2827,15 @@ func TestLessonTextIsEscaped(t *testing.T) {
 	const shown = `\x1b]0;OWNED\x07\x1b[2J`
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	old, _ := os.ReadFile(filepath.Join(tr.root, ".hindsight", "config.toml"))
-	putFile(t, filepath.Join(tr.root, ".hindsight", "config.toml"), strings.Replace(string(old), "repo = ", "repo = \"r\\x1b[2J\" # ", 1))
+	cfg := filepath.Join(tr.root, ".hindsight", "config.toml")
+	old, _ := os.ReadFile(cfg)
+	// A hidden character in the repo value never reaches a rules file or the terminal: compile refuses it.
+	putFile(t, cfg, strings.Replace(string(old), "repo = ", "repo = \"r\\x1b[2J\" # ", 1))
+	if _, se := tr.hs(2, "compile"); !strings.Contains(se, "The repo name in .hindsight/config.toml holds a hidden character (U+001B at 2)") ||
+		!strings.Contains(se, "HS001") || strings.ContainsAny(se, "\x1b\x07") {
+		t.Errorf("hs compile with an ESC in the repo value, want HS001 naming it in escapes:\n%q", se)
+	}
+	putFile(t, cfg, strings.Replace(string(old), "repo = ", "repo = \"r [2J\" # ", 1))
 	yamlEvil := `\x1b]0;OWNED\x07\x1b[2J` // YAML's own \x escapes
 	tr.write(".hindsight/lessons/L-001.md", "---\nid: L-001\nrule: \"Use dayjs "+yamlEvil+" not moment\"\nscope: repo\nstatus: verified\n"+
 		"learned_by: \"alex"+yamlEvil+"\"\nevidence:\n  - commit: \"abc"+yamlEvil+"\"\n    correction: \"you said "+yamlEvil+"\"\n"+
