@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/bits"
 	"os"
@@ -597,12 +598,20 @@ type Event struct {
 
 func (r *Repo) logEvent(e Event) {
 	e.At = time.Now().UTC()
-	appendJSONL(r, ".hindsight/state/events.jsonl", e)
+	appendJSONL(r, eventsLog, e)
 }
 
-// appendJSONL appends one record. State files hold prompt text and commands, so they are
-// private (0600) and the state folder ignores itself even if .hindsight/.gitignore is gone.
-// After a memory stop it writes nothing.
+// The two state logs that rotate (appendLog), and the totals file a rotation of events.jsonl keeps.
+const (
+	eventsLog  = ".hindsight/state/events.jsonl"
+	hooksLog   = ".hindsight/state/hooks.jsonl"
+	caughtFile = ".hindsight/state/caught.json"
+	maxCaught  = 4 << 20
+)
+
+// appendJSONL appends one record; the two logs rotate. State files hold prompt text and commands,
+// so they are private (0600) and the state folder ignores itself even if .hindsight/.gitignore is
+// gone. After a memory stop it writes nothing.
 func appendJSONL(r *Repo, rel string, v any) error {
 	if err := memoryStopped(); err != nil {
 		return err
@@ -612,7 +621,106 @@ func appendJSONL(r *Repo, rel string, v any) error {
 		return err
 	}
 	b, _ := json.Marshal(v)
-	return d.appendIn(rel, append(b, '\n'))
+	b = append(b, '\n')
+	switch rel {
+	case eventsLog:
+		return d.appendLog(rel, b, &logFold{caughtFile, func(old io.Reader) ([]byte, error) { return foldCaught(d, old) }})
+	case hooksLog:
+		return d.appendLog(rel, b, nil)
+	}
+	return d.appendIn(rel, b)
+}
+
+// caughtTotals is .hindsight/state/caught.json: the catches of the events.jsonl.1 files that
+// rotations replaced.
+type caughtTotals struct {
+	Through time.Time              `json:"through"` // the newest catch added
+	Lessons map[string]caughtCount `json:"lessons"`
+}
+
+// caughtCount is a lesson's catches: how many, and the time and agent of the last one.
+type caughtCount struct {
+	N      int       `json:"count"`
+	Last   time.Time `json:"last"`
+	Source string    `json:"source,omitempty"`
+}
+
+func (t *caughtTotals) add(e Event) {
+	c := t.Lessons[e.Lesson]
+	c.N++
+	if !e.At.Before(c.Last) {
+		c.Last, c.Source = e.At, e.Source
+	}
+	t.Lessons[e.Lesson] = c
+}
+
+// readCaught reads caught.json, up to 4 MB; a missing file holds no totals.
+func readCaught(d *repoDir) (caughtTotals, error) {
+	t := caughtTotals{Lessons: map[string]caughtCount{}}
+	b, err := d.readIn(caughtFile, maxCaught, noLinks)
+	if errors.Is(err, fs.ErrNotExist) {
+		return t, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &t)
+	}
+	if err != nil {
+		return caughtTotals{Lessons: map[string]caughtCount{}}, err
+	}
+	if t.Lessons == nil {
+		t.Lessons = map[string]caughtCount{}
+	}
+	return t, nil
+}
+
+// foldCaught adds the catches in old, the events.jsonl.1 a rotation replaces, to caught.json's
+// totals, and gives the file's new bytes. Only catches after its through are added, so a .1 that
+// a cut run folded before its rename is not counted twice.
+func foldCaught(d *repoDir, old io.Reader) ([]byte, error) {
+	t, err := readCaught(d)
+	if err != nil {
+		return nil, err
+	}
+	through := t.Through
+	sc := bufio.NewScanner(old)
+	sc.Buffer(make([]byte, 64*1024), maxLine)
+	for sc.Scan() {
+		var e Event
+		// Only the lines that can be catches are decoded: a fold runs inside a hook run.
+		if !bytes.Contains(sc.Bytes(), []byte(`"caught"`)) || json.Unmarshal(sc.Bytes(), &e) != nil || e.Type != "caught" || !e.At.After(through) {
+			continue
+		}
+		t.add(e)
+		if e.At.After(t.Through) {
+			t.Through = e.At
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(t)
+	if len(b) > maxCaught {
+		return nil, errors.New(caughtFile + " would hold more than 4 MB")
+	}
+	return b, nil
+}
+
+// catches counts each lesson's catches: caught.json's totals plus the caught events after its
+// through in the two files of events.jsonl.
+func (r *Repo) catches() map[string]caughtCount {
+	t := caughtTotals{Lessons: map[string]caughtCount{}}
+	if d, err := r.homeFiles(); err == nil {
+		var cerr error
+		if t, cerr = readCaught(d); cerr != nil {
+			noteRefused(cerr)
+		}
+	}
+	readLog(r, eventsLog, func(e Event) {
+		if e.Type == "caught" && e.At.After(t.Through) {
+			t.add(e)
+		}
+	})
+	return t.Lessons
 }
 
 // ensureDir creates rel with noLinks, 0700; under .hindsight/state it also drops a "*" .gitignore
@@ -638,6 +746,28 @@ func readJSONL[T any](r *Repo, rel string, fn func(T)) {
 		return
 	}
 	defer f.Close()
+	scanJSONL(f, fn)
+}
+
+// readLog is readJSONL for a log that rotates (appendLog): it reads rel.1, then rel, each up to
+// its last logTail bytes.
+func readLog[T any](r *Repo, rel string, fn func(T)) {
+	d, err := r.homeFiles()
+	if err != nil {
+		return
+	}
+	rs, errs := d.openLogs(rel)
+	for _, err := range errs {
+		noteRefused(err)
+	}
+	for _, f := range rs {
+		scanJSONL(f, fn)
+		f.Close()
+	}
+}
+
+// scanJSONL calls fn for each line of f that decodes; bad lines are skipped.
+func scanJSONL[T any](f io.Reader, fn func(T)) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), maxLine)
 	for sc.Scan() {
@@ -666,7 +796,7 @@ func noteRefused(err error) {
 
 func (r *Repo) events() []Event {
 	var out []Event
-	readJSONL(r, ".hindsight/state/events.jsonl", func(e Event) { out = append(out, e) })
+	readLog(r, eventsLog, func(e Event) { out = append(out, e) })
 	return out
 }
 

@@ -1227,7 +1227,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 	last := map[string]time.Time{}
 	lat := map[string][]float64{}
 	var runs []hookRun
-	readJSONL(r, ".hindsight/state/hooks.jsonl", func(h hookRun) { runs = append(runs, h) })
+	readLog(r, hooksLog, func(h hookRun) { runs = append(runs, h) })
 	if len(runs) > 200 {
 		runs = runs[len(runs)-200:]
 	}
@@ -1375,7 +1375,28 @@ func hooksStatus(g *Global) (any, *HSError) {
 		}
 		u.Result("p95, last %d calls: %s", len(runs), strings.Join(parts, " · "))
 	}
+	data["hook_errors"] = hookErrors(r, u)
 	return data, nil
+}
+
+// hookErrors shows the hook_error events of the last 7 days, when there are any, and gives them
+// for --json.
+func hookErrors(r *Repo, u *UI) map[string]any {
+	n, last := 0, Event{}
+	cut := time.Now().Add(-7 * 24 * time.Hour)
+	for _, e := range r.events() {
+		if e.Type == "hook_error" && e.At.After(cut) {
+			n++
+			if !e.At.Before(last.At) {
+				last = e
+			}
+		}
+	}
+	if n == 0 {
+		return map[string]any{"count": 0}
+	}
+	u.Result("%-12s %d in the last 7 days · last %s (%s): %s", "hook errors", n, ago(last.At), visible(last.Source), visible(last.Detail))
+	return map[string]any{"count": n, "last": map[string]any{"at": last.At, "agent": last.Source, "detail": last.Detail}}
 }
 
 // p95 is the nearest-rank 95th percentile of sorted values: the ceil(0.95*n)-th smallest.

@@ -63,12 +63,8 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		states[s] = true
 	}
 	caught := map[string]int{}
-	last := map[string]time.Time{}
-	for _, e := range r.events() {
-		if e.Type == "caught" {
-			caught[e.Lesson]++
-			last[e.Lesson] = e.At
-		}
+	for id, c := range r.catches() {
+		caught[id] = c.N
 	}
 	var out []*Lesson
 	for _, l := range ls {
@@ -234,15 +230,9 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	if len(ev) > 0 {
 		field("evidence", strings.Join(ev, "\n"))
 	}
-	n, last := 0, Event{}
-	for _, e := range r.events() {
-		if e.Type == "caught" && e.Lesson == l.ID {
-			n++
-			last = e
-		}
-	}
-	if n > 0 {
-		field("caught", fmt.Sprintf("%s · last %s, %s", plural(n, "repeat", "repeats"), ago(last.At), agentName(last.Source)))
+	c := r.catches()[l.ID]
+	if c.N > 0 {
+		field("caught", fmt.Sprintf("%s · last %s, %s", plural(c.N, "repeat", "repeats"), ago(c.Last), visible(agentName(c.Source))))
 	}
 	by := l.LearnedBy
 	if by == "" {
@@ -257,7 +247,7 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	}
 	field("file", visible(relTo(r.home(), l.Path)))
 	return map[string]any{"id": l.ID, "state": l.State, "rule": l.Rule, "scope": l.Scope, "checks": l.Checks,
-		"proposed_checks": nonNil(l.ProposedChecks), "proof": l.Proof, "evidence": nonNil(l.Evidence), "caught": n,
+		"proposed_checks": nonNil(l.ProposedChecks), "proof": l.Proof, "evidence": nonNil(l.Evidence), "caught": c.N,
 		"review_after": l.ReviewAfter, "file": relTo(r.home(), l.Path)}, nil
 }
 

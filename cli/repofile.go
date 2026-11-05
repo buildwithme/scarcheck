@@ -99,6 +99,21 @@ var (
 	repoNamesSeam func(n int)       // after each chunk a listing reads, with its number of names
 )
 
+// The state logs that rotate, hooks.jsonl and events.jsonl (docs/specs/hands-off-p1e-budgets.md,
+// slice 5). Test seams: production code never changes them.
+var (
+	logRotateAt int64 = 4 << 20 // a log of this size or more is renamed to <name>.1 before the next append
+	logTail     int64 = 8 << 20 // a reader reads each of a log's two files in its last logTail bytes
+)
+
+// Test seams, called in test builds only: logRotateSeam at two steps of a rotation, "lock" once
+// appendLog found the log big enough and before it tries the lock, "rename" after the fold and
+// before the rename; logReadSeam with each read of a log reader and its bytes.
+var (
+	logRotateSeam func(rel, step string)
+	logReadSeam   func(rel string, n int)
+)
+
 // --- the system calls, each retried on EINTR, each open with O_CLOEXEC ---
 
 // eintr runs f again while the OS cuts it short with EINTR, as Go's os package does.
@@ -1268,6 +1283,11 @@ func (d *repoDir) writeIn(rel string, data []byte, mode os.FileMode, rule linkRu
 	if err := memoryStopped(); err != nil {
 		return err
 	}
+	return d.writeHeld(rel, data, mode, rule)
+}
+
+// writeHeld is writeIn's write, for a caller that holds writeMu and checked the memory stop.
+func (d *repoDir) writeHeld(rel string, data []byte, mode os.FileMode, rule linkRule) error {
 	w, err := d.walkIn(rel, rule, walkOpts{mk: true})
 	if err != nil {
 		return err
@@ -1394,16 +1414,194 @@ func (d *repoDir) appendIn(rel string, data []byte) error {
 	return nil
 }
 
+// appendLog appends data to the state log rel as appendIn does, and first rotates rel when it
+// holds logRotateAt or more. The rotation runs under the flock of the file it renames, tried once
+// without waiting, and only while rel is still that file (device and inode): fold keeps what the
+// older rel.1 holds, rel is renamed to rel.1, replacing it, and data goes into a new rel. A lock
+// another run holds, a fold that fails or a rename that fails leave rel as it is, and data goes
+// into it; when another run rotated rel meanwhile, data goes into its new rel. Where flock is not
+// supported (repofile_sys_other.go) nothing is rotated.
+func (d *repoDir) appendLog(rel string, data []byte, fold *logFold) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := memoryStopped(); err != nil {
+		return err
+	}
+	w, err := d.logWalk(rel)
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	fd, err := w.openLog(syscall.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	var st syscall.Stat_t
+	if fstat(fd, &st) == nil && st.Size >= logRotateAt {
+		if fd, err = d.rotate(w, fd, idOf(&st), fold); err != nil {
+			return err
+		}
+	}
+	err = writeAll(fd, data)
+	if cerr := syscall.Close(fd); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return &fs.PathError{Op: "write", Path: rel, Err: err}
+	}
+	return nil
+}
+
+// logFold keeps what a rotation drops: fn reads the <name>.1 the rename is about to replace, as a
+// log reader reads it, and gives the new bytes of the state file rel, written through a temp file.
+type logFold struct {
+	rel string
+	fn  func(old io.Reader) ([]byte, error)
+}
+
+// rotate is appendLog's rotation of the log w found and opened at fd, the file id. It gives the
+// file to append to, and closes the other.
+func (d *repoDir) rotate(w *walk, fd int, id fileID, fold *logFold) (int, error) {
+	if hstestBuild && logRotateSeam != nil {
+		logRotateSeam(w.rel, "lock")
+	}
+	if eintr(func() error { return rawFlock(fd, syscall.LOCK_EX|syscall.LOCK_NB) }) != nil {
+		return fd, nil // another run holds the lock, or there is no flock here
+	}
+	var st syscall.Stat_t
+	if err := statAt(w.dir(), w.name, &st); err != nil || idOf(&st) != id {
+		syscall.Close(fd) // another run rotated it: the record goes into the new file
+		w.exists = false
+		return w.openLog(syscall.O_WRONLY)
+	}
+	if fold != nil && d.foldLog(w.rel, fold) != nil {
+		return fd, nil
+	}
+	if hstestBuild && logRotateSeam != nil {
+		logRotateSeam(w.rel, "rename")
+	}
+	if renameAt(w.dir(), w.name, w.name+".1") != nil {
+		return fd, nil
+	}
+	w.exists = false
+	nfd, err := w.openLog(syscall.O_WRONLY)
+	if err != nil {
+		return fd, nil // the record goes into the old file, now rel.1, which readers read too
+	}
+	syscall.Close(fd)
+	return nfd, nil
+}
+
+// foldLog writes what fold keeps of the rel.1 a rotation of rel is about to replace. A rel.1 no
+// reader reads (missing, or refused) holds nothing to keep.
+func (d *repoDir) foldLog(rel string, fold *logFold) error {
+	old, err := d.tailIn(rel + ".1")
+	if err != nil {
+		return nil
+	}
+	defer old.Close()
+	b, err := fold.fn(old)
+	if err != nil {
+		return err
+	}
+	return d.writeHeld(fold.rel, b, 0o600, noLinks)
+}
+
+// logReader reads a log file as tailIn opened it.
+type logReader struct {
+	fileReader
+	rel string
+	id  fileID
+	cut bool // the window starts inside the file: its bytes up to the first newline are dropped
+}
+
+func (r *logReader) Read(p []byte) (int, error) {
+	for {
+		n, err := r.fileReader.Read(p)
+		if hstestBuild && logReadSeam != nil {
+			logReadSeam(r.rel, n)
+		}
+		if !r.cut || n == 0 {
+			return n, err
+		}
+		if i := bytes.IndexByte(p[:n], '\n'); i >= 0 {
+			r.cut = false
+			if n = copy(p, p[i+1:n]); n > 0 {
+				return n, err
+			}
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+}
+
+// tailIn opens the state file rel, of any size, to read as a log reader does: its last logTail
+// bytes up to its size at the open, from the first line that starts in them.
+func (d *repoDir) tailIn(rel string) (*logReader, error) {
+	w, err := d.walkIn(rel, noLinks, walkOpts{})
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	fd, err := w.openFile(syscall.O_RDONLY, -1)
+	if err != nil {
+		return nil, err
+	}
+	r := &logReader{fileReader: fileReader{fd: fd, left: w.st.Size}, rel: rel, id: idOf(&w.st)}
+	if skip := w.st.Size - logTail; skip > 0 {
+		r.off, r.left, r.cut = skip, logTail, true
+	}
+	return r, nil
+}
+
+// openLogs opens the two files of the log rel to read, in the order a reader reads them: rel.1,
+// then rel, each as tailIn opens it. rel is opened first, so a rotation between the two opens
+// shows one file twice, and it is read once. A missing file is left out; errs holds each other
+// refusal.
+func (d *repoDir) openLogs(rel string) (rs []io.ReadCloser, errs []error) {
+	cur, err := d.tailIn(rel)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	old, err := d.tailIn(rel + ".1")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	if old != nil && cur != nil && old.id == cur.id {
+		old.Close()
+		old = nil
+	}
+	if old != nil {
+		rs = append(rs, old)
+	}
+	if cur != nil {
+		rs = append(rs, cur)
+	}
+	return rs, errs
+}
+
 // openLog opens the state file rel to append (acc is O_WRONLY or O_RDWR), made 0600 when missing; it must have one name.
 func (d *repoDir) openLog(rel string, acc int) (int, error) {
-	if !strings.HasPrefix(rel, ".hindsight/state/") {
-		return -1, &fileRefused{rel, reasonOpen(syscall.EINVAL)}
-	}
-	w, err := d.walkIn(rel, noLinks, walkOpts{mk: true})
+	w, err := d.logWalk(rel)
 	if err != nil {
 		return -1, err
 	}
 	defer w.close()
+	return w.openLog(acc)
+}
+
+// logWalk walks to the state file rel, making the folders that are missing.
+func (d *repoDir) logWalk(rel string) (*walk, error) {
+	if !strings.HasPrefix(rel, ".hindsight/state/") {
+		return nil, &fileRefused{rel, reasonOpen(syscall.EINVAL)}
+	}
+	return d.walkIn(rel, noLinks, walkOpts{mk: true})
+}
+
+// openLog opens the walk's result as d.openLog does.
+func (w *walk) openLog(acc int) (int, error) {
+	rel := w.rel
 	flags := acc | syscall.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	for tries := 0; !w.exists; tries++ {
 		if repoFileSeam != nil {
