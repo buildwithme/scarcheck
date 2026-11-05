@@ -119,7 +119,7 @@ var guardCalls = map[string][]string{
 	"fill_sys_darwin.go":   {"deathSignal"},
 	"fill_sys_linux.go":    {"deathSignal"},
 	"fill_sys_other.go":    {"deathSignal"},
-	"fill_write.go":        {"foldName", "likeGit", "treeListErr"},
+	"fill_write.go":        {"foldName", "likeGit", "likeName", "treeListErr"},
 }
 
 // guardUsed are the guarded members the last scan saw in use.
