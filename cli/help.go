@@ -293,6 +293,7 @@ Targets
 
 Flags
   --scope <s>        claude-code: project (default), user, local
+                     codex: user (default), project
   --dry-run          Print the change, write nothing
   --statusline       claude-code: caught repeats in the status line
   --absolute-path    Pin the full path of hs in hook commands
