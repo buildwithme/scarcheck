@@ -2037,6 +2037,7 @@ func TestCrashingCommandFailsItsCheck(t *testing.T) {
 	if strings.Contains(se, "HS015") || strings.Contains(se, "draft") {
 		t.Errorf("hs learn read the crash as a command that could not run:\n%s", se)
 	}
+	r.trust(t, "L-001")
 	r.write("a.txt", "bad\n")
 	out, se := r.hs(1, "check", "--all")
 	if all := out + se; !strings.Contains(all, "was killed by "+syscall.SIGSEGV.String()) || strings.Contains(all, "No repeats") {

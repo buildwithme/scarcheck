@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -254,10 +255,10 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	if l.ArchivedReason != "" {
 		field("archived", visibleSource(l.ArchivedReason))
 	}
-	field("file", visible(relTo(r.Root, l.Path)))
+	field("file", visible(relTo(r.home(), l.Path)))
 	return map[string]any{"id": l.ID, "state": l.State, "rule": l.Rule, "scope": l.Scope, "checks": l.Checks,
 		"proposed_checks": nonNil(l.ProposedChecks), "proof": l.Proof, "evidence": nonNil(l.Evidence), "caught": n,
-		"review_after": l.ReviewAfter, "file": relTo(r.Root, l.Path)}, nil
+		"review_after": l.ReviewAfter, "file": relTo(r.home(), l.Path)}, nil
 }
 
 func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string) (any, *HSError) {
@@ -341,7 +342,7 @@ func detectAgents(root string) (targets, names []string) {
 
 func cmdInit(g *Global, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{"targets": true, "hooks": true, "no-hooks": false, "import": false,
-		"no-import": false, "link": false, "yes": false})
+		"no-import": false, "link": false, "yes": false, "local": false})
 	if perr != nil {
 		return nil, perr
 	}
@@ -349,9 +350,29 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		return nil, notBuilt("hs init --link (needs sign-in)")
 	}
 	u := g.ui
+	local := f.has("local")
+	// A worktree that borrows its main checkout's home is set up: every worktree uses that home.
+	if h, err := findHome(g.dir); err != nil {
+		return nil, refusalErr("HS030", "", err)
+	} else if h.way == borrowedHome {
+		if _, herr := openRepo(g.dir); herr != nil {
+			return nil, herr
+		}
+		u.Out("%s Already set up: %s (this worktree uses it)", u.sym("✓"), visible(tilde(h.home)))
+		u.Hint("Missing a hook? hs hooks status")
+		return map[string]any{"created": false}, nil
+	}
 	root, herr := repoRoot(g.dir)
 	if herr != nil {
 		return nil, herr
+	}
+	if local {
+		// --local in a linked worktree sets up the main checkout, the home every worktree uses.
+		if m := mainCheckoutOf(root); m != "" {
+			if root, herr = repoRoot(m); herr != nil {
+				return nil, herr
+			}
+		}
 	}
 	d, _ := (&Repo{Root: root}).files()
 	if _, err := d.statIn(".hindsight/config.toml", noLinks); err == nil {
@@ -368,6 +389,11 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		return map[string]any{"created": false}, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, refusalErr("HS020", "", err)
+	}
+	if local {
+		if herr := localOnlyChecks(root, !f.has("no-hooks")); herr != nil {
+			return nil, herr
+		}
 	}
 	branch := "" // a detached HEAD has none
 	if ref, err := git(root, "symbolic-ref", "--quiet", "HEAD"); err == nil {
@@ -394,6 +420,22 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		names = targets
 	}
 	u.Out("%s %-12s %s", u.sym("✓"), "Agents", strings.Join(names, ", "))
+	// A local-only repo compiles into its workspace's rules files; with no workspace into none,
+	// since its own are what its team reads (section 8 of docs/specs/workspace.md).
+	compiled := targets
+	if local {
+		ws, err := workspaceOf(&Repo{Root: root, Home: root})
+		if err != nil {
+			return nil, refusalErr("HS030", "", err)
+		}
+		switch {
+		case ws != "":
+			u.Out("%s %-12s the workspace's, in %s", u.sym("✓"), "Rules files", visible(tilde(ws)))
+		case f.str("targets", "") == "":
+			compiled = nil
+			u.Out("%s %-12s none: with no workspace, the repo's own rules files stay its team's", u.sym("✓"), "Rules files")
+		}
+	}
 
 	repoName := filepath.Base(root)
 	if url := originURL(root); url != "" {
@@ -401,8 +443,8 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 			repoName = s
 		}
 	}
-	quoted := make([]string, len(targets))
-	for i, t := range targets {
+	quoted := make([]string, len(compiled))
+	for i, t := range compiled {
 		quoted[i] = fmt.Sprintf("%q", t)
 	}
 	cfg := fmt.Sprintf(`# Hindsight config. Docs: hs config --help
@@ -440,7 +482,11 @@ agent_allow = false
 	if err := d.writeIn(".hindsight/config.toml", []byte(cfg), 0o644, noLinks); err != nil {
 		return nil, repoWriteErr(err)
 	}
-	if err := d.writeIn(".hindsight/.gitignore", []byte("state/\ncache/\nconfig.local.toml\n"), 0o644, noLinks); err != nil {
+	ignore := "state/\ncache/\nconfig.local.toml\n"
+	if local {
+		ignore = "*\n" // all of .hindsight/, this file too: nothing in it reaches the team
+	}
+	if err := d.writeIn(".hindsight/.gitignore", []byte(ignore), 0o644, noLinks); err != nil {
 		return nil, repoWriteErr(err) // without it, prompts and commands in state/ could be committed
 	}
 	if err := ensureDir(&Repo{Root: root}, ".hindsight/state"); err != nil {
@@ -479,7 +525,7 @@ agent_allow = false
 					return nil, refusalErr("HS020", "", err)
 				}
 				for _, l := range drafts {
-					if err := r.saveLesson(l); err != nil {
+					if _, err := createLesson(r, l); err != nil {
 						return nil, repoWriteErr(err)
 					}
 				}
@@ -506,23 +552,89 @@ agent_allow = false
 			}
 			hooks = append(hooks, "pre-commit")
 		}
+		if local && slices.Contains(hooks, "codex") {
+			// Codex reads hooks from user-scope files only, which a local-only setup does not write.
+			hooks = slices.DeleteFunc(hooks, func(t string) bool { return t == "codex" })
+			u.Warn("Installed no Codex hooks: Codex reads them from your user folder, which --local does not change", "Install them yourself: hs hooks install codex")
+		}
 		ok := f.has("yes") || f.str("hooks", "") != ""
 		if len(hooks) == 0 {
 			ok = false
 		} else if !ok && u.interactive() {
 			ok = u.Ask("Install hooks for " + strings.Join(hooks, ", ") + "?")
 		}
-		if ok {
+		switch {
+		case ok && local:
+			// Claude Code at --scope local, and the pre-commit hook only where git runs it and tracks nothing.
+			lg := *g
+			lg.dir = root
+			for _, t := range hooks {
+				var herr *HSError
+				switch t {
+				case "pre-commit":
+					herr = installPreCommit(&lg, r, false, true)
+				default:
+					_, herr = cmdHooks(&lg, []string{"install", t, "--scope", "local"})
+				}
+				if herr != nil {
+					return nil, herr
+				}
+			}
+		case ok:
 			if _, herr := cmdHooks(g, append([]string{"install"}, hooks...)); herr != nil {
 				return nil, herr
 			}
-		} else {
-			u.Hint("Install hooks later: hs hooks install %s", strings.Join(hooks, " "))
+		default:
+			later := "hs hooks install " + strings.Join(hooks, " ")
+			if local {
+				later = "hs hooks install claude-code --scope local, and hs hooks install pre-commit"
+			}
+			u.Hint("Install hooks later: %s", later)
 		}
 	}
 	u.Line("")
+	if local {
+		u.Out("%s Local only: git ignores .hindsight/. Its lessons stay on this machine unless you run hs sync.", u.sym("✓"))
+		return map[string]any{"created": true, "targets": nonNil(compiled), "repo": repoName, "local": true}, nil
+	}
 	u.Hint("Commit .hindsight/ so your team gets the same lessons")
 	return map[string]any{"created": true, "targets": targets, "repo": repoName}, nil
+}
+
+// mainCheckoutOf is the main checkout of the linked worktree at root: the folder that holds its
+// common dir .git, when the repo is not bare; "" for any other work tree.
+func mainCheckoutOf(root string) string {
+	gr, err := gitRepoOf(root)
+	if err != nil || sameFile(gr.gitDir, gr.common) || filepath.Base(gr.common) != ".git" {
+		return ""
+	}
+	if bare, _ := git(root, "config", "--get", "core.bare"); bare == "true" {
+		return ""
+	}
+	return filepath.Dir(gr.common)
+}
+
+// localOnlyChecks are hs init --local's checks, all before anything is written: git tracks no file
+// under .hindsight/, and, when the local Claude Code hooks go in, git ignores the file they go in.
+func localOnlyChecks(root string, hooks bool) *HSError {
+	out, err := git(root, "ls-files", "-z", "--", ".hindsight")
+	if herr := gitHSError(err); herr != nil {
+		return herr
+	}
+	if tracked := zsplit(out); len(tracked) > 0 {
+		return &HSError{Code: "HS001", Exit: 2, Message: "This repo shares .hindsight/ through git, so it cannot be local only",
+			Why: "git tracks " + visible(tracked[0]) + ".", Fix: []string{"Run hs init without --local"}}
+	}
+	if !hooks {
+		return nil
+	}
+	if _, err := git(root, "check-ignore", "-q", "--", ".claude/settings.local.json"); exitCode(err) == 1 {
+		return &HSError{Code: "HS001", Exit: 2, Message: "git does not ignore .claude/settings.local.json here, so Hindsight would add a file your team sees",
+			Why: "hs init --local puts the Claude Code hooks there.", Fix: []string{"Add .claude/settings.local.json to .git/info/exclude, then run this again"}}
+	} else if herr := gitHSError(err); herr != nil {
+		return herr
+	}
+	return nil
 }
 
 // initSeam is a test seam: called once hs init judged its targets, before its first write.

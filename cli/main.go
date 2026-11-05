@@ -127,6 +127,10 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	hookCall = name == "hook"
 	setHookRun(hookCall) // git is looked up only when a hook needs it, with this clock paused (gitBinary)
 	defer setHookRun(false)
+	if !hookCall {
+		typedLine, typedWarn = withoutDirFlag(args), u.Warn
+	}
+	defer func() { typedLine, typedWarn = nil, nil }()
 	if name == "version" {
 		fmt.Fprintf(stdout, "hindsight %s\n", version)
 		return 0
@@ -200,6 +204,23 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		return 0
 	}
 	return finish(u, name, data, herr)
+}
+
+// withoutDirFlag is the typed args without a typed -C and its value, which run reads as the
+// global flag anywhere before --: the line a Fix repeats with -C <repo> in its place. Never nil.
+func withoutDirFlag(args []string) []string {
+	out := []string{}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--":
+			return append(out, args[i:]...)
+		case "-C":
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
 }
 
 // warnOnce is a typed command's refusedWarn: one warning per refused file, however often it is read.

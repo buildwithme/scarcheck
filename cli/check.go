@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -953,18 +955,21 @@ func commandEnv(environ []string, f *fill) []string {
 // --- hs check ---
 
 // skipUnsetFlag is hs check --staged --skip-unset (section 7 of docs/specs/workspace.md): a repo
-// with no home skips its checks with one line instead of HS003. Only its name so far: cmdCheck
-// does not take it yet, so it is still an unknown flag.
+// with no home skips its checks with one line instead of HS003, so a pre-commit hook in a hooks
+// folder many repos share never blocks a repo with no Hindsight.
 const skipUnsetFlag = "skip-unset"
 
 func cmdCheck(g *Global, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{"staged": false, "all": false, "base": true, "lesson": true,
-		"ci": false, "format": true, "timeout": true, "fix": false, "allow-skip": false})
+		"ci": false, "format": true, "timeout": true, "fix": false, "allow-skip": false, skipUnsetFlag: false})
 	if perr != nil {
 		return nil, perr
 	}
 	if f.has("fix") {
 		return nil, notBuilt("hs check --fix")
+	}
+	if f.has(skipUnsetFlag) && !f.has("staged") {
+		return nil, usageErr("--skip-unset only goes with --staged", "hs check --staged --skip-unset")
 	}
 	format := f.str("format", "text")
 	switch format {
@@ -978,10 +983,223 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		g.ui.json = true
 	}
 	ci := f.has("ci") || g.ui.ci
+	// --staged, --base, --lesson and CI mode work in one repo only: at a root they keep its error.
+	if !f.has("staged") && !f.has("base") && !f.has("lesson") && !ci {
+		if data, herr, ok := checkRoot(g, f, format); ok {
+			return data, herr
+		}
+	}
 	r, herr := openRepo(g.dir)
 	if herr != nil {
+		if herr.Code == "HS003" && f.has(skipUnsetFlag) {
+			where := g.dir
+			if h, err := findHome(g.dir); err == nil && h.tree != "" {
+				where = h.tree
+			}
+			fmt.Fprintln(g.ui.err, g.ui.net("hindsight: "+visible(tilde(where))+" is not set up, lesson checks skipped", false))
+			return nil, nil
+		}
 		return nil, herr
 	}
+	return checkRepo(g, r, f, format, ci, f.pos, "")
+}
+
+// checkRoot is hs check at a folder with no home (section 5 of docs/specs/workspace.md): each
+// set-up repo the scan finds below it is checked as hs -C <repo> check would check it, in path
+// order, one block each, then one summary line. With paths, each goes to its own repo, a folder
+// with no home is scanned, and a file with no home is skipped. ok false: not a root, or nothing
+// to check, so the caller gives today's error.
+func checkRoot(g *Global, f *flags, format string) (any, *HSError, bool) {
+	if h, err := findHome(g.dir); err != nil || h.way != noHome {
+		return nil, nil, false
+	}
+	root, err := resolveLink(g.dir)
+	if err != nil {
+		return nil, nil, false
+	}
+	u := g.ui
+	type target struct {
+		r     *Repo
+		herr  *HSError
+		pos   []string // the typed paths that are in this repo
+		whole bool     // a scan found it: all of it is checked
+	}
+	targets := map[string]*target{}
+	at := func(tree string) *target {
+		if targets[tree] == nil {
+			targets[tree] = &target{}
+		}
+		return targets[tree]
+	}
+	scan := func(dir string) {
+		found, stopped, err := scanRepos(dir, false)
+		if stopped {
+			u.Warn(fmt.Sprintf("Stopped looking for repos after %d folders; run it in a smaller folder", scanMax), "")
+		}
+		if err != nil {
+			at(dir).herr = refusalErr("HS030", "", err)
+			return
+		}
+		for _, s := range found {
+			t := at(s.tree)
+			if t.r == nil && t.herr == nil {
+				t.r, t.herr = openScanned(s)
+			}
+			t.whole = true
+		}
+	}
+	var skipped []string
+	if len(f.pos) == 0 {
+		scan(root)
+	}
+	for _, p := range f.pos {
+		abs := p
+		if !filepath.IsAbs(p) {
+			abs = filepath.Join(g.dir, p)
+		}
+		h, err := findHome(abs)
+		if err != nil {
+			at(abs).herr = refusalErr("HS030", "", err)
+			continue
+		}
+		real, err := resolveLink(abs)
+		if err != nil {
+			at(abs).herr = refusalErr("HS030", "", err)
+			continue
+		}
+		dir := real // the deepest folder of the path that exists
+		for fi, err := statOutside(dir); (err != nil || !fi.IsDir()) && filepath.Dir(dir) != dir; fi, err = statOutside(dir) {
+			dir = filepath.Dir(dir)
+		}
+		if h.way != noHome {
+			r, herr := openRepo(dir)
+			switch {
+			case herr == nil:
+				t := at(r.Root)
+				if t.r == nil {
+					t.r = r
+				}
+				t.pos = append(t.pos, abs)
+				continue
+			case herr.Code != "HS003":
+				at(h.tree).herr = herr
+				continue
+			}
+		}
+		if dir == real {
+			scan(real)
+		} else if !slices.Contains(skipped, p) {
+			skipped = append(skipped, p)
+		}
+	}
+	if len(skipped) > 0 {
+		names := make([]string, len(skipped))
+		for i, s := range skipped {
+			names[i] = visible(s)
+		}
+		u.Warn(plural(len(skipped), "file", "files")+" skipped (in no set-up repo): "+strings.Join(names, ", "), "")
+	}
+	if len(targets) == 0 {
+		return nil, nil, false
+	}
+	trees := slices.Sorted(maps.Keys(targets))
+	scope := "changed"
+	if len(f.pos) > 0 {
+		scope = "paths"
+	}
+	repos := []map[string]any{}
+	totals := map[string]int{}
+	repeats, repeatRepos, failed, exit := 0, 0, 0, 0
+	var firstErr *HSError
+	for _, tree := range trees {
+		t := targets[tree]
+		rel := filepath.ToSlash(relTo(root, tree))
+		u.Result("%s", u.bold(visible(rel)))
+		entry := map[string]any{"repo": rel, "error": nil}
+		herr := t.herr
+		if herr == nil {
+			pos := t.pos
+			if t.whole {
+				pos = nil
+			}
+			var data map[string]any
+			data, herr = checkRepo(g, t.r, f, format, false, pos, rel)
+			for k, v := range data {
+				entry[k] = v
+				if n, ok := countOf(v); ok {
+					totals[k] += n
+				}
+			}
+			fs, _ := data["repeats"].([]Finding)
+			if n, _ := countOf(data["repeats_not_shown"]); len(fs)+n > 0 {
+				repeats += len(fs) + n
+				repeatRepos++
+			}
+		}
+		if herr != nil && herr.Message != "" {
+			u.PrintError(herr)
+			entry["error"] = map[string]any{"code": herr.Code, "message": u.net(herr.Message, false)}
+			failed++
+			exit = max(exit, herr.Exit)
+			if firstErr == nil {
+				firstErr = herr
+			}
+		}
+		repos = append(repos, entry)
+	}
+	totals["repos"] = len(trees)
+	data := map[string]any{"scope": scope, "repos": repos, "totals": totals}
+	if len(skipped) > 0 {
+		var sk []skippedFile
+		for _, s := range skipped {
+			sk = append(sk, skippedFile{s, "in no set-up repo"})
+		}
+		data["skipped_files"] = sk
+	}
+	summary := []string{plural(len(trees), "repo", "repos") + " checked"}
+	if failed > 0 {
+		summary = append(summary, plural(failed, "repo", "repos")+" failed")
+	}
+	switch {
+	case repeats > 0:
+		u.Result("%s in %s · %s", plural(repeats, "repeat", "repeats"), plural(repeatRepos, "repo", "repos"), strings.Join(summary, " · "))
+		return data, &HSError{Exit: 1}, true
+	case failed > 0:
+		u.Result("No repeats · %s", strings.Join(summary, " · "))
+	default:
+		u.Out("%s No repeats · %s", u.sym("✓"), strings.Join(summary, " · "))
+		return data, nil, true
+	}
+	if exit == 1 || !u.json {
+		return data, &HSError{Exit: exit}, true // printed in its block already
+	}
+	e := *firstErr
+	e.Exit = exit
+	return data, &e, true
+}
+
+// countOf is a field of one repo's check data as data.totals sums it: a number, or a list's length.
+func countOf(v any) (int, bool) {
+	switch v := v.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case []Finding:
+		return len(v), true
+	case []Skipped:
+		return len(v), true
+	case []Allowed:
+		return len(v), true
+	case []skippedFile:
+		return len(v), true
+	}
+	return 0, false
+}
+
+// checkRepo is hs check in the one repo r: pos are the paths typed, absolute or relative to the
+// working folder; prefix, a root's path to r, goes before each file of a github annotation.
+func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []string, prefix string) (map[string]any, *HSError) {
 	if f.has("staged") {
 		if herr := stagedIndexErr(r.Root); herr != nil {
 			return nil, herr
@@ -1079,7 +1297,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		files = zsplit(out)
 	default:
 		var out string
-		if len(f.pos) > 0 || !hasHead(r.Root) {
+		if len(pos) > 0 || !hasHead(r.Root) {
 			out, err = git(r.Root, "ls-files", "-z")
 		} else {
 			out, err = git(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", "HEAD")
@@ -1093,12 +1311,12 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			return nil, gitListErr(err)
 		}
 		files = append(files, zsplit(untracked)...)
-		if len(f.pos) > 0 {
+		if len(pos) > 0 {
 			scope, scopeWord = "paths", "files"
 		}
 	}
-	if len(f.pos) > 0 {
-		files = underPaths(r.Root, g.dir, files, f.pos)
+	if len(pos) > 0 {
+		files = underPaths(r.Root, g.dir, files, pos)
 	}
 	if cr.tree == nil {
 		cr.tree = workTree{root: r.Root}
@@ -1129,7 +1347,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		}
 		cr.run(l)
 	}
-	herr = cr.finish()
+	herr := cr.finish()
 	stop()
 	if herr != nil {
 		return nil, herr
@@ -1185,6 +1403,9 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	github := format == "github" || (format == "text" && !g.ui.json && ci && os.Getenv("GITHUB_ACTIONS") == "true")
 	if github {
 		for _, fd := range cr.findings {
+			if prefix != "" && fd.File != "" {
+				fd.File = path.Join(prefix, fd.File) // at a root, the file as the root names it
+			}
 			fmt.Fprintln(g.ui.out, annotation(fd))
 		}
 	}
@@ -1373,9 +1594,16 @@ func warnTrust(u *UI, id string, err error) {
 }
 
 // unreviewedLessons lists lesson files that are untracked, ignored or differ from HEAD.
-// If git cannot tell, every lesson of ls, the ones the check loaded, counts as unreviewed.
+// If git cannot tell, every lesson of ls, the ones the check loaded, counts as unreviewed: so
+// does every lesson of a borrowed home, whose files are not in this work tree's git.
 func unreviewedLessons(r *Repo, ls []*Lesson) map[string]bool {
 	m := map[string]bool{}
+	if r.home() != r.Root {
+		for _, l := range ls {
+			m[l.Path] = true
+		}
+		return m
+	}
 	// --ignored too: a team that keeps lessons out of git gets every lesson from hs sync,
 	// and git status lists those files only with it ("!! path").
 	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".hindsight/lessons")
@@ -1570,8 +1798,55 @@ func byteAt(s string, n int) int {
 }
 
 // inAgentShell is true under an agent's shell tool: Claude Code sets CLAUDE_CODE_CHILD_SESSION=1
-// (not in IDE terminals, so a person there keeps HS_ALLOW) and Codex sets CODEX_THREAD_ID.
-// shortcut: env markers an agent's script can clear (env -i); upgrade if agents start doing that.
+// (not in IDE terminals, so a person there keeps HS_ALLOW) and Codex sets CODEX_THREAD_ID. A
+// script can clear those, so it is also true when a parent process is an agent (section 10 of
+// docs/specs/workspace.md); a process the agent detaches from itself has none (Accepted limits).
 func inAgentShell() bool {
-	return os.Getenv("CLAUDE_CODE_CHILD_SESSION") == "1" || os.Getenv("CODEX_THREAD_ID") != ""
+	if os.Getenv("CLAUDE_CODE_CHILD_SESSION") == "1" || os.Getenv("CODEX_THREAD_ID") != "" {
+		return true
+	}
+	switch {
+	case agentParentSeam != nil:
+		_, ok := agentParentSeam()
+		return ok
+	case hstestBuild:
+		return false
+	}
+	_, ok := agentParent(0)
+	return ok
+}
+
+// agentParentSeam, when a test sets it, stands in for the walk from hs's parent. A test build
+// that leaves it nil walks nothing, so no test depends on the agent that runs it.
+var agentParentSeam func() (who string, ok bool)
+
+// The parent walk's limit, and the name a step it cannot read gets: such a step counts as an agent.
+const (
+	maxParentSteps = 64
+	unreadableStep = "a process Hindsight cannot read"
+)
+
+// agentProcess: a process with this short name, executable path and arguments is an agent's.
+// The Claude Code CLI's native install runs ~/.local/share/claude/versions/<version>, whose short
+// name is the version; the npm install runs node with the package's script as an argument.
+func agentProcess(name, exe string, args []string) bool {
+	switch name {
+	case "claude", "Claude", "codex":
+		return true
+	}
+	parts := strings.Split(exe, "/")
+	for i, p := range parts {
+		if p == "Claude.app" || p == "claude" && i+1 < len(parts) && parts[i+1] == "versions" {
+			return true
+		}
+	}
+	for _, a := range args {
+		parts := strings.Split(a, "/")
+		for i := 0; i+1 < len(parts); i++ {
+			if parts[i] == "@anthropic-ai" && parts[i+1] == "claude-code" {
+				return true
+			}
+		}
+	}
+	return false
 }

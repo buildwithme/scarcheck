@@ -58,6 +58,19 @@ func (r *e2eRepo) learn(command string) []string {
 	return []string{"learn", "--from-commit", r.fix, "--rule", "A is good.", "--yes", "--check", "command:" + command}
 }
 
+// trust trusts lesson id's command checks as a person does since hs learn --yes stopped recording
+// them (section 10 of docs/specs/workspace.md): hs lessons verify outside an agent, the trust
+// question's terminal answering yes.
+func (r *e2eRepo) trust(t *testing.T, id string) {
+	t.Helper()
+	useTTY(t, "y\n", syscall.Getpgrp())
+	defer func() { trustTTY = nil }()
+	var out strings.Builder
+	if code := run([]string{"-C", r.root, "lessons", "verify", id}, &out, &out); code != 0 || strings.Contains(out.String(), "not trusted on this machine") {
+		t.Fatalf("hs lessons verify %s with a yes: exit %d, its command not trusted:\n%s", id, code, out.String())
+	}
+}
+
 // state is every path under .hindsight with its bytes: what a saved draft or lesson changes.
 func (r *e2eRepo) state(t *testing.T) map[string]string {
 	t.Helper()

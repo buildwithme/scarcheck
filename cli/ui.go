@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -473,7 +475,29 @@ var trustTTY func() (tty io.ReadWriter, foreground int, ok bool)
 // own, so a background or piped hs never asks. Callers rule out --yes, --no-input and an agent
 // shell first.
 func (u *UI) askTrust(command string) bool {
-	return false
+	var tty io.ReadWriter
+	foreground, ok := 0, false
+	switch {
+	case trustTTY != nil:
+		tty, foreground, ok = trustTTY()
+	case hstestBuild:
+		return false
+	default:
+		f, err := os.OpenFile("/dev/tty", os.O_RDWR|syscall.O_NOCTTY, 0)
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+		pg, err := tcgetpgrp(f.Fd())
+		tty, foreground, ok = f, pg, err == nil
+	}
+	if !ok || foreground != syscall.Getpgrp() {
+		return false
+	}
+	fmt.Fprint(tty, u.text(u.sym("?")+" Trust this command on this machine? "+visibleSource(command)+" [y/N] "))
+	ans, _ := bufio.NewReader(io.LimitReader(tty, 256)).ReadString('\n')
+	ans = strings.ToLower(strings.TrimSpace(ans))
+	return ans == "y" || ans == "yes"
 }
 
 func needInput(flag string) *HSError {
