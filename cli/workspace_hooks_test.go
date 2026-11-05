@@ -768,3 +768,247 @@ func whWithFiles(files map[string]string) map[string]string {
 	}
 	return out
 }
+
+// whCommitter runs a real git commit whose stock hook reaches the hstest hs through a wrapper
+// named hs, first on PATH, that records the hook's exit, which git folds into its own.
+type whCommitter struct {
+	f    *fixture
+	env  []string
+	exit string
+}
+
+func newWHCommitter(t *testing.T, f *fixture) *whCommitter {
+	t.Helper()
+	real := hsBinary(t, true)
+	bin := filepath.Join(wsTemp(t), "bin")
+	exit := filepath.Join(bin, "exit")
+	writeScript(t, filepath.Join(bin, "hs"), "\""+real+"\" \"$@\"\nc=$?\necho $c > \""+exit+"\"\nexit $c")
+	env := append(slices.Clone(f.env), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "HS_TEST_HOME="+f.home,
+		"XDG_CACHE_HOME="+filepath.Join(f.home, ".cache"), "NO_COLOR=1", "CI=", "GITHUB_ACTIONS=", "HS_ALLOW=",
+		"CLAUDE_CODE_CHILD_SESSION=", "CODEX_THREAD_ID=")
+	return &whCommitter{f: f, env: env, exit: exit}
+}
+
+// git runs git in dir with extra environment, failing the test when it fails.
+func (c *whCommitter) git(dir string, extra []string, args ...string) {
+	c.f.t.Helper()
+	cmd := c.f.cmd(dir, args...)
+	cmd.Env = append(slices.Clone(c.env), extra...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		c.f.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// commit runs git commit in dir: whether it landed, its output, and the hook's hs exit ("" when
+// hs never ran).
+func (c *whCommitter) commit(dir string, extra ...string) (bool, string, string) {
+	os.Remove(c.exit)
+	before := c.f.git(dir, "rev-parse", "HEAD")
+	cmd := c.f.cmd(dir, "commit", "-qm", "change")
+	cmd.Env = append(slices.Clone(c.env), extra...)
+	out, _ := cmd.CombinedOutput()
+	b, _ := os.ReadFile(c.exit)
+	return c.f.git(dir, "rev-parse", "HEAD") != before, string(out), strings.TrimSpace(string(b))
+}
+
+// Check 6, a repo's own hooks folder, shared with a worktree: a staged repeat in the worktree
+// blocks (exit 1); with .hindsight/ moved aside the commit is blocked (exit 3, guard).
+func TestWorkspacePreCommitOwnHooks(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	c := newWHCommitter(t, f)
+	m := filepath.Join(tmp, "m")
+	whRepo(f, m, map[string]string{"L-001": mistakeLesson}, map[string]string{"src/a.js": "a\n"})
+	hook := filepath.Join(m, ".git", "hooks", "pre-commit")
+	putFile(t, hook, preCommitScript(false))
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(tmp, "wt")
+	f.git(m, "worktree", "add", "-q", wt)
+
+	putFile(t, filepath.Join(wt, "src", "b.js"), whRepeat)
+	f.git(wt, "add", "src/b.js")
+	landed, out, code := c.commit(wt)
+	if landed || code != "1" || !strings.Contains(out, "L-001") || !strings.Contains(out, "src/b.js") {
+		t.Errorf("a staged repeat in the worktree: landed %v, hs exit %q, want blocked with 1 naming L-001 and src/b.js\n%s", landed, code, out)
+	}
+
+	if err := os.Rename(filepath.Join(m, ".hindsight"), filepath.Join(m, ".hindsight-aside")); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(m, "c.txt"), "c\n")
+	f.git(m, "add", "c.txt")
+	landed, out, code = c.commit(m)
+	if landed || code != "3" || !strings.Contains(out, "HS003") || strings.Contains(out, "lesson checks skipped") {
+		t.Errorf(".hindsight/ moved aside: landed %v, hs exit %q, want blocked with 3 and HS003\n%s", landed, code, out)
+	}
+}
+
+// Check 6, a global core.hooksPath: a repo with no Hindsight commits with the skip line (exit 0);
+// a set-up repo committed with a custom GIT_INDEX_FILE, or with objects/info/alternates, is
+// blocked (exit 3).
+func TestWorkspacePreCommitGlobalHooks(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	c := newWHCommitter(t, f)
+	plain := filepath.Join(tmp, "plain")
+	f.repo(plain, map[string]string{"README.md": "r\n"})
+	set := filepath.Join(tmp, "set")
+	whRepo(f, set, map[string]string{"L-001": mistakeLesson}, nil)
+	alt := filepath.Join(tmp, "alt")
+	whRepo(f, alt, map[string]string{"L-001": mistakeLesson}, nil)
+	other := filepath.Join(tmp, "other")
+	f.repo(other, map[string]string{"o.txt": "o\n"})
+	// Set last: the fixture's own commits must not run the hook with whatever hs is on PATH.
+	global := filepath.Join(tmp, "global-hooks")
+	putFile(t, filepath.Join(global, "pre-commit"), preCommitScript(true))
+	if err := os.Chmod(filepath.Join(global, "pre-commit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.git(tmp, "config", "--global", "core.hooksPath", global)
+
+	putFile(t, filepath.Join(plain, "b.js"), whRepeat)
+	f.git(plain, "add", "b.js")
+	landed, out, code := c.commit(plain)
+	if !landed || code != "0" || !strings.Contains(out, "hindsight: "+plain+" is not set up, lesson checks skipped") || strings.Contains(out, "HS003") {
+		t.Errorf("a repo with no Hindsight: landed %v, hs exit %q, want committed with 0 and the skip line\n%s", landed, code, out)
+	}
+
+	idx := "GIT_INDEX_FILE=" + filepath.Join(tmp, "other-index")
+	c.git(set, []string{idx}, "read-tree", "HEAD")
+	putFile(t, filepath.Join(set, "c.txt"), "c\n")
+	c.git(set, []string{idx}, "add", "c.txt")
+	landed, out, code = c.commit(set, idx)
+	if landed || code != "3" || !strings.Contains(out, "HS002") || !strings.Contains(out, "cannot read the index git is committing") {
+		t.Errorf("a custom GIT_INDEX_FILE: landed %v, hs exit %q, want blocked with 3 and HS002\n%s", landed, code, out)
+	}
+
+	putFile(t, filepath.Join(alt, ".git", "objects", "info", "alternates"), filepath.Join(other, ".git", "objects")+"\n")
+	putFile(t, filepath.Join(alt, "c.txt"), "c\n")
+	f.git(alt, "add", "c.txt")
+	landed, out, code = c.commit(alt)
+	if landed || code != "3" || !strings.Contains(out, "HS002") || !strings.Contains(out, "objects/info/alternates is there, so git would read another repo") {
+		t.Errorf("objects/info/alternates: landed %v, hs exit %q, want blocked with 3 and HS002\n%s", landed, code, out)
+	}
+}
+
+func whMedian(ds []time.Duration) time.Duration {
+	slices.Sort(ds)
+	return ds[len(ds)/2]
+}
+
+// Check 21: step 1 on a path with no home takes under 1 ms, median of 20.
+func TestWorkspaceSpeedStep1(t *testing.T) {
+	newFixture(t)
+	plain := filepath.Join(wsTemp(t), "a", "b", "c")
+	os.MkdirAll(plain, 0o755)
+	p := filepath.Join(plain, "x.txt")
+	var ds []time.Duration
+	for range 20 {
+		start := time.Now()
+		h, err := findHome(p)
+		ds = append(ds, time.Since(start))
+		if err != nil || h.tree != "" {
+			t.Fatalf("findHome on a path with no repo: tree %q, %v", h.tree, err)
+		}
+	}
+	if m := whMedian(ds); m >= time.Millisecond {
+		t.Errorf("step 1 on a path with no home takes %s, median of 20; want under 1 ms", m)
+	}
+}
+
+// Check 21: runHook for a Write whose path and cwd have no home takes under 5 ms, median of 20, and
+// starts no git process (guard for the git count).
+func TestWorkspaceSpeedHookNoHome(t *testing.T) {
+	newFixture(t)
+	plain := filepath.Join(wsTemp(t), "plain")
+	os.MkdirAll(plain, 0o755)
+	pids := countGitStarts(t)
+	var ds []time.Duration
+	for range 20 {
+		start := time.Now()
+		code, out, errb := whHook("claude-code", "pre-tool-use", plain, whWrite(filepath.Join(plain, "x.txt")))
+		ds = append(ds, time.Since(start))
+		if code != 0 || out != "" || errb != "" {
+			t.Fatalf("a Write with no home: exit %d, stdout %q, stderr %q; want 0 and nothing", code, out, errb)
+		}
+	}
+	if len(*pids) != 0 {
+		t.Errorf("a Write with no home started %d git processes, want none", len(*pids))
+	}
+	if m := whMedian(ds); m >= 5*time.Millisecond {
+		t.Errorf("runHook for a Write with no home takes %s, median of 20; want under 5 ms", m)
+	}
+}
+
+// Check 21: a root session's Write of a nested file starts exactly one git process.
+func TestWorkspaceSpeedRootGitStarts(t *testing.T) {
+	f := newFixture(t)
+	ws := filepath.Join(wsTemp(t), "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n"})
+	app := filepath.Join(ws, "app")
+	whRepo(f, app, map[string]string{"L-001": mistakeLesson}, map[string]string{"src/a.js": "a\n"})
+	pids := countGitStarts(t)
+	code, out, errb := whHook("claude-code", "pre-tool-use", ws, whWrite(filepath.Join(app, "src", "b.js")))
+	if code != 0 || out != "" || errb != "" {
+		t.Errorf("a root session's Write of a nested file: exit %d, stdout %q, stderr %q; want 0 and nothing", code, out, errb)
+	}
+	if len(*pids) != 1 {
+		t.Errorf("a root session's Write of a nested file started %d git processes, want exactly 1", len(*pids))
+	}
+}
+
+// Check 15, end to end: hs init --local with husky present skips husky with one line and changes
+// none of its files; with husky's own core.hooksPath it writes no hook there either.
+func TestWorkspaceInitHusky(t *testing.T) {
+	f := newFixture(t)
+	noAgent(t)
+	tmp := wsTemp(t)
+	init := []string{"--no-input", "init", "--local", "--yes", "--no-import"}
+	const huskyHook = "npm test\n"
+	skip := func(out, f, why string) int {
+		return strings.Count(out, f+" · skipped: "+why+", and Hindsight is local only here\n")
+	}
+	mk := func(name string) string {
+		dir := filepath.Join(tmp, name)
+		f.repo(dir, map[string]string{".husky/pre-commit": huskyHook, "package.json": "{}\n"})
+		putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".claude/settings.local.json\n")
+		return dir
+	}
+
+	r := mk("r")
+	out, code := wsRun(t, r, init...)
+	if code != 0 || skip(out, ".husky", "your team shares its hooks") != 1 ||
+		!strings.Contains(out, "Local only: git ignores .hindsight/. Its lessons stay on this machine unless you run hs sync.") {
+		t.Fatalf("hs init --local with husky: exit %d, want 0 with one husky skip line\n%s", code, out)
+	}
+	if got := fileBytes(filepath.Join(r, ".husky", "pre-commit")); got != huskyHook {
+		t.Errorf("husky's pre-commit changed:\n%s", got)
+	}
+	if got := fileBytes(filepath.Join(r, ".git", "hooks", "pre-commit")); got != preCommitScript(false) {
+		t.Errorf("the untracked hooks folder git runs from has no stock script:\n%s", got)
+	}
+	if st := f.git(r, "status", "--porcelain", "--untracked-files=all"); st != "" {
+		t.Errorf("git status after hs init --local with husky:\n%s", st)
+	}
+
+	h := mk("h")
+	putFile(t, filepath.Join(h, ".husky", "_", ".gitignore"), "*\n")
+	f.git(h, "config", "core.hooksPath", ".husky/_")
+	out, code = wsRun(t, h, init...)
+	if code != 0 || skip(out, ".husky", "your team shares its hooks") != 1 || skip(out, ".husky/_", "it is husky's hooks folder") != 1 {
+		t.Fatalf("hs init --local with husky's core.hooksPath: exit %d, want 0 with the husky skip lines\n%s", code, out)
+	}
+	for _, p := range []string{filepath.Join(h, ".husky", "_", "pre-commit"), filepath.Join(h, ".git", "hooks", "pre-commit")} {
+		if got := fileBytes(p); got != "(missing)" {
+			t.Errorf("hs init --local wrote %s:\n%s", p, got)
+		}
+	}
+	if got := fileBytes(filepath.Join(h, ".husky", "pre-commit")); got != huskyHook {
+		t.Errorf("husky's pre-commit changed:\n%s", got)
+	}
+	if st := f.git(h, "status", "--porcelain", "--untracked-files=all"); st != "" {
+		t.Errorf("git status after hs init --local with husky's core.hooksPath:\n%s", st)
+	}
+}
