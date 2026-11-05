@@ -126,7 +126,8 @@ func TestCheckTreesAgree(t *testing.T) {
 
 	// Staged, not committed: a link out, an in-repo link to a new file with a match, a file one
 	// byte over 64 MB, a link to a committed file with a match, a dangling link, a link to a submodule,
-	// a link into .hindsight, which is skipped without a count.
+	// a link into .hindsight. The lessons' paths ['*.js'] name that link and the committed
+	// .hindsight/notes.js, so each is counted unread where the check lists it (slice 6).
 	link := func(target, name string) { symlink(t, target, filepath.Join(tr.root, name)) }
 	link("/dev/zero", "a.js")
 	tr.write("lib/b.js", "import m from \"moment\"\n")
@@ -143,22 +144,30 @@ func TestCheckTreesAgree(t *testing.T) {
 		t.Fatalf("positive control: a.js is not staged as a link: %q", out)
 	}
 
-	for _, form := range [][]string{{"--all"}, {"--staged"}} {
-		what := "hs check " + form[0]
-		code, so, se := hsRun(tr.root, append([]string{"check", "--lesson", "L-001"}, form...)...)
-		if code != 1 || !strings.Contains(se, "! 2 files skipped (an absolute link, over 64 MB): a.js, big.js\n") {
-			t.Errorf("%s: exit %d, want 1 with the skip line naming a.js and big.js:\n%s%s", what, code, so, se)
+	inHS := skippedFile{".hindsight/notes.js", reasonInHS}
+	refused := []skippedFile{{"a.js", reasonAbsLink}, {"big.js", reasonOver(64 << 20)}, {"h.js", reasonHS}}
+	for _, form := range []struct {
+		flag, line string
+		want       []skippedFile
+	}{
+		{"--all", "! 4 files skipped (in .hindsight, an absolute link, over 64 MB, a link into .hindsight): .hindsight/notes.js, a.js, big.js, h.js\n",
+			append([]skippedFile{inHS}, refused...)},
+		{"--staged", "! 3 files skipped (an absolute link, over 64 MB, a link into .hindsight): a.js, big.js, h.js\n", refused},
+	} {
+		what := "hs check " + form.flag
+		code, so, se := hsRun(tr.root, "check", "--lesson", "L-001", form.flag)
+		if code != 1 || !strings.Contains(se, form.line) {
+			t.Errorf("%s: exit %d, want 1 with the skip line %q:\n%s%s", what, code, form.line, so, se)
 		}
 		for _, f := range []string{"b.js:1", "c.js:1"} {
 			if !strings.Contains(so, "\n  "+f) {
 				t.Errorf("%s: no match through %s:\n%s", what, f, so)
 			}
 		}
-		_, so, _ = hsRun(tr.root, append([]string{"check", "--lesson", "L-001", "--json"}, form...)...)
+		_, so, _ = hsRun(tr.root, "check", "--lesson", "L-001", "--json", form.flag)
 		c := parseCheck(t, what, so)
-		want := []skippedFile{{"a.js", reasonAbsLink}, {"big.js", reasonOver(64 << 20)}}
-		if len(c.Data.SkippedFiles) != 2 || c.Data.SkippedFiles[0] != want[0] || c.Data.SkippedFiles[1] != want[1] {
-			t.Errorf("%s --json: skipped_files %+v, want %+v (the dangling link and the submodule not counted)", what, c.Data.SkippedFiles, want)
+		if fmt.Sprint(c.Data.SkippedFiles) != fmt.Sprint(form.want) {
+			t.Errorf("%s --json: skipped_files %+v, want %+v (the dangling link and the submodule not counted)", what, c.Data.SkippedFiles, form.want)
 		}
 		if !c.found("b.js") || !c.found("c.js") || c.found("h.js") {
 			t.Errorf("%s --json: repeats %+v, want b.js and c.js, and nothing read through h.js", what, c.Data.Repeats)
@@ -168,12 +177,12 @@ func TestCheckTreesAgree(t *testing.T) {
 	// In CI a counted skip fails the check with its own code; --allow-skip lets it pass.
 	ci := []string{"check", "--ci", "--base", base, "--lesson", "L-002"}
 	code, so, se := hsRun(tr.root, ci...)
-	if code != 1 || !strings.Contains(se, "2 files could not be checked") || !strings.Contains(se, "HS016") ||
-		!strings.Contains(se, "2 files skipped (an absolute link, over 64 MB): a.js, big.js") || !strings.Contains(se, "--allow-skip") {
+	if code != 1 || !strings.Contains(se, "3 files could not be checked") || !strings.Contains(se, "HS016") ||
+		!strings.Contains(se, "3 files skipped (an absolute link, over 64 MB, a link into .hindsight): a.js, big.js, h.js") || !strings.Contains(se, "--allow-skip") {
 		t.Errorf("hs check --ci --base: exit %d, want 1 with HS016:\n%s%s", code, so, se)
 	}
 	code, so, se = hsRun(tr.root, append(ci, "--allow-skip")...)
-	if code != 0 || !strings.Contains(se, "2 files skipped") || strings.Contains(se, "HS016") {
+	if code != 0 || !strings.Contains(se, "3 files skipped") || strings.Contains(se, "HS016") {
 		t.Errorf("hs check --ci --base --allow-skip: exit %d, want 0 with the skip line:\n%s%s", code, so, se)
 	}
 }
