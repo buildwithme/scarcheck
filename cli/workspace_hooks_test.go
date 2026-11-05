@@ -349,23 +349,88 @@ func TestWorkspaceHooksOuterOneCall(t *testing.T) {
 		patch += "*** Add File: " + p + "\n+" + whRepeat
 	}
 	patch += "*** End Patch\n"
-	var mu sync.Mutex
-	var calls [][]string
-	gitStarted = func(c *exec.Cmd) {
-		mu.Lock()
-		if slices.Contains(c.Args, "ls-files") {
-			calls = append(calls, c.Args[slices.Index(c.Args, "ls-files"):])
-		}
-		mu.Unlock()
-	}
-	t.Cleanup(func() { gitStarted = nil })
+	calls := whLsFiles(t)
 	code, _, errb := whHook("codex", "post-tool-use", r, map[string]any{"tool_name": "apply_patch", "tool_input": map[string]any{"command": patch}})
 	if code != 2 || !strings.Contains(errb, "this edit repeats lesson L-001") || !strings.Contains(errb, "At: inner/a.js:1") {
 		t.Errorf("repeats in three tracked files and an untracked one: exit %d, want 2 at inner/a.js\n%s", code, errb)
 	}
 	want := []string{"ls-files", "-z", "--", "inner/a.js", "inner/b.js", "inner/c.js", "inner/new.js"}
-	if len(calls) != 1 || !slices.Equal(calls[0], want) {
-		t.Errorf("the outer index was asked %d times: %q, want once: %q", len(calls), calls, want)
+	if len(*calls) != 1 || !slices.Equal((*calls)[0], want) {
+		t.Errorf("the outer index was asked %d times: %q, want once: %q", len(*calls), *calls, want)
+	}
+}
+
+// whLsFiles records the arguments of every ls-files git starts, from ls-files on.
+func whLsFiles(t *testing.T) *[][]string {
+	var mu sync.Mutex
+	calls := &[][]string{}
+	gitStarted = func(c *exec.Cmd) {
+		mu.Lock()
+		if i := slices.Index(c.Args, "ls-files"); i >= 0 {
+			*calls = append(*calls, c.Args[i:])
+		}
+		mu.Unlock()
+	}
+	t.Cleanup(func() { gitStarted = nil })
+	return calls
+}
+
+// A path named in NFD whose file the outer index tracks in NFC is judged by the outer lessons:
+// git takes the argument as the index name and prints that, which the batch matches.
+func TestWorkspaceHooksOuterNFD(t *testing.T) {
+	for _, c := range [][2]string{
+		{"inner/caf\u00e9.js", "inner/cafe\u0301.js"},
+		{"\ud55c/x", "\u1112\u1161\u11ab/x"}, // a Hangul syllable, three letters in NFD
+		{"a\u03af.js", "a\u03b9\u0301.js"},   // an ASCII letter before a composed Greek one
+		{"\u1e69", "s\u0307\u0323"},          // two marks, named in the other order
+	} {
+		if formKey(c[0]) != formKey(c[1]) {
+			t.Errorf("formKey(%q) = %q, formKey(%q) = %q, want the same", c[0], formKey(c[0]), c[1], formKey(c[1]))
+		}
+	}
+	if k := formKey("e\u0301/x"); !strings.HasPrefix(k, formKey("\u00e9")+"/") || formKey("a.js") == formKey("b.js") {
+		t.Errorf("formKey(%q) = %q: want it below formKey(%q), and ASCII names kept apart", "e\u0301/x", k, "\u00e9")
+	}
+	f := newFixture(t)
+	r := filepath.Join(wsTemp(t), "r")
+	nfc, nfd := "caf\u00e9.js", "cafe\u0301.js"
+	whRepo(f, r, map[string]string{"L-001": mistakeLesson}, map[string]string{"inner/" + nfc: "a\n"})
+	if _, err := os.Lstat(filepath.Join(r, "inner", nfd)); err != nil {
+		t.Skipf("this disk keeps %q and %q apart", nfc, nfd)
+	}
+	f.git(filepath.Join(r, "inner"), "init", "-q")
+	calls := whLsFiles(t)
+	if code, errb := whEdit(t, r, filepath.Join(r, "inner", nfd), whRepeat); code != 2 || !strings.Contains(errb, "this edit repeats lesson L-001") {
+		t.Errorf("a repeat in the NFD name of a file the outer index tracks in NFC: exit %d, want 2\n%s", code, errb)
+	}
+	if len(*calls) != 1 {
+		t.Errorf("the outer index was asked %d times: %q, want once", len(*calls), *calls)
+	}
+}
+
+// When the batch fails (here the output cap, for a path that names a big tracked folder), each
+// path is asked in a call of its own: the folder's error is its own, the file is still judged.
+func TestWorkspaceHooksOuterBatchError(t *testing.T) {
+	f := newFixture(t)
+	r := filepath.Join(wsTemp(t), "r")
+	files := map[string]string{"inner/a.js": "a\n"}
+	for i := range 100 {
+		files["inner/big/"+strings.Repeat("x", 100)+strconv.Itoa(i)+".js"] = "b\n"
+	}
+	whRepo(f, r, map[string]string{"L-001": mistakeLesson}, files)
+	f.git(filepath.Join(r, "inner"), "init", "-q")
+	a := filepath.Join(r, "inner", "a.js")
+	putFile(t, a, whRepeat)
+	patch := "*** Begin Patch\n*** Update File: " + filepath.Join(r, "inner", "big") + "\n*** Update File: " + a + "\n+" + whRepeat + "*** End Patch\n"
+	limitSeam(t, &gitOutCap, 4<<10) // the folder lists over 10 KB, a.js alone a few bytes
+	calls := whLsFiles(t)
+	code, _, errb := whHook("codex", "post-tool-use", r, map[string]any{"tool_name": "apply_patch", "tool_input": map[string]any{"command": patch}})
+	if code != 2 || !strings.Contains(errb, "this edit repeats lesson L-001") || !strings.Contains(errb, "At: inner/a.js:1") {
+		t.Errorf("a repeat in inner/a.js, named with a folder the batch cannot list: exit %d, want 2 at inner/a.js\n%s", code, errb)
+	}
+	want := [][]string{{"ls-files", "-z", "--", "inner/big", "inner/a.js"}, {"ls-files", "-z", "--", "inner/big"}, {"ls-files", "-z", "--", "inner/a.js"}}
+	if !slices.EqualFunc(*calls, want, slices.Equal) {
+		t.Errorf("the outer index was asked %q, want the batch, then each path: %q", *calls, want)
 	}
 }
 

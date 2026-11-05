@@ -21,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 )
@@ -172,11 +174,15 @@ func openOuter(h pathHome, paths []string) (r *Repo, tracked map[string]bool, he
 		return nil, nil, herr
 	}
 	tracked = map[string]bool{}
-	rel := args[3:]
+	keys := make([]string, len(paths))
+	for i, a := range args[3:] {
+		keys[i] = formKey(a)
+	}
 	// An entry answers the path it is, or a folder path above it, as a pathspec matches.
 	for _, e := range zsplit(out) {
+		k := formKey(e)
 		for i, p := range paths {
-			if e == rel[i] || strings.HasPrefix(e, rel[i]+"/") {
+			if k == keys[i] || strings.HasPrefix(k, keys[i]+"/") {
 				tracked[p] = true
 			}
 		}
@@ -186,6 +192,34 @@ func openOuter(h pathHome, paths []string) (r *Repo, tracked map[string]bool, he
 	}
 	r, herr = loadRepo(h, root, root, h.path)
 	return r, tracked, herr
+}
+
+// formKey is a path for matching what ls-files prints to the paths it was asked about in either
+// Unicode form: core.precomposeunicode has git take an NFD argument as its NFC name, which it
+// prints. With no Unicode tables in Go's standard library, each run of non-ASCII runes, and of
+// the ASCII ones a combining mark follows (the bases NFC joins to it), reads as one U+FFFD, the
+// same for both forms. "/" never joins a run. ponytail: names that differ only inside such a run
+// match too, so a path can be judged by the lessons of an entry the batch printed for another
+// path; that judges more, the safe side.
+func formKey(p string) string {
+	b := make([]byte, 0, len(p))
+	run := false
+	for i := 0; i < len(p); {
+		r, n := utf8.DecodeRuneInString(p[i:])
+		next, _ := utf8.DecodeRuneInString(p[i+n:])
+		switch {
+		case r >= utf8.RuneSelf || r != '/' && unicode.Is(unicode.M, next):
+			if !run {
+				b = utf8.AppendRune(b, utf8.RuneError)
+			}
+			run = true
+		default:
+			b = append(b, byte(r))
+			run = false
+		}
+		i += n
+	}
+	return string(b)
 }
 
 // loadRepo is the Repo of the work tree root whose checks passed, with the config of home, the

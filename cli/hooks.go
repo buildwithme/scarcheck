@@ -1777,7 +1777,9 @@ func (j *hookJob) judge(r *Repo) {
 }
 
 // openOuter is step 2 for the paths rps of one work tree whose step 1 gave the outer candidate h:
-// one ls-files call for those not asked about yet, each answer kept as open keeps it.
+// one ls-files call for those not asked about yet, each answer kept as open keeps it. When that
+// call fails (the output cap, say, for a path that is a big folder), each path is asked in a call
+// of its own, so one path's error leaves the others judged.
 func (j *hookJob) openOuter(h pathHome, rps []string) {
 	var ask []string
 	for _, rp := range rps {
@@ -1789,6 +1791,12 @@ func (j *hookJob) openOuter(h pathHome, rps []string) {
 		return
 	}
 	r, tracked, herr := openOuter(h, ask)
+	if herr != nil && len(ask) > 1 {
+		for _, rp := range ask {
+			j.openOuter(h, []string{rp})
+		}
+		return
+	}
 	if herr != nil {
 		hookOpenErr(j.stderr, herr)
 	}
