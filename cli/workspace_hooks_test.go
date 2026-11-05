@@ -1,1 +1,770 @@
 package main
+
+// Acceptance checks 1, 2 (the hook part), 4 (the hook part), 8, 9 (the hook part), 10, 11 (the stop
+// part), 12, 13 and 23 of docs/specs/workspace.md, the stock script of section 7 and the local-only
+// mode of installPreCommit (check 15): agent hooks judge each path by its own repo, at a workspace
+// root and in worktrees.
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	whLock   = "rule: Use pnpm, not npm.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [package-lock.json]\n"
+	whRepeat = "import m from \"moment\"\n"
+)
+
+func whLesson(id, body string) string { return "---\nid: " + id + "\n" + body + "---\n" }
+
+// whRepo is a set-up repo at dir whose .hindsight/ is committed, with lessons by id and extra files.
+func whRepo(f *fixture, dir string, lessons, extra map[string]string) {
+	files := map[string]string{".hindsight/config.toml": "version = 1\n"}
+	for id, body := range lessons {
+		files[".hindsight/lessons/"+id+".md"] = whLesson(id, body)
+	}
+	for k, v := range extra {
+		files[k] = v
+	}
+	f.repo(dir, files)
+}
+
+// whLocal is a set-up repo at dir whose .hindsight/ git ignores (.git/info/exclude), as
+// acme-storefront's: its worktrees have no .hindsight of their own.
+func whLocal(t *testing.T, f *fixture, dir, config string, lessons map[string]string) {
+	t.Helper()
+	f.repo(dir, map[string]string{"README.md": "r\n"})
+	putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".hindsight/\n.claude/\n")
+	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), config)
+	for id, body := range lessons {
+		putFile(t, filepath.Join(dir, ".hindsight", "lessons", id+".md"), whLesson(id, body))
+	}
+}
+
+// whHook runs one hook in process, session "s" unless fields set one, and records the run.
+func whHook(agent, event, cwd string, fields map[string]any) (int, string, string) {
+	in := map[string]any{"session_id": "s", "cwd": cwd}
+	for k, v := range fields {
+		in[k] = v
+	}
+	b, _ := json.Marshal(in)
+	var out, errb bytes.Buffer
+	code := runHook(agent, event, bytes.NewReader(b), &out, &errb, true)
+	return code, out.String(), errb.String()
+}
+
+func whWrite(p string) map[string]any {
+	return map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": p, "content": "x"}}
+}
+
+func whBash(cmd string) map[string]any {
+	return map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": cmd}}
+}
+
+func whWith(m map[string]any, k string, v any) map[string]any {
+	out := map[string]any{k: v}
+	for a, b := range m {
+		out[a] = b
+	}
+	return out
+}
+
+// whEdit writes p with s, as the Write tool did, then runs post-tool-use for it at cwd.
+func whEdit(t *testing.T, cwd, p, s string) (int, string) {
+	t.Helper()
+	putFile(t, p, s)
+	code, _, errb := whHook("claude-code", "post-tool-use", cwd, whWrite(p))
+	return code, errb
+}
+
+// whLines are p's lines, none when it is missing.
+func whLines(p string) []string {
+	b, err := os.ReadFile(p)
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+// whHS runs hs in process in dir.
+func whHS(dir string, args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+// Check 1: a session at a workspace root, or in a plain folder above, has a nested repo's file
+// judged by that repo's lessons, the repo named; inside the repo, as before.
+func TestWorkspaceHooksRootSession(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	ws := filepath.Join(tmp, "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n"})
+	app := filepath.Join(ws, "app")
+	whRepo(f, app, map[string]string{"L-001": mistakeLesson, "L-002": whLock}, nil)
+	plain := filepath.Join(tmp, "plain")
+	app2 := filepath.Join(plain, "app2")
+	whRepo(f, app2, map[string]string{"L-001": mistakeLesson, "L-002": whLock}, nil)
+
+	for _, c := range []struct{ name, cwd, repo, label string }{
+		{"a git repo root", ws, app, "app"},
+		{"a plain folder above", plain, app2, "app2"},
+	} {
+		code, errb := whEdit(t, c.cwd, filepath.Join(c.repo, "src", "b.js"), whRepeat)
+		if code != 2 || !strings.Contains(errb, "this edit repeats lesson L-001 ("+c.label+")") || !strings.Contains(errb, "At: src/b.js:1") {
+			t.Errorf("%s, a repeat in the nested file: exit %d, want 2 naming L-001 and %s\n%s", c.name, code, c.label, errb)
+		}
+		lock := filepath.Join(c.repo, "src", "new", "package-lock.json")
+		code, _, errb = whHook("claude-code", "pre-tool-use", c.cwd, whWrite(lock))
+		if code != 2 || !strings.Contains(errb, "Lesson L-002 ("+c.label+"):") || !strings.Contains(errb, "Blocked: write src/new/package-lock.json") {
+			t.Errorf("%s, a lock file in a folder that does not exist yet: exit %d, want 2 naming L-002 and %s\n%s", c.name, code, c.label, errb)
+		}
+	}
+	lock := filepath.Join(app, "src", "new", "package-lock.json")
+	code, _, errb := whHook("claude-code", "pre-tool-use", app, whWith(whWrite(lock), "session_id", "inside"))
+	if code != 2 || !strings.Contains(errb, "Lesson L-002 (verified, app):") || !strings.Contains(errb, "hs:allow L-002 <reason>") {
+		t.Errorf("inside the nested repo: exit %d, want 2 as before\n%s", code, errb)
+	}
+}
+
+// Check 23: a worktree nested in the checkout (acme-storefront bug 5) is judged relative to its own
+// top, from its cwd and from the main checkout's; a plain folder there is part of the checkout.
+func TestWorkspaceHooksNestedWorktree(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	m := filepath.Join(tmp, "main")
+	envLesson := "rule: No moment in env files.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'moment'\n    paths: ['env/**']\n"
+	whRepo(f, m, map[string]string{"L-001": envLesson}, map[string]string{".gitignore": ".claude/\n.scratch/\n"})
+	f.git(m, "worktree", "add", "-q", ".claude/worktrees/wt")
+	in := filepath.Join(m, ".claude", "worktrees", "wt")
+	out := filepath.Join(tmp, "wt-out")
+	f.git(m, "worktree", "add", "-q", out)
+	runs := func() int { return len(whLines(filepath.Join(m, ".hindsight", "state", "hooks.jsonl"))) }
+	for _, c := range []struct{ name, cwd, file string }{
+		{"cwd at the worktree", in, filepath.Join(in, "env", "x.yaml")},
+		{"cwd at the main checkout", m, filepath.Join(in, "env", "y.yaml")},
+		{"a worktree outside the checkout", out, filepath.Join(out, "env", "x.yaml")},
+	} {
+		before := runs()
+		code, errb := whEdit(t, c.cwd, c.file, "a: moment\n")
+		if code != 2 || !strings.Contains(errb, "this edit repeats lesson L-001") || !strings.Contains(errb, "At: env/"+filepath.Base(c.file)+":1") {
+			t.Errorf("%s: exit %d, want 2 at env/%s\n%s", c.name, code, filepath.Base(c.file), errb)
+		}
+		if runs() != before+1 {
+			t.Errorf("%s: %d runs in the main checkout's hooks.jsonl, want %d", c.name, runs(), before+1)
+		}
+	}
+	if code, errb := whEdit(t, m, filepath.Join(m, ".scratch", "wt", "env", "x.yaml"), "a: moment\n"); code != 0 || errb != "" {
+		t.Errorf("a plain folder in the checkout is judged as .scratch/wt/env/x.yaml: exit %d, want 0\n%s", code, errb)
+	}
+}
+
+// Check 2, the hook part: worktree sessions use the main checkout's lessons, keep their edited files
+// under state/sessions/<w>/, and their own .hindsight replaces nothing; a worktree whose main
+// checkout has no home uses its own committed one.
+func TestWorkspaceHooksWorktreeSessions(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	m := filepath.Join(tmp, "main")
+	srcLesson := "rule: Use dayjs, not moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'from \"moment\"'\n    paths: ['src/*.js']\n"
+	whLocal(t, f, m, "version = 1\n", map[string]string{"L-001": srcLesson})
+	wt := filepath.Join(tmp, "wt")
+	f.git(m, "worktree", "add", "-q", wt)
+	f.git(m, "worktree", "add", "-q", ".claude/worktrees/in")
+	in := filepath.Join(m, ".claude", "worktrees", "in")
+	for _, w := range []string{wt, in} {
+		code, errb := whEdit(t, w, filepath.Join(w, "src", "b.js"), whRepeat)
+		if code != 2 || !strings.Contains(errb, "this edit repeats lesson L-001") || !strings.Contains(errb, "At: src/b.js:1") {
+			t.Errorf("%s: exit %d, want 2 at src/b.js\n%s", w, code, errb)
+		}
+		rec := filepath.Join(m, filepath.FromSlash(sessionsDir(mustHome(t, w).worktree)), "s.files.jsonl")
+		if got := whLines(rec); !slices.Equal(got, []string{`"src/b.js"`}) {
+			t.Errorf("%s: the edited-files record %s holds %q, want src/b.js", w, rec, got)
+		}
+	}
+	if got := whLines(filepath.Join(m, ".hindsight", "state", "sessions", "s.files.jsonl")); got != nil {
+		t.Errorf("a worktree's edits landed in the main checkout's own record: %q", got)
+	}
+
+	// The worktree's own .hindsight/, untracked, staged, then committed on its branch, replaces nothing.
+	putFile(t, filepath.Join(wt, ".hindsight", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(wt, ".hindsight", "lessons", "L-001.md"), whLesson("L-001", "rule: No lodash.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'lodash'\n"))
+	for _, step := range []string{"untracked", "staged", "committed"} {
+		switch step {
+		case "staged":
+			f.git(wt, "add", "-f", ".hindsight")
+		case "committed":
+			f.git(wt, "commit", "-qm", "own lessons")
+		}
+		if code, errb := whEdit(t, wt, filepath.Join(wt, "src", "c.js"), whRepeat); code != 2 || !strings.Contains(errb, "Use dayjs") {
+			t.Errorf("%s worktree lessons: the main checkout's lesson did not run (exit %d)\n%s", step, code, errb)
+		}
+		if code, errb := whEdit(t, wt, filepath.Join(wt, "src", "d.js"), "import _ from \"lodash\"\n"); code != 0 {
+			t.Errorf("%s worktree lessons: the worktree's own lesson ran (exit %d)\n%s", step, code, errb)
+		}
+	}
+
+	// A worktree whose main checkout has no home uses its own committed .hindsight/.
+	m2 := filepath.Join(tmp, "main2")
+	f.repo(m2, map[string]string{"README.md": "r\n"})
+	own := filepath.Join(tmp, "own")
+	f.git(m2, "worktree", "add", "-q", own)
+	putFile(t, filepath.Join(own, ".hindsight", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(own, ".hindsight", "lessons", "L-001.md"), whLesson("L-001", srcLesson))
+	f.git(own, "add", ".hindsight")
+	f.git(own, "commit", "-qm", "set up")
+	if code, errb := whEdit(t, own, filepath.Join(own, "src", "b.js"), whRepeat); code != 2 || !strings.Contains(errb, "lesson L-001") {
+		t.Errorf("a worktree with its own home: exit %d, want 2\n%s", code, errb)
+	}
+	if got := whLines(filepath.Join(own, ".hindsight", "state", "sessions", "s.files.jsonl")); !slices.Equal(got, []string{`"src/b.js"`}) {
+		t.Errorf("a worktree with its own home keeps today's session names: %q", got)
+	}
+}
+
+// Check 4, the hook part: a planted .git that git would not count leaves the files with the repo
+// (guard); a repo made inside a set-up repo keeps the files the outer index tracks, and a real
+// nested repo's files are its own.
+func TestWorkspaceHooksPlantedBoundaries(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	r := filepath.Join(tmp, "r")
+	whRepo(f, r, map[string]string{"L-001": mistakeLesson}, map[string]string{"inner/a.js": "a\n"})
+	putFile(t, filepath.Join(r, "src", ".git"), "")
+	putFile(t, filepath.Join(r, "lib", ".git"), "garbage\n")
+	for _, p := range []string{"src/a.js", "lib/a.js"} {
+		if code, errb := whEdit(t, r, filepath.Join(r, p), whRepeat); code != 2 || !strings.Contains(errb, "At: "+p+":1") {
+			t.Errorf("%s under a planted .git: exit %d, want 2\n%s", p, code, errb)
+		}
+	}
+	sub := filepath.Join(r, "sub")
+	os.MkdirAll(sub, 0o755)
+	f.git(sub, "init", "-q")
+	if code, _, errb := whHook("claude-code", "pre-tool-use", sub, whBash("echo x > ../.hindsight/state/y")); code != 2 || !strings.Contains(errb, stateMsg) {
+		t.Errorf("git init sub, then a write into the outer state: exit %d, want 2\n%s", code, errb)
+	}
+	f.git(filepath.Join(r, "inner"), "init", "-q")
+	if code, errb := whEdit(t, r, filepath.Join(r, "inner", "a.js"), whRepeat); code != 2 || !strings.Contains(errb, "At: inner/a.js:1") {
+		t.Errorf("git init over files the outer index tracks: exit %d, want 2 at inner/a.js\n%s", code, errb)
+	}
+	real := filepath.Join(r, "real")
+	f.repo(real, map[string]string{"b.js": "b\n"})
+	if code, errb := whEdit(t, r, filepath.Join(real, "b.js"), whRepeat); code != 0 || errb != "" {
+		t.Errorf("a real nested repo's file: exit %d, want 0 (the outer lessons do not judge it)\n%s", code, errb)
+	}
+}
+
+// Check 8: the protections run before any lookup, with no git process, on every path, at any cwd.
+func TestWorkspaceHooksProtections(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	ws := filepath.Join(tmp, "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n", "cli/a.go": "package a\n"})
+	app := filepath.Join(ws, "app")
+	whRepo(f, app, map[string]string{"L-001": mistakeLesson, "L-002": whLock}, nil)
+	os.MkdirAll(filepath.Join(app, ".hindsight", "state"), 0o700)
+	docs := filepath.Join(ws, "docs")
+	os.MkdirAll(docs, 0o755)
+	plain := filepath.Join(tmp, "plain")
+	os.MkdirAll(plain, 0o755)
+	key := allowKeyPath()
+	allowKey() // the key exists, as after a first grant
+	records := recordsDir()
+
+	refused := func(name, agent, cwd string, fields map[string]any, msg string) {
+		t.Helper()
+		if code, _, errb := whHook(agent, "pre-tool-use", cwd, fields); code != 2 || !strings.Contains(errb, msg) {
+			t.Errorf("%s: exit %d, want 2 with %q\n%s", name, code, msg, errb)
+		}
+	}
+	ran := func(name, cwd string, fields map[string]any) {
+		t.Helper()
+		if code, _, errb := whHook("claude-code", "pre-tool-use", cwd, fields); code != 0 {
+			t.Errorf("%s: exit %d, want 0\n%s", name, code, errb)
+		}
+	}
+
+	pids := countGitStarts(t)
+	refused("a Write to the allow key with no home anywhere", "claude-code", plain, whWrite(key), stateMsg)
+	refused("cd docs, then a write into the nested state", "claude-code", docs, whBash("echo x > ../app/.hindsight/state/y"), stateMsg)
+	ran("a grep for the text in a repo that is not set up", ws, whBash("grep -rn .hindsight/state cli/"))
+	ran("env -i ls at a folder with no home", plain, whBash("env -i ls"))
+	ran("a Write where no path and no cwd has a home", plain, whWrite(filepath.Join(plain, "x.txt")))
+	refused("env -i git commit at a folder with no home", "claude-code", plain, whBash("env -i git commit -m x"), envMsg)
+	refused("env -i sh -c 'git commit' there", "claude-code", plain, whBash("env -i sh -c 'git commit -m x'"), envMsg)
+	refused("a Write to the session records", "claude-code", plain, whWrite(filepath.Join(records, "s.jsonl")), stateMsg)
+	refused("echo into the session records", "claude-code", plain, whBash("echo x > '"+filepath.Join(records, "s.jsonl")+"'"), stateMsg)
+	if len(*pids) != 0 {
+		t.Errorf("the protections started %d git processes", len(*pids))
+	}
+
+	refused("a Write to the nested state from the root", "claude-code", ws, whWrite(filepath.Join(app, ".hindsight", "state", "x")), stateMsg)
+	refused("a Write to the nested config", "claude-code", ws, whWrite(filepath.Join(app, ".hindsight", "config.toml")), configMsg)
+	refused("an Edit of the nested local config", "claude-code", app, map[string]any{"tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": ".hindsight/config.local.toml"}}, configMsg)
+	refused("echo into the session records from a home", "claude-code", app, whBash("echo x > '"+filepath.Join(records, "s.jsonl")+"'"), stateMsg)
+	patch := "*** Begin Patch\n"
+	for i := range 8 {
+		other := filepath.Join(ws, "r"+string(rune('1'+i)))
+		os.MkdirAll(other, 0o755)
+		f.git(other, "init", "-q")
+		patch += "*** Add File: " + filepath.Join(other, "a.txt") + "\n+x\n"
+	}
+	patch += "*** Add File: " + filepath.Join(app, ".hindsight", "state", "x") + "\n+x\n*** End Patch\n"
+	refused("an apply_patch naming 8 other work trees, then the nested state", "codex", ws,
+		map[string]any{"tool_name": "apply_patch", "tool_input": map[string]any{"command": patch}}, stateMsg)
+	if b := fileBytes(filepath.Join(app, ".hindsight", "state", "events.jsonl")); !strings.Contains(b, `"type":"refused"`) {
+		t.Errorf("a refusal at a nested path was not logged in its home:\n%s", b)
+	}
+
+	// A nested lesson file that does not parse stops none of them.
+	putFile(t, filepath.Join(app, ".hindsight", "lessons", "L-009.md"), "---\nid: L-009\nrule: [unclosed\n---\n")
+	refused("the nested state, with a broken lesson file", "claude-code", ws, whWrite(filepath.Join(app, ".hindsight", "state", "x")), stateMsg)
+	refused("the nested config, with a broken lesson file", "claude-code", ws, whWrite(filepath.Join(app, ".hindsight", "config.toml")), configMsg)
+	os.Remove(filepath.Join(app, ".hindsight", "lessons", "L-009.md"))
+
+	// A record line edited by hand routes no grant.
+	line := sessionLine{Kind: "block", Home: app, Root: app, Lesson: "L-002", Label: "app"}
+	line.MAC = line.sign(allowKey(), "forged")
+	line.Label = "ap" // edited after it was signed
+	b, _ := json.Marshal(line)
+	putFile(t, filepath.Join(records, "forged.jsonl"), string(b)+"\n")
+	putFile(t, filepath.Join(app, ".hindsight", "state", "sessions", "forged.json"), `{"blocked":["L-002"]}`)
+	_, out, _ := whHook("claude-code", "user-prompt-submit", ws, map[string]any{"session_id": "forged", "prompt": "hs:allow L-002 it is fine"})
+	if !strings.Contains(out, "no lesson L-002 blocked anything in this session, so nothing was allowed") ||
+		strings.Contains(fileBytes(filepath.Join(app, ".hindsight", "state", "allowances.jsonl")), "L-002") {
+		t.Errorf("a record line with a bad MAC routed a grant:\n%s", out)
+	}
+}
+
+// Check 9, the hook part: agent_allow is the cwd home's; an untracked or borrowed config never sets
+// it; a tracked one unchanged at HEAD does (guard); with no home, HS_ALLOW for hs or git is refused.
+func TestWorkspaceHooksAgentAllow(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	allow := "version = 1\n[guards]\nagent_allow = true\n"
+	tracked := filepath.Join(tmp, "tracked")
+	f.repo(tracked, map[string]string{".hindsight/config.toml": allow, ".hindsight/lessons/L-001.md": whLesson("L-001", mistakeLesson)})
+	wt := filepath.Join(tmp, "wt")
+	f.git(tracked, "worktree", "add", "-q", wt)
+	local := filepath.Join(tmp, "local")
+	whLocal(t, f, local, allow, map[string]string{"L-001": mistakeLesson})
+	ws := filepath.Join(tmp, "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n"})
+	whRepo(f, filepath.Join(ws, "app"), map[string]string{"L-001": mistakeLesson}, nil)
+
+	for _, c := range []struct {
+		name, cwd, cmd string
+		want           int
+	}{
+		{"tracked and unchanged at HEAD", tracked, "HS_ALLOW=L-001 npm i", 0},
+		{"an untracked config (local only)", local, "HS_ALLOW=L-001 npm i", 2},
+		{"a borrowed home", wt, "HS_ALLOW=L-001 npm i", 2},
+		{"a root with no home, a git command", ws, "HS_ALLOW=L-001 git commit -m x", 2},
+		{"a root with no home, an hs command", ws, "HS_ALLOW=L-001 hs check", 2},
+		{"a root with no home, no hs or git", ws, "echo HS_ALLOW", 0},
+	} {
+		code, _, errb := whHook("claude-code", "pre-tool-use", c.cwd, whBash(c.cmd))
+		if code != c.want || c.want == 2 && !strings.Contains(errb, hsAllowMsg) {
+			t.Errorf("%s: exit %d, want %d\n%s", c.name, code, c.want, errb)
+		}
+	}
+}
+
+// Check 10: hs:allow reaches the home that blocked, through the session record and that home's
+// state; a qualifier is matched as text; ambiguity writes nothing and names each form.
+func TestWorkspaceHooksAllow(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	ws := filepath.Join(tmp, "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n"})
+	app, quasar := filepath.Join(ws, "app"), filepath.Join(ws, "quasar")
+	whRepo(f, app, map[string]string{"L-001": whLock}, nil)
+	whRepo(f, quasar, map[string]string{"L-001": whLock}, nil)
+	docs := filepath.Join(ws, "docs")
+	os.MkdirAll(docs, 0o755)
+	lock := func(repo string) string { return filepath.Join(repo, "src", "package-lock.json") }
+	block := func(session, cwd, repo string) (int, string) {
+		code, _, errb := whHook("claude-code", "pre-tool-use", cwd, whWith(whWrite(lock(repo)), "session_id", session))
+		return code, errb
+	}
+	allow := func(session, cwd, prompt string) string {
+		_, out, _ := whHook("claude-code", "user-prompt-submit", cwd, map[string]any{"session_id": session, "prompt": prompt})
+		return out
+	}
+	grants := func(repo string) int {
+		n := 0
+		for _, l := range whLines(filepath.Join(repo, ".hindsight", "state", "allowances.jsonl")) {
+			if strings.Contains(l, `"lesson":"L-001"`) {
+				n++
+			}
+		}
+		return n
+	}
+
+	// One repo: blocked from the root, allowed after cd docs; the retried write passes once.
+	if code, errb := block("a", ws, app); code != 2 || !strings.Contains(errb, "Lesson L-001 (app):") || !strings.Contains(errb, "hs:allow app/L-001 <reason>") {
+		t.Fatalf("a block in the nested repo from the root: exit %d\n%s", code, errb)
+	}
+	if out := allow("a", docs, "hs:allow L-001 the lock file is generated"); grants(app) != 1 || !strings.Contains(out, "the user allowed L-001 (../app) once") {
+		t.Errorf("hs:allow L-001 after cd docs: %d grants in app\n%s", grants(app), out)
+	}
+	if code, errb := block("a", docs, app); code != 0 {
+		t.Errorf("the retried write: exit %d, want 0\n%s", code, errb)
+	}
+	if code, errb := block("a", docs, app); code != 2 || !strings.Contains(errb, "blocked this again: L-001 (../app)") {
+		t.Errorf("a second retry: exit %d, want 2\n%s", code, errb)
+	}
+	if out := allow("a", docs, "hs:allow app/L-001 typed as the block printed it"); grants(app) != 2 {
+		t.Errorf("hs:allow app/L-001: %d grants in app, want 2\n%s", grants(app), out)
+	}
+	for _, q := range []string{"../app", "ap"} {
+		if out := allow("a", docs, "hs:allow "+q+"/L-001 reason"); grants(app) != 2 || !strings.Contains(out, "names no repo where L-001 blocked") {
+			t.Errorf("hs:allow %s/L-001: %d grants in app, want 2 and the reason\n%s", q, grants(app), out)
+		}
+	}
+
+	// Two repos: nothing written, both forms named; the qualified form grants in that repo only.
+	block("b", ws, app)
+	block("b", ws, quasar)
+	want := "L-001 blocked in 2 repos here. Allow one: hs:allow app/L-001 <reason> or hs:allow quasar/L-001 <reason>"
+	if out := allow("b", ws, "hs:allow L-001 reason"); grants(app) != 2 || grants(quasar) != 0 || !strings.Contains(out, want) {
+		t.Errorf("L-001 in two repos: grants %d and %d\n%s", grants(app), grants(quasar), out)
+	}
+	if out := allow("b", ws, "hs:allow quasar/L-001 reason"); grants(app) != 2 || grants(quasar) != 1 {
+		t.Errorf("hs:allow quasar/L-001: grants %d and %d\n%s", grants(app), grants(quasar), out)
+	}
+
+	// Two worktrees of one home: one grant.
+	m := filepath.Join(ws, "m")
+	whRepo(f, m, map[string]string{"L-001": whLock}, nil)
+	f.git(m, "worktree", "add", "-q", filepath.Join(ws, "w1"))
+	f.git(m, "worktree", "add", "-q", filepath.Join(ws, "w2"))
+	block("c", ws, filepath.Join(ws, "w1"))
+	block("c", ws, filepath.Join(ws, "w2"))
+	if out := allow("c", ws, "hs:allow L-001 reason"); grants(m) != 1 {
+		t.Errorf("two worktrees of one home: %d grants, want 1\n%s", grants(m), out)
+	}
+
+	// The same label printed from two cwds: nothing written, both forms named.
+	qa := filepath.Join(ws, "q", "app")
+	whRepo(f, qa, map[string]string{"L-001": whLock}, nil)
+	block("d", ws, app)
+	block("d", filepath.Join(ws, "q"), qa)
+	out := allow("d", ws, "hs:allow app/L-001 reason")
+	if grants(app) != 2 || grants(qa) != 0 || !strings.Contains(out, "app/L-001 names 2 repos here, so nothing was allowed") || !strings.Contains(out, "hs:allow q/app/L-001 <reason>") {
+		t.Errorf("one label for two repos: grants %d and %d\n%s", grants(app), grants(qa), out)
+	}
+
+	// No block at a cwd with no home: nothing written, and the hook says so.
+	if out := allow("e", ws, "hs:allow L-001 reason"); !strings.Contains(out, "Hindsight: no lesson L-001 blocked anything in this session, so nothing was allowed.") {
+		t.Errorf("no block, no home:\n%s", out)
+	}
+
+	// Two parallel blocks both land in the record.
+	var wg sync.WaitGroup
+	for _, repo := range []string{app, quasar} {
+		wg.Add(1)
+		go func() { defer wg.Done(); block("p", ws, repo) }()
+	}
+	wg.Wait()
+	n := 0
+	for _, l := range readRecord("p") {
+		if l.Kind == "block" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("two parallel blocks: %d block lines in the record, want 2", n)
+	}
+}
+
+// Check 11, the stop part: a worktree session's candidate records its worktree; the main
+// checkout's records none; a root session's stop writes nothing.
+func TestWorkspaceHooksStopCandidates(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	ws := filepath.Join(tmp, "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n"})
+	m := filepath.Join(ws, "m")
+	whRepo(f, m, map[string]string{"L-001": mistakeLesson}, nil)
+	wt := filepath.Join(tmp, "wt")
+	f.git(m, "worktree", "add", "-q", wt)
+	tr := filepath.Join(tmp, "t.jsonl")
+	putFile(t, tr, `{"type":"user","timestamp":"2026-11-05T10:00:00Z","message":{"role":"user","content":"add a date picker"}}
+{"type":"user","timestamp":"2026-11-05T10:01:00Z","message":{"role":"user","content":"no. never use moment, use dayjs."}}
+`)
+	cands := func() []Candidate {
+		var out []Candidate
+		for _, l := range whLines(filepath.Join(m, ".hindsight", "state", "candidates.jsonl")) {
+			var c Candidate
+			json.Unmarshal([]byte(l), &c)
+			out = append(out, c)
+		}
+		return out
+	}
+	stop := func(cwd, session string) (int, string) {
+		code, out, _ := whHook("claude-code", "stop", cwd, map[string]any{"session_id": session, "transcript_path": tr})
+		return code, out
+	}
+	stop(wt, "w")
+	stop(m, "mm")
+	id := mustHome(t, wt).worktree
+	got := map[string]string{}
+	for _, c := range cands() {
+		got[c.ID] = c.Tree
+	}
+	if tree, ok := got["w-2"]; !ok || tree != id || id == "" {
+		t.Errorf("the worktree session's candidate: %v, want w-2 with tree %q", got, id)
+	}
+	if tree, ok := got["mm-2"]; !ok || tree != "" {
+		t.Errorf("the main checkout's candidate: %v, want mm-2 with no tree", got)
+	}
+	before := len(cands())
+	if code, out := stop(ws, "root"); code != 0 || out != "" || len(cands()) != before {
+		t.Errorf("a root session's stop: exit %d, stdout %q, %d candidates (was %d)", code, out, len(cands()), before)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".hindsight")); err == nil {
+		t.Error("a root session's stop wrote a .hindsight at the root")
+	}
+}
+
+// Check 12: session start prints the digest when no rules file the agent loads holds the repo's
+// block; at a git repo root, repo paths and counts only, with no git process; after a compaction
+// there, the digests of the repos the session edited.
+func TestWorkspaceHooksSessionStart(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	start := func(agent, cwd, source, session string) string {
+		_, out, _ := whHook(agent, "session-start", cwd, map[string]any{"source": source, "session_id": session})
+		return out
+	}
+	own := "<!-- hindsight:start v1 sha=0123456789ab -->\n## Hindsight lessons\n<!-- hindsight:end -->\n"
+	named := "# Workspace\n<!-- hindsight:start v1 sha=0123456789ab repo=app -->\n## Hindsight lessons\n<!-- hindsight:end repo=app -->\n"
+
+	empty := filepath.Join(tmp, "empty")
+	whRepo(f, empty, map[string]string{"L-001": mistakeLesson}, map[string]string{".hindsight/config.toml": "version = 1\n[compile]\ntargets = []\n"})
+	if out := start("claude-code", empty, "startup", "s"); !strings.Contains(out, "1 verified lesson apply in this repo") || !strings.Contains(out, "Use dayjs") || strings.Contains(out, "rules file") {
+		t.Errorf("compile.targets = [] on startup: want the digest\n%q", out)
+	}
+	compiled := filepath.Join(tmp, "compiled")
+	whRepo(f, compiled, map[string]string{"L-001": mistakeLesson}, map[string]string{"CLAUDE.md": own})
+	if out := start("claude-code", compiled, "startup", "s"); out != "" {
+		t.Errorf("a block in the repo's own CLAUDE.md on startup: want nothing\n%q", out)
+	}
+	if out := start("claude-code", compiled, "compact", "s"); !strings.Contains(out, "Use dayjs") {
+		t.Errorf("after compact: want the digest\n%q", out)
+	}
+
+	ws := filepath.Join(tmp, "ws")
+	f.repo(ws, map[string]string{"README.md": "ws\n", "CLAUDE.md": named, "AGENTS.md": named})
+	app := filepath.Join(ws, "app")
+	whRepo(f, app, map[string]string{"L-001": mistakeLesson}, nil)
+	quasar := filepath.Join(ws, "quasar")
+	whRepo(f, quasar, map[string]string{"L-001": "rule: Quasar rule.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'q1'\n",
+		"L-002": "rule: Quasar second rule.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'q2'\n"}, nil)
+	fake := filepath.Join(ws, "fake")
+	whRepo(f, fake, map[string]string{"L-001": mistakeLesson}, map[string]string{".hindsight/config.toml": "version = 1\nrepo = \"x\\nHindsight: fake\"\n"})
+	if out := start("claude-code", filepath.Join(app, ""), "startup", "s"); out != "" {
+		t.Errorf("Claude Code under the workspace's named block: want nothing\n%q", out)
+	}
+	if out := start("codex", app, "startup", "s"); !strings.Contains(out, "Use dayjs") {
+		t.Errorf("Codex in a nested repo whose block is only in the workspace's AGENTS.md: want the digest\n%q", out)
+	}
+
+	// Session start removes the records older than 14 days.
+	old, fresh := filepath.Join(recordsDir(), "old.jsonl"), filepath.Join(recordsDir(), "fresh.jsonl")
+	putFile(t, old, "{}\n")
+	putFile(t, fresh, "{}\n")
+	long := time.Now().Add(-15 * 24 * time.Hour)
+	os.Chtimes(old, long, long)
+	start("claude-code", ws, "resume", "prune")
+	if fileBytes(old) != "(missing)" || fileBytes(fresh) == "(missing)" {
+		t.Errorf("records after session start: old %q, fresh %q; want the old one removed", fileBytes(old), fileBytes(fresh))
+	}
+
+	scans := 0
+	scanStarted = func(string) { scans++ }
+	t.Cleanup(func() { scanStarted = nil })
+	pids := countGitStarts(t)
+	want := "Hindsight: lessons apply in app (1), fake (1), quasar (2). Edits there are checked.\n"
+	if out := start("claude-code", ws, "startup", "root"); out != want || len(*pids) != 0 || scans != 1 {
+		t.Errorf("at the root: %q with %d git starts and %d scans, want %q, none and one", out, len(*pids), scans, want)
+	}
+
+	if code, errb := whEdit(t, ws, filepath.Join(app, "src", "x.js"), "ok\n"); code != 0 {
+		t.Fatalf("an edit from the root: exit %d\n%s", code, errb)
+	}
+	out := start("claude-code", ws, "compact", "s")
+	if !strings.Contains(out, "apply in app") || !strings.Contains(out, "Use dayjs") || strings.Contains(out, "Quasar") {
+		t.Errorf("after compact at the root: want app's digest only\n%q", out)
+	}
+
+	// A session at your user folder runs no scan.
+	f.repo(f.home, map[string]string{".gitignore": "*\n!.gitignore\n"})
+	whRepo(f, filepath.Join(f.home, "proj"), map[string]string{"L-001": mistakeLesson}, nil)
+	scans = 0
+	if out := start("claude-code", f.home, "startup", "home"); out != "" || scans != 0 {
+		t.Errorf("at the user folder: %q and %d scans, want nothing and none", out, scans)
+	}
+}
+
+// Check 13: hooks install and uninstall at a workspace root, and the main checkout's local file
+// in a worktree.
+func TestWorkspaceHooksRootInstall(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	root := func(name string, exclude bool) string {
+		ws := filepath.Join(tmp, name)
+		f.repo(ws, map[string]string{"README.md": "ws\n"})
+		if exclude {
+			putFile(t, filepath.Join(ws, ".git", "info", "exclude"), ".claude/settings.local.json\n")
+		}
+		whRepo(f, filepath.Join(ws, "app"), map[string]string{"L-001": mistakeLesson}, nil)
+		return ws
+	}
+	install := []string{"hooks", "install", "claude-code", "--scope", "local"}
+	uninstall := []string{"hooks", "uninstall", "claude-code", "--scope", "local"}
+
+	ws := root("ws", true)
+	settings := filepath.Join(ws, ".claude", "settings.local.json")
+	orig := "{\"permissions\": {\"allow\": [\"Bash(ls)\"]}}\n"
+	putFile(t, settings, orig)
+	code, out, errb := whHS(ws, install...)
+	if code != 0 || !strings.Contains(out, ".claude/settings.local.json · added 5 hooks") || !strings.Contains(out, `allows "echo hindsight"`) ||
+		!strings.Contains(fileBytes(settings), "hs hook claude-code pre-tool-use") {
+		t.Fatalf("install at a root: exit %d\n%s%s", code, out, errb)
+	}
+	backup, _ := homePath(homeConfig, "hook-backups/"+sha256hex([]byte(settings))[:16]+".json")
+	if _, err := os.Stat(backup); err != nil {
+		t.Errorf("no backup under the config home: %v", err)
+	}
+	code, out, errb = whHS(ws, uninstall...)
+	if code != 0 || fileBytes(settings) != orig || !strings.Contains(out, "restored the file exactly as it was before install") {
+		t.Errorf("uninstall at a root: exit %d, file %q\n%s%s", code, fileBytes(settings), out, errb)
+	}
+	for _, p := range []string{filepath.Join(ws, "app", ".claude", "settings.local.json"), filepath.Join(f.home, ".claude", "settings.json"), filepath.Join(ws, ".claude", "settings.json")} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("uninstall at a root touched %s", p)
+		}
+	}
+
+	ws2 := root("ws2", false)
+	if code, _, errb := whHS(ws2, install...); code != 1 || !strings.Contains(errb, "git does not ignore .claude/settings.local.json here, so Hindsight would add a file your team sees") ||
+		!strings.Contains(errb, "HS041") || fileBytes(filepath.Join(ws2, ".claude", "settings.local.json")) != "(missing)" {
+		t.Errorf("a settings file git does not ignore: exit %d\n%s", code, errb)
+	}
+	ws3 := root("ws3", true)
+	elsewhere := filepath.Join(tmp, "elsewhere")
+	os.MkdirAll(elsewhere, 0o755)
+	symlink(t, elsewhere, filepath.Join(ws3, ".claude"))
+	if code, _, errb := whHS(ws3, install...); code == 0 || !strings.Contains(errb, ".claude is a link") || fileBytes(filepath.Join(elsewhere, "settings.local.json")) != "(missing)" {
+		t.Errorf("a .claude that is a link: exit %d\n%s", code, errb)
+	}
+	if code, _, errb := whHS(ws, "hooks", "install", "claude-code", "--scope", "project"); code != 3 || !strings.Contains(errb, "HS003") {
+		t.Errorf("--scope project at a root: exit %d, want today's HS003\n%s", code, errb)
+	}
+
+	// In a worktree, --scope local is the main checkout's file, and status reports it.
+	m := filepath.Join(tmp, "m")
+	whRepo(f, m, map[string]string{"L-001": mistakeLesson}, nil)
+	putFile(t, filepath.Join(m, ".git", "info", "exclude"), ".claude/settings.local.json\n")
+	wt := filepath.Join(tmp, "wt")
+	f.git(m, "worktree", "add", "-q", wt)
+	mainLocal := filepath.Join(m, ".claude", "settings.local.json")
+	if code, out, errb := whHS(wt, install...); code != 0 || !strings.Contains(fileBytes(mainLocal), "hs hook claude-code") ||
+		fileBytes(filepath.Join(wt, ".claude", "settings.local.json")) != "(missing)" {
+		t.Errorf("install --scope local in a worktree: exit %d, want the main checkout's file\n%s%s", code, out, errb)
+	}
+	code, out, errb = whHS(wt, "hooks", "status")
+	if code != 0 || !strings.Contains(out, "on   "+tilde(mainLocal)+" · 5 hooks") {
+		t.Errorf("hooks status in a worktree: exit %d, want the main checkout's local file\n%s%s", code, out, errb)
+	}
+}
+
+// Section 7, the script: the stock hook blocks a repo with no Hindsight in its own hooks folder and
+// skips it in a global one; install replaces an older stock script there with the right one.
+func TestWorkspaceHooksPreCommitScript(t *testing.T) {
+	if s := preCommitScript(false); !strings.HasSuffix(s, "\nexec hs check --staged\n") {
+		t.Errorf("a repo's own hooks folder:\n%s", s)
+	}
+	if s := preCommitScript(true); !strings.HasSuffix(s, "\nexec hs check --staged --skip-unset\n") || !strings.Contains(s, preCommitMark) {
+		t.Errorf("a global hooks folder:\n%s", s)
+	}
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	dir := filepath.Join(tmp, "r")
+	f.repo(dir, map[string]string{"README.md": "r\n"})
+	global := filepath.Join(tmp, "global-hooks")
+	putFile(t, filepath.Join(global, "pre-commit"), preCommitScript(false))
+	f.git(dir, "config", "--global", "core.hooksPath", global)
+	var out bytes.Buffer
+	g := &Global{ui: &UI{out: &out, err: &out}}
+	if herr := installPreCommit(g, &Repo{Root: dir}, false, false); herr != nil || fileBytes(filepath.Join(global, "pre-commit")) != preCommitScript(true) {
+		t.Errorf("install into a global core.hooksPath: %v\n%s\n%s", herr, fileBytes(filepath.Join(global, "pre-commit")), out.String())
+	}
+}
+
+// Check 15, installPreCommit's local-only part: only the untracked hooks folder git runs from;
+// husky, lefthook, the pre-commit framework and a tracked core.hooksPath are skipped with one line each.
+func TestWorkspaceHooksInstallPreCommitLocal(t *testing.T) {
+	f := newFixture(t)
+	tmp := wsTemp(t)
+	var out bytes.Buffer
+	g := &Global{ui: &UI{out: &out, err: &out}}
+	mk := func(name string, files map[string]string) string {
+		dir := filepath.Join(tmp, name)
+		f.repo(dir, whWithFiles(files))
+		out.Reset()
+		return dir
+	}
+	hook := func(dir string) string { return fileBytes(filepath.Join(dir, ".git", "hooks", "pre-commit")) }
+	lines := func(f string) int {
+		n := 0
+		for _, l := range strings.Split(out.String(), "\n") {
+			if strings.Contains(l, f+" · skipped:") {
+				n++
+			}
+		}
+		return n
+	}
+
+	dir := mk("plain", nil)
+	if herr := installPreCommit(g, &Repo{Root: dir}, false, true); herr != nil || hook(dir) != preCommitScript(false) {
+		t.Errorf("the untracked hooks folder: %v\n%s", herr, out.String())
+	}
+
+	dir = mk("managers", map[string]string{".husky/pre-commit": "npm test\n", "lefthook.yml": "pre-commit:\n", ".pre-commit-config.yaml": "repos: []\n"})
+	if herr := installPreCommit(g, &Repo{Root: dir}, false, true); herr != nil {
+		t.Fatal(herr.Message)
+	}
+	for _, m := range []string{".husky", "lefthook.yml", ".pre-commit-config.yaml"} {
+		if lines(m) != 1 {
+			t.Errorf("%s: %d skip lines, want 1\n%s", m, lines(m), out.String())
+		}
+	}
+	if fileBytes(filepath.Join(dir, ".husky", "pre-commit")) != "npm test\n" || strings.Contains(out.String(), "hindsight:") {
+		t.Errorf("a hook manager's files were changed or a snippet printed:\n%s", out.String())
+	}
+
+	dir = mk("tracked", map[string]string{"hooks/README.md": "team hooks\n"})
+	f.git(dir, "config", "core.hooksPath", "hooks")
+	if herr := installPreCommit(g, &Repo{Root: dir}, false, true); herr != nil || lines("hooks") != 1 ||
+		!strings.Contains(out.String(), "git tracks this hooks folder") || fileBytes(filepath.Join(dir, "hooks", "pre-commit")) != "(missing)" {
+		t.Errorf("a tracked core.hooksPath: %v\n%s", herr, out.String())
+	}
+}
+
+func whWithFiles(files map[string]string) map[string]string {
+	out := map[string]string{"README.md": "r\n"}
+	for k, v := range files {
+		out[k] = v
+	}
+	return out
+}

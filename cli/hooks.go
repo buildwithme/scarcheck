@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -119,6 +120,7 @@ type settingsFile struct {
 	r    *Repo
 	rel  string
 	home bool
+	root *repoDir // a workspace root's layer: the file is reached with noLinks (section 3 of docs/specs/workspace.md)
 }
 
 // settingsAt is settings path p. A user-scope file is a home file also in a repo whose top is the
@@ -141,6 +143,8 @@ func (s settingsFile) read() ([]byte, error) {
 		return nil, fs.ErrNotExist
 	case s.home:
 		return readHome(homeAgent, s.rel, maxSettings)
+	case s.root != nil:
+		return s.root.readIn(s.rel, maxSettings, noLinks)
 	}
 	d, err := s.r.files()
 	if err != nil {
@@ -153,6 +157,9 @@ func (s settingsFile) write(data []byte) error {
 	if s.home {
 		return writeHome(homeAgent, s.rel, data, 0o644)
 	}
+	if s.root != nil {
+		return s.root.writeIn(s.rel, data, 0o644, noLinks)
+	}
 	d, err := s.r.files()
 	if err != nil {
 		return err
@@ -164,6 +171,9 @@ func (s settingsFile) write(data []byte) error {
 func (s settingsFile) remove() error {
 	if s.home {
 		return removeHome(homeAgent, s.rel)
+	}
+	if s.root != nil {
+		return s.root.removeIn(s.rel, noLinks)
 	}
 	d, err := s.r.files()
 	if err != nil {
@@ -178,6 +188,8 @@ func (s settingsFile) exists() bool {
 	case s.rel == "":
 	case s.home:
 		_, err = statHome(homeAgent, s.rel)
+	case s.root != nil:
+		_, err = s.root.statIn(s.rel, noLinks)
 	default:
 		var d *repoDir
 		if d, err = s.r.files(); err == nil {
@@ -196,19 +208,29 @@ func refusedAs(err error, reasons ...string) bool {
 // settingsRefused is a settings file the layer refused: HS020 for a link, HS041 for anything else,
 // a folder included.
 func settingsRefused(r *Repo, p string, err error) *HSError {
+	return settingsRefusedAs(displayPath(r.Root, p), err)
+}
+
+// settingsRefusedAs is settingsRefused for the file shown as name.
+func settingsRefusedAs(name string, err error) *HSError {
 	code := "HS041"
 	if refusedAs(err, reasonAbsLink, reasonLeaves, reasonBadLink, reasonGit, reasonHS, reasonHSLink, reasonLink, reasonTooMany) {
 		code = "HS020"
 	}
-	return refusalErr(code, displayPath(r.Root, p), err)
+	return refusalErr(code, name, err)
 }
 
 // readSettings reads settings path p; a missing or empty file is an empty object. A file the layer
 // refuses comes back with data nil: it may hold Hindsight's hooks.
 func readSettings(r *Repo, p string) (*node, []byte, *HSError) {
-	data, err := settingsAt(r, p).read()
+	return readSettingsAt(settingsAt(r, p), p, displayPath(r.Root, p))
+}
+
+// readSettingsAt is readSettings for the file s at p, shown as name.
+func readSettingsAt(s settingsFile, p, name string) (*node, []byte, *HSError) {
+	data, err := s.read()
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, settingsRefused(r, p, err)
+		return nil, nil, settingsRefusedAs(name, err)
 	}
 	if strings.TrimSpace(string(data)) == "" {
 		return newObj(), nil, nil
@@ -303,16 +325,20 @@ func addOurs(root *node, agent, bin string) int {
 const preCommitMark = "Installed by hs hooks install pre-commit"
 
 // preCommitScript is the stock pre-commit hook. global: it goes into a trusted global
-// core.hooksPath, one folder for many repos (section 7 of docs/specs/workspace.md).
+// core.hooksPath, one folder for many repos (section 7 of docs/specs/workspace.md), where a repo
+// with no Hindsight commits with one skip line; in a repo's own folder a missing .hindsight/ blocks.
 func preCommitScript(global bool) string {
+	check := "exec hs check --staged"
+	if global {
+		check += " --" + skipUnsetFlag
+	}
 	return `#!/bin/sh
 # Hindsight: catch lesson repeats before they are committed.
 # Installed by hs hooks install pre-commit. Remove with hs hooks uninstall pre-commit.
 local_hook="$(git rev-parse --git-path hooks)/pre-commit.local"
 [ -x "$local_hook" ] && { "$local_hook" "$@" || exit $?; }
 command -v hs >/dev/null 2>&1 || { echo "hindsight: hs not found, lesson checks skipped" >&2; exit 0; }
-exec hs check --staged
-`
+` + check + "\n"
 }
 
 // hooksPathOutside is what install and uninstall say when they write nothing because of where
@@ -449,7 +475,17 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		return refusalErr("HS020", "", err)
 	}
 	there := func(rel string) bool { _, err := d.statIn(rel, inRepoLinks); return !errors.Is(err, fs.ErrNotExist) }
-	if there(".husky") {
+	skipped := func(f, why string) {
+		u.Out("%s %s · skipped: %s, and Hindsight is local only here", u.sym("-"), f, why)
+	}
+	if localOnly {
+		// A hook manager's files are the team's: a local-only repo changes none of them.
+		for _, f := range []string{".husky", "lefthook.yml", "lefthook.yaml", ".pre-commit-config.yaml"} {
+			if there(f) {
+				skipped(f, "your team shares its hooks")
+			}
+		}
+	} else if there(".husky") {
 		old, err := d.readIn(".husky/pre-commit", maxHookFile, inRepoLinks)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return refusalErr("HS020", ".husky/pre-commit", err)
@@ -474,7 +510,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		return nil
 	}
 	for _, f := range []string{"lefthook.yml", "lefthook.yaml", ".pre-commit-config.yaml"} {
-		if there(f) {
+		if !localOnly && there(f) {
 			// shortcut: print the snippet for lefthook and pre-commit; write it in place when users ask.
 			u.Warn(f+" is in use, so Hindsight did not edit it", "Add this hook to it:")
 			if strings.HasPrefix(f, "lefthook") {
@@ -486,6 +522,25 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		}
 	}
 	h, err := hooksDirOf(r)
+	if localOnly && err == nil && !h.common && !h.global {
+		// A hooks folder in the work tree: only one git does not track, and never husky's.
+		rel := strings.Join(h.parts, "/")
+		if rel == "" {
+			rel = "."
+		}
+		if len(h.parts) > 0 && foldKey(h.parts[0]) == ".husky" {
+			skipped(visible(rel), "it is husky's hooks folder")
+			return nil
+		}
+		out, gerr := git(r.Root, "ls-files", "-z", "--", rel)
+		if herr := gitHSError(gerr); herr != nil {
+			return herr
+		}
+		if out != "" {
+			skipped(visible(rel), "git tracks this hooks folder")
+			return nil
+		}
+	}
 	var old []byte
 	var lerr error
 	if err == nil {
@@ -633,13 +688,51 @@ func sha256hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// backupRel is where install keeps settings path p's backup, below the top.
+// backupRel is where install keeps settings path p's backup, below the home.
 func backupRel(p string) string {
 	return ".hindsight/state/hook-backups/" + sha256hex([]byte(p))[:16] + ".json"
 }
 
 func backupPath(r *Repo, p string) string {
-	return filepath.Join(r.Root, filepath.FromSlash(backupRel(p)))
+	return filepath.Join(r.home(), filepath.FromSlash(backupRel(p)))
+}
+
+// backupAt is where install keeps a settings file's backup: below a repo's home, or (r nil) in the
+// config home folder, for a workspace root, which has no .hindsight/state (section 3 of
+// docs/specs/workspace.md).
+type backupAt struct {
+	r   *Repo
+	rel string
+}
+
+func repoBackup(r *Repo, p string) backupAt { return backupAt{r, backupRel(p)} }
+
+func rootBackup(p string) backupAt {
+	return backupAt{nil, "hook-backups/" + sha256hex([]byte(p))[:16] + ".json"}
+}
+
+func (b backupAt) read() []byte {
+	if b.r != nil {
+		return readHookState(b.r, b.rel)
+	}
+	data, _ := readHome(homeConfig, b.rel, maxStateFile)
+	return data
+}
+
+func (b backupAt) write(data []byte) {
+	if b.r != nil {
+		writeHookState(b.r, b.rel, data)
+	} else {
+		writeHome(homeConfig, b.rel, data, 0o600)
+	}
+}
+
+func (b backupAt) remove() {
+	if b.r != nil {
+		removeHookState(b.r, b.rel)
+	} else {
+		removeHome(homeConfig, b.rel)
+	}
 }
 
 // maxStateFile: hooks read a session or a backup of at most 4 MB.
@@ -648,7 +741,7 @@ const maxStateFile = 4 << 20
 // readHookState reads a .hindsight/state file; one the layer refuses, or a folder there, reads as
 // missing, with one warning in a typed command.
 func readHookState(r *Repo, rel string) []byte {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err == nil {
 		var b []byte
 		if b, err = d.readIn(rel, maxStateFile, noLinks); err == nil {
@@ -660,7 +753,7 @@ func readHookState(r *Repo, rel string) []byte {
 }
 
 func writeHookState(r *Repo, rel string, data []byte) error {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return err
 	}
@@ -668,17 +761,19 @@ func writeHookState(r *Repo, rel string, data []byte) error {
 }
 
 func removeHookState(r *Repo, rel string) error {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return err
 	}
 	return d.removeIn(rel, noLinks)
 }
 
-func loadBackup(r *Repo, p string) (hookBackup, bool) {
+func loadBackup(r *Repo, p string) (hookBackup, bool) { return loadBackupAt(repoBackup(r, p), p) }
+
+func loadBackupAt(at backupAt, p string) (hookBackup, bool) {
 	var b hookBackup
 	key := allowKey()
-	if key == nil || json.Unmarshal(readHookState(r, backupRel(p)), &b) != nil || b.Path != p {
+	if key == nil || json.Unmarshal(at.read(), &b) != nil || b.Path != p {
 		return hookBackup{}, false
 	}
 	return b, hmac.Equal([]byte(b.MAC), []byte(b.sign(key)))
@@ -686,33 +781,42 @@ func loadBackup(r *Repo, p string) (hookBackup, bool) {
 
 // saveBackup runs before install writes out to p. orig is p's current content.
 func saveBackup(r *Repo, p string, orig []byte, hadOurs bool, out []byte) {
-	b, ok := loadBackup(r, p)
+	saveBackupAt(repoBackup(r, p), settingsAt(r, p), p, orig, hadOurs, out)
+}
+
+// saveBackupAt is saveBackup for the settings file s, its backup kept at at.
+func saveBackupAt(at backupAt, s settingsFile, p string, orig []byte, hadOurs bool, out []byte) {
+	b, ok := loadBackupAt(at, p)
 	switch {
 	case ok && b.Written == sha256hex(orig):
 		// Reinstall over our own unchanged write: keep the first original.
 	case hadOurs:
-		removeHookState(r, backupRel(p)) // the file was changed after install: no exact original to go back to
+		at.remove() // the file was changed after install: no exact original to go back to
 		return
 	default:
-		b = hookBackup{Path: p, Existed: settingsAt(r, p).exists(), Orig: orig}
+		b = hookBackup{Path: p, Existed: s.exists(), Orig: orig}
 	}
 	b.Written = sha256hex(out)
 	key := allowKey()
 	if key == nil {
-		removeHookState(r, backupRel(p)) // fail closed: no key, no exact restore later
+		at.remove() // fail closed: no key, no exact restore later
 		return
 	}
 	b.MAC = b.sign(key)
 	data, _ := json.Marshal(b)
-	writeHookState(r, backupRel(p), data)
+	at.write(data)
 }
 
 // restoreSettings puts settings path p back as it was before install if nothing changed it
 // since; otherwise it writes structured, the file with only Hindsight's entries removed.
 func restoreSettings(r *Repo, p string, current, structured []byte) (string, error) {
-	b, ok := loadBackup(r, p)
-	removeHookState(r, backupRel(p))
-	s := settingsAt(r, p)
+	return restoreAt(repoBackup(r, p), settingsAt(r, p), p, current, structured)
+}
+
+// restoreAt is restoreSettings for the settings file s, its backup kept at at.
+func restoreAt(at backupAt, s settingsFile, p string, current, structured []byte) (string, error) {
+	b, ok := loadBackupAt(at, p)
+	at.remove()
 	if !ok || b.Written != sha256hex(current) {
 		return "", s.write(structured)
 	}
@@ -745,8 +849,18 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 	if f.has("statusline") {
 		return nil, notBuilt("hs hooks install --statusline")
 	}
+	bin := ""
+	if f.has("absolute-path") {
+		var err error
+		if bin, err = runningBinary(); err != nil {
+			return nil, internalErr(err)
+		}
+	}
 	r, herr := openRepo(g.dir)
 	if herr != nil {
+		if top, inGit, ok := hooksRoot(g.dir, herr, f); ok {
+			return nil, rootHooks(g, sub == "install", top, inGit, f.has("dry-run"), bin)
+		}
 		return nil, herr
 	}
 	targets := f.pos
@@ -765,13 +879,6 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 			return nil, usageErr("Unknown hook target "+visible(t), closest(t, []string{"claude-code", "codex", "pre-commit", "ci", "all"}))
 		}
 	}
-	bin := ""
-	if f.has("absolute-path") {
-		var err error
-		if bin, err = runningBinary(); err != nil {
-			return nil, internalErr(err)
-		}
-	}
 	if sub == "uninstall" {
 		// Keep going past a file that cannot be changed; fail at the end only if it held our hooks.
 		var failed *HSError
@@ -783,8 +890,8 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 				continue
 			}
 			for _, scope := range scopesOf(t) {
-				p, _ := settingsPath(r.Root, t, scope) // "" without a home folder: nothing there to remove
-				root, data, herr := readSettings(r, p)
+				p, s, _, _ := settingsOf(r, t, scope) // "" without a home folder: nothing there to remove
+				root, data, herr := readSettingsAt(s, p, displayPath(r.Root, p))
 				if herr != nil {
 					if data == nil || strings.Contains(string(data), " hook "+t+" ") {
 						failed = herr // it may hold our hooks
@@ -797,7 +904,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 				if n == 0 {
 					continue
 				}
-				how, err := restoreSettings(r, p, data, root.marshal())
+				how, err := restoreAt(repoBackup(r, p), s, p, data, root.marshal())
 				if err != nil {
 					failed = settingsRefused(r, p, err)
 					continue
@@ -816,72 +923,198 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 			}
 			continue
 		}
-		p, herr := settingsPath(r.Root, t, f.str("scope", ""))
+		scope := f.str("scope", "")
+		p, s, main, herr := settingsOf(r, t, scope)
 		if herr != nil {
 			return nil, herr
 		}
-		root, orig, herr := readSettings(r, p)
-		if herr != nil {
-			if herr.Code == "HS041" {
-				herr.Fix = []string{"Fix the file and run this again, or paste the block by hand: hs hooks install " + t + " --dry-run"}
-			}
+		ignored := func() *HSError { return nil }
+		if main != "" {
+			ignored = func() *HSError { return checkIgnored(main) }
+		}
+		test := func() string { return selfTest(g.ui, r.Root, !r.Cfg.Guards.AgentAllow, t) }
+		if herr := installTo(g, r, t, scope, p, displayPath(r.Root, p), s, repoBackup(r, p), bin, dry, ignored, test); herr != nil {
 			return nil, herr
-		}
-		before := root.marshal()
-		removed, kept := removeOurs(root, t)
-		added := addOurs(root, t, bin)
-		out := root.marshal()
-		if !dry && removed > 0 && string(out) == string(before) {
-			g.ui.Out("%s %s · %s already installed", g.ui.sym("✓"), displayPath(r.Root, p), plural(added, "hook", "hooks"))
-			continue
-		}
-		if dry {
-			g.ui.Result("%s", strings.TrimRight(string(out), "\n"))
-			g.ui.Line("Nothing written (dry run) · %s", displayPath(r.Root, p))
-			continue
-		}
-		if err := memoryStopped(); err != nil {
-			return nil, internalErr(err)
-		}
-		saveBackup(r, p, orig, removed > 0, out)
-		if err := settingsAt(r, p).write(out); err != nil {
-			return nil, settingsRefused(r, p, err)
-		}
-		var names []string
-		for _, e := range agentEvents[t] {
-			names = append(names, e.name)
-		}
-		g.ui.Out("%s %s · added %s, kept your %d", g.ui.sym("✓"), displayPath(r.Root, p), plural(added, "hook", "hooks"), kept)
-		g.ui.Out("  %s", strings.Join(names, ", "))
-		g.ui.Out("%s", selfTest(g.ui, r, t))
-		if t == "codex" {
-			// Codex runs user and project hooks side by side, so both scopes would run each hook twice.
-			for _, other := range scopesOf("codex") {
-				op, _ := settingsPath(r.Root, "codex", other)
-				if op == p {
-					continue
-				}
-				if oroot, _, herr := readSettings(r, op); herr == nil && countOurs(oroot, "codex") > 0 {
-					g.ui.Warn(visible(displayPath(r.Root, op))+" has Hindsight hooks too, so Codex runs each one twice",
-						"Remove one: hs hooks uninstall codex, then install a single scope")
-				}
-			}
-		}
-		if bin == "" {
-			if _, err := exec.LookPath("hs"); err != nil {
-				g.ui.Warn("hs is not on PATH, so these hooks do nothing yet", "Put hs on PATH, or pin it: hs hooks install "+t+" --absolute-path")
-			}
-		}
-		if t == "claude-code" {
-			g.ui.Warn("Open Claude Code sessions load hooks at start. Restart them, or run /hooks.", "")
-			if f.str("scope", "project") == "project" {
-				g.ui.Hint("Commit .claude/settings.json so your team gets the same hooks")
-			}
-		} else {
-			g.ui.Warn("Codex runs new hooks after you review them. Open /hooks in Codex and trust them.", "")
 		}
 	}
 	return nil, nil
+}
+
+// installTo writes agent's hooks into the settings file s at p, shown as name, its backup kept at
+// at, then runs test, the self-test. ready runs after the read, before any write: what must hold
+// for the file to be written. r is the repo, nil at a workspace root.
+func installTo(g *Global, r *Repo, agent, scope, p, name string, s settingsFile, at backupAt, bin string, dry bool, ready func() *HSError, test func() string) *HSError {
+	root, orig, herr := readSettingsAt(s, p, name)
+	if herr != nil {
+		if herr.Code == "HS041" {
+			herr.Fix = []string{"Fix the file and run this again, or paste the block by hand: hs hooks install " + agent + " --dry-run"}
+		}
+		return herr
+	}
+	if !dry {
+		if herr := ready(); herr != nil {
+			return herr
+		}
+	}
+	before := root.marshal()
+	removed, kept := removeOurs(root, agent)
+	added := addOurs(root, agent, bin)
+	out := root.marshal()
+	if !dry && removed > 0 && string(out) == string(before) {
+		g.ui.Out("%s %s · %s already installed", g.ui.sym("✓"), name, plural(added, "hook", "hooks"))
+		return nil
+	}
+	if dry {
+		g.ui.Result("%s", strings.TrimRight(string(out), "\n"))
+		g.ui.Line("Nothing written (dry run) · %s", name)
+		return nil
+	}
+	if err := memoryStopped(); err != nil {
+		return internalErr(err)
+	}
+	saveBackupAt(at, s, p, orig, removed > 0, out)
+	if err := s.write(out); err != nil {
+		return settingsRefusedAs(name, err)
+	}
+	var names []string
+	for _, e := range agentEvents[agent] {
+		names = append(names, e.name)
+	}
+	g.ui.Out("%s %s · added %s, kept your %d", g.ui.sym("✓"), name, plural(added, "hook", "hooks"), kept)
+	g.ui.Out("  %s", strings.Join(names, ", "))
+	g.ui.Out("%s", test())
+	if agent == "codex" && r != nil {
+		// Codex runs user and project hooks side by side, so both scopes would run each hook twice.
+		for _, other := range scopesOf("codex") {
+			op, _ := settingsPath(r.Root, "codex", other)
+			if op == p {
+				continue
+			}
+			if oroot, _, herr := readSettings(r, op); herr == nil && countOurs(oroot, "codex") > 0 {
+				g.ui.Warn(visible(displayPath(r.Root, op))+" has Hindsight hooks too, so Codex runs each one twice",
+					"Remove one: hs hooks uninstall codex, then install a single scope")
+			}
+		}
+	}
+	if bin == "" {
+		if _, err := exec.LookPath("hs"); err != nil {
+			g.ui.Warn("hs is not on PATH, so these hooks do nothing yet", "Put hs on PATH, or pin it: hs hooks install "+agent+" --absolute-path")
+		}
+	}
+	if agent == "claude-code" {
+		g.ui.Warn("Open Claude Code sessions load hooks at start. Restart them, or run /hooks.", "")
+		if scope == "" || scope == "project" {
+			g.ui.Hint("Commit .claude/settings.json so your team gets the same hooks")
+		}
+	} else {
+		g.ui.Warn("Codex runs new hooks after you review them. Open /hooks in Codex and trust them.", "")
+	}
+	return nil
+}
+
+// settingsOf is the settings file agent and scope name in r: its path, and the file as the layer
+// reaches it. In a linked worktree claude-code's --scope local is the main checkout's
+// .claude/settings.local.json, the file worktree sessions run (section 3 of
+// docs/specs/workspace.md); main is that checkout, "" otherwise.
+func settingsOf(r *Repo, agent, scope string) (p string, s settingsFile, main string, herr *HSError) {
+	if agent == "claude-code" && scope == "local" {
+		if main = mainCheckout(r); main != "" {
+			return filepath.Join(main, ".claude", "settings.local.json"), settingsFile{r: &Repo{Root: main}, rel: ".claude/settings.local.json"}, main, nil
+		}
+	}
+	p, herr = settingsPath(r.Root, agent, scope)
+	return p, settingsAt(r, p), "", herr
+}
+
+// mainCheckout is the main checkout of r's work tree when it is a linked worktree whose common dir
+// is the .git folder beside it; "" otherwise (a main checkout, a submodule, a worktree of a bare
+// repo).
+func mainCheckout(r *Repo) string {
+	if r.home() != r.Root {
+		return r.home() // a borrowed home is the main checkout
+	}
+	g, err := gitRepoOf(r.Root)
+	if err != nil || sameFile(g.gitDir, g.common) || filepath.Base(g.common) != ".git" {
+		return ""
+	}
+	return filepath.Dir(g.common)
+}
+
+// checkIgnored: git ignores .claude/settings.local.json in the work tree top, so a local install
+// there adds no file the team sees.
+func checkIgnored(top string) *HSError {
+	_, err := runGit(top, "check-ignore", "-q", "--", ".claude/settings.local.json")
+	switch {
+	case err == nil:
+		return nil
+	case exitCode(err) == 1:
+		return &HSError{Code: "HS041", Exit: 1, Message: "git does not ignore .claude/settings.local.json here, so Hindsight would add a file your team sees",
+			Fix: []string{"Add .claude/settings.local.json to .git/info/exclude, then run this again"}}
+	}
+	return gitHSError(err)
+}
+
+// hooksRoot is the top of the workspace root dir is in, for hs hooks install and uninstall
+// claude-code --scope local: a folder with no home of its own where the scan finds a set-up repo
+// below (section 3 of docs/specs/workspace.md). The top is its git work tree's (inGit), or the
+// folder itself outside git.
+func hooksRoot(dir string, herr *HSError, f *flags) (top string, inGit, ok bool) {
+	if herr.Code != "HS003" && herr.Code != "HS002" || f.str("scope", "") != "local" || len(f.pos) != 1 || f.pos[0] != "claude-code" {
+		return "", false, false
+	}
+	abs, err := resolveLink(dir)
+	if err != nil {
+		return "", false, false
+	}
+	h, err := findHome(abs)
+	if err != nil || herr.Code == "HS002" && h.tree != "" {
+		return "", false, false // a repo hs does not read is not a root
+	}
+	found, _, err := scanRepos(abs, false)
+	if err != nil || !slices.ContainsFunc(found, func(s scannedRepo) bool { return s.err == nil }) {
+		return "", false, false
+	}
+	if h.tree != "" {
+		return h.tree, true, true
+	}
+	return abs, false, true
+}
+
+// rootHooks installs or uninstalls Claude Code's hooks in a workspace root's
+// .claude/settings.local.json, the file Claude Code reads for a session started there (section 3
+// of docs/specs/workspace.md): reached with noLinks, written only when git ignores it, its backup
+// in the config home folder.
+func rootHooks(g *Global, install bool, top string, inGit, dry bool, bin string) *HSError {
+	const rel = ".claude/settings.local.json"
+	p := filepath.Join(top, ".claude", "settings.local.json")
+	name := displayPath(top, p)
+	d, err := rootFiles(top)
+	if err != nil {
+		return refusalErr("HS041", name, err)
+	}
+	s, at := settingsFile{rel: rel, root: d}, rootBackup(p)
+	if install {
+		ignored := func() *HSError { return nil }
+		if inGit {
+			ignored = func() *HSError { return checkIgnored(top) }
+		}
+		test := func() string { return selfTest(g.ui, top, false, "claude-code") }
+		return installTo(g, nil, "claude-code", "local", p, name, s, at, bin, dry, ignored, test)
+	}
+	root, data, herr := readSettingsAt(s, p, name)
+	if herr != nil {
+		return herr
+	}
+	n, _ := removeOurs(root, "claude-code")
+	if n == 0 {
+		return nil
+	}
+	how, err := restoreAt(at, s, p, data, root.marshal())
+	if err != nil {
+		return settingsRefusedAs(name, err)
+	}
+	g.ui.Out("%s %s · removed %s%s", g.ui.sym("✓"), name, plural(n, "hook", "hooks"), how)
+	return nil
 }
 
 // runningBinary is the path of the hs binary that runs, its links resolved, for --absolute-path;
@@ -920,10 +1153,11 @@ func detectHookTargets(root string) []string {
 	return append(out, "pre-commit")
 }
 
-// selfTest runs the pre-tool-use handler in process: one command it must block, one it must allow.
-func selfTest(u *UI, r *Repo, agent string) string {
+// selfTest runs the pre-tool-use handler in process at cwd: one command it must block (block, when
+// agents may not set HS_ALLOW there), one it must allow.
+func selfTest(u *UI, cwd string, block bool, agent string) string {
 	call := func(cmd string) (int, time.Duration) {
-		in, _ := json.Marshal(map[string]any{"session_id": "self-test", "hook_event_name": "PreToolUse", "cwd": r.Root,
+		in, _ := json.Marshal(map[string]any{"session_id": "self-test", "hook_event_name": "PreToolUse", "cwd": cwd,
 			"tool_name": "Bash", "tool_input": map[string]string{"command": cmd}})
 		start := time.Now()
 		code := runHook(agent, "pre-tool-use", strings.NewReader(string(in)), io.Discard, io.Discard, false)
@@ -931,7 +1165,7 @@ func selfTest(u *UI, r *Repo, agent string) string {
 	}
 	var parts []string
 	ok := true
-	if !r.Cfg.Guards.AgentAllow {
+	if block {
 		// An agent that sets HS_ALLOW is always blocked, so this needs no lesson.
 		bad := "HS_ALLOW=L-000 git commit"
 		code, d := call(bad)
@@ -999,8 +1233,8 @@ func hooksStatus(g *Global) (any, *HSError) {
 		var where, refusal string
 		n := 0
 		for _, scope := range scopesOf(agent) {
-			p, _ := settingsPath(r.Root, agent, scope)
-			b, err := settingsAt(r, p).read()
+			p, s, _, _ := settingsOf(r, agent, scope)
+			b, err := s.read()
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				if refusal == "" {
 					refusal = cannotRead(displayPath(r.Root, p), err) // not read, as install refuses it
@@ -1231,7 +1465,7 @@ const allowanceLog = ".hindsight/state/allowances.jsonl"
 // while another hook reads the log. A lock it cannot take within 1 s is an error: nothing is
 // recorded.
 func (r *Repo) withAllowances(fn func(add func(allowance))) error {
-	d, err := r.files()
+	d, err := r.homeFiles()
 	if err != nil {
 		return err
 	}
@@ -1378,102 +1612,310 @@ func findHindsightRoot(dir string) string {
 	}
 }
 
-// runHook returns the exit code for the agent. Errors fail open, except a pre-tool-use
-// guard when guards.fail = "closed".
+// hookFailLine is what a pre-tool-use run says when a repo that sets guards.fail = "closed" could
+// not be checked.
+const hookFailLine = "Hindsight could not check this command (HS099). Ask the user before running it."
+
+// maxHookTrees: at most this many work trees per hook call, counted by identity, get step 2 and
+// lessons (section 2 of docs/specs/workspace.md); the protections run on every path.
+const maxHookTrees = 8
+
+// runHook returns the exit code for the agent. It reads the input, runs the protections, then
+// looks up the repos the event reaches, then loads their lessons (section 2 of
+// docs/specs/workspace.md). Errors fail open, except a pre-tool-use guard of a repo that sets
+// guards.fail = "closed".
 func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, record bool) (code int) {
 	start := time.Now()
 	// Hook output reaches the agent: a refused state file is not warned about, also when a typed
 	// command runs this (the install self-test).
-	warn := refusedWarn
-	refusedWarn = nil
-	defer func() { refusedWarn = warn }()
-	var r *Repo
-	timer := hookTimerNow
+	if warn := refusedWarn; warn != nil {
+		refusedWarn = nil
+		defer func() { refusedWarn = warn }()
+	}
+	j := &hookJob{agent: agent, event: event, stdout: stdout, stderr: stderr, timer: hookTimerNow,
+		homes: map[string]homeHit{}, opened: map[string]openHit{}, active: map[string][]*Lesson{}}
 	defer func() {
 		p := recover()
-		if !timer.claim() {
+		if !j.timer.claim() {
 			select {} // the timer ended this run first: it logs, says so and exits
 		}
 		if p != nil {
 			code = 0
-			if r != nil {
+			if r := j.cur; r != nil {
 				r.logEvent(Event{Type: "hook_error", Source: agent, Detail: fmt.Sprint(p)})
 				if event == "pre-tool-use" && r.Cfg.Guards.Fail == "closed" {
-					fmt.Fprintln(stderr, "Hindsight could not check this command (HS099). Ask the user before running it.")
+					fmt.Fprintln(stderr, hookFailLine)
 					code = 2
 				}
 			}
 		}
-		if r != nil && record {
+		if record {
 			name := ""
 			for k, v := range eventArg {
 				if v == event {
 					name = k
 				}
 			}
-			appendJSONL(r, ".hindsight/state/hooks.jsonl", hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
-				MS: float64(time.Since(start).Microseconds()) / 1000})
+			for _, r := range j.judged {
+				appendJSONL(r, ".hindsight/state/hooks.jsonl", hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
+					MS: float64(time.Since(start).Microseconds()) / 1000})
+			}
 		}
 	}()
 	raw, err := io.ReadAll(io.LimitReader(stdin, 8<<20))
 	if err != nil {
 		return 0
 	}
-	var in hookInput
-	if json.Unmarshal(raw, &in) != nil {
+	if json.Unmarshal(raw, &j.in) != nil {
 		return 0
 	}
-	if !filepath.IsAbs(in.Cwd) {
+	if !filepath.IsAbs(j.in.Cwd) {
 		wd, _ := os.Getwd()
-		in.Cwd = sub(wd, in.Cwd)
+		j.in.Cwd = sub(wd, j.in.Cwd)
 	}
 	// git reports the root with symlinks resolved (macOS /var is /private/var), so the cwd
 	// and every path built from it must be resolved too, or paths fall outside the root.
-	in.Cwd = realPath(in.Cwd)
-	root := findHindsightRoot(in.Cwd)
-	if root == "" {
-		return 0 // not a Hindsight repo: do nothing, quickly
+	j.in.Cwd = realPath(j.in.Cwd)
+	switch event {
+	case "pre-tool-use":
+		return j.preToolUse()
+	case "post-tool-use":
+		return j.postToolUse()
+	case "user-prompt-submit":
+		return j.userPromptSubmit()
+	case "session-start":
+		return j.sessionStart()
+	case "stop":
+		return j.stop()
 	}
-	repo, herr := openRepo(root)
+	return 0
+}
+
+// hookJob is one hook call: its input, step 1 cached per folder for the hook process, and the
+// repos it opened.
+type hookJob struct {
+	agent, event   string
+	in             hookInput
+	stdout, stderr io.Writer
+	timer          *hookTimer
+	homes          map[string]homeHit   // step 1 per folder
+	opened         map[string]openHit   // openRepo per folder or path
+	active         map[string][]*Lesson // each opened repo's active lessons, by Root
+	judged         []*Repo              // the repos opened, one per home: each gets the run record
+	cur            *Repo                // the repo being judged, for a panic's hook_error
+	closed         int                  // 2 once a pre-tool-use run met a repo it could not check that fails closed
+	cwdDone        bool
+	cwdR           *Repo
+	cwdHome        bool // the cwd has a home after step 2
+}
+
+type homeHit struct {
+	h   pathHome
+	err error
+}
+
+type openHit struct {
+	r    *Repo
+	herr *HSError
+}
+
+// home is step 1 for the folder dir, once per folder in this hook process.
+func (j *hookJob) home(dir string) (pathHome, error) {
+	if hit, ok := j.homes[dir]; ok {
+		return hit.h, hit.err
+	}
+	h, err := findHome(dir)
+	j.homes[dir] = homeHit{h, err}
+	return h, err
+}
+
+// pathHome is step 1 for a tool path: joined to the cwd as text, then resolved, as editedFiles
+// does, then the home of the folder that holds it.
+func (j *hookJob) pathHome(p string) (string, pathHome, error) {
+	if !filepath.IsAbs(p) {
+		p = sub(j.in.Cwd, p) // as text: filepath.Join would apply ".." before the links
+	}
+	if rp, err := resolveLink(p); err == nil {
+		p = rp
+	}
+	h, err := j.home(filepath.Dir(p))
+	return p, h, err
+}
+
+// open is step 2 for dir, once per dir in this call. The first repo opened gets the timer and the
+// stall seam; each one is judged, so it gets the run record. quiet: the error is not printed.
+func (j *hookJob) open(dir string, quiet bool) (*Repo, *HSError) {
+	if hit, ok := j.opened[dir]; ok {
+		return hit.r, hit.herr
+	}
+	r, herr := openRepo(dir)
+	j.opened[dir] = openHit{r, herr}
 	if herr != nil {
-		// Fails open like every hook error, but not silently when git or the check itself is the cause.
-		switch {
-		case herr.Message == refuseRepo(repoCheckSlow).Message || herr.Code == "HS009" && hookTimeUp():
-			fmt.Fprintln(stderr, "Hindsight: the repo check took too long, so this hook checked nothing.")
-		case herr.Code == "HS009":
-			fmt.Fprintln(stderr, "Hindsight: no usable git found (HS009), so this hook checked nothing. Run hs check to see why.")
-		case herr.Code == "HS030":
-			fmt.Fprintf(stderr, "Hindsight: %s (HS030), so this hook checked nothing.\n", herr.Message)
+		if !quiet {
+			hookOpenErr(j.stderr, herr)
 		}
-		return 0
+		return nil, herr
 	}
-	r = repo
-	timer.setRepo(r)
-	hookStall(r, stderr)
+	if len(j.judged) == 0 {
+		j.timer.setRepo(r)
+		hookStall(r, j.stderr)
+	}
+	if !slices.ContainsFunc(j.judged, func(o *Repo) bool { return o.home() == r.home() }) {
+		j.judged = append(j.judged, r)
+	}
+	return r, nil
+}
+
+// hookOpenErr: a repo that cannot be opened fails open like every hook error, but not silently
+// when git or the check itself is the cause.
+func hookOpenErr(stderr io.Writer, herr *HSError) {
+	switch {
+	case herr.Message == refuseRepo(repoCheckSlow).Message || herr.Code == "HS009" && hookTimeUp():
+		fmt.Fprintln(stderr, "Hindsight: the repo check took too long, so this hook checked nothing.")
+	case herr.Code == "HS009":
+		fmt.Fprintln(stderr, "Hindsight: no usable git found (HS009), so this hook checked nothing. Run hs check to see why.")
+	case herr.Code == "HS030":
+		fmt.Fprintf(stderr, "Hindsight: %s (HS030), so this hook checked nothing.\n", herr.Message)
+	}
+}
+
+// openPath opens the repo that judges the path rp with step 1's answer h: the work tree, or the
+// path itself for an outer home, whose index decides (step 2).
+func (j *hookJob) openPath(rp string, h pathHome, err error, quiet bool) *Repo {
+	if err == nil && h.way == noHome {
+		return nil
+	}
+	dir := h.tree
+	if err != nil || h.way == outerHome {
+		dir = rp
+	}
+	r, _ := j.open(dir, quiet)
+	return r
+}
+
+// cwdRepo is the cwd's repo, opened once per call: nil when the cwd has no home (step 1, or step
+// 2 for an outer one) or its repo cannot be opened.
+func (j *hookJob) cwdRepo() *Repo {
+	if j.cwdDone {
+		return j.cwdR
+	}
+	j.cwdDone = true
+	if h, err := j.home(j.in.Cwd); err == nil && h.way == noHome {
+		return nil
+	}
+	r, herr := j.open(j.in.Cwd, false)
+	j.cwdR, j.cwdHome = r, herr == nil || herr.Code != "HS003"
+	return r
+}
+
+// ctx is a handler's view of the call for the repo r: the work tree's worktree id when it
+// borrows, and, when its home is not the cwd's, its path from the cwd as a block names it.
+func (j *hookJob) ctx(r *Repo) *hookCtx {
+	h := &hookCtx{r: r, agent: j.agent, in: j.in, stdout: j.stdout, stderr: j.stderr}
+	if r == nil {
+		return h
+	}
+	if r.home() != r.Root {
+		if th, err := j.home(r.Root); err == nil && th.way == borrowedHome {
+			h.tree = th.worktree
+		}
+	}
+	if ch, err := j.home(j.in.Cwd); err != nil || ch.home != r.home() {
+		h.label = visible(relTo(j.in.Cwd, r.home()))
+	}
+	return h
+}
+
+// lessonsOf is r's verified and stale lessons, read once per call. A lesson file that does not
+// parse is r's hook error: logged in r, and a pre-tool-use run fails closed when r says so.
+func (j *hookJob) lessonsOf(r *Repo) []*Lesson {
+	if ls, ok := j.active[r.Root]; ok {
+		return ls
+	}
 	lessons, err := r.loadLessons()
-	if err != nil {
-		panic(err) // a broken lesson file is a hook error: logged, fail open or closed per config
-	}
 	var active []*Lesson
+	if err != nil {
+		r.logEvent(Event{Type: "hook_error", Source: j.agent, Detail: fmt.Sprint(err)})
+		if j.event == "pre-tool-use" && r.Cfg.Guards.Fail == "closed" {
+			fmt.Fprintln(j.stderr, hookFailLine)
+			j.closed = 2
+		}
+	}
 	for _, l := range lessons {
 		if l.State == "verified" || l.State == "stale" {
 			active = append(active, l)
 		}
 	}
-	h := &hookCtx{r: r, agent: agent, in: in, lessons: active, stdout: stdout, stderr: stderr}
-	switch event {
-	case "pre-tool-use":
-		return h.preToolUse()
-	case "post-tool-use":
-		return h.postToolUse()
-	case "user-prompt-submit":
-		return h.userPromptSubmit()
-	case "session-start":
-		return h.sessionStart()
-	case "stop":
-		return h.stop()
+	j.active[r.Root] = active
+	return active
+}
+
+// cwdCtx is the handler for the cwd's repo with its lessons, or nil when the cwd has none.
+func (j *hookJob) cwdCtx(lessons bool) *hookCtx {
+	r := j.cwdRepo()
+	if r == nil {
+		return nil
 	}
-	return 0
+	h := j.ctx(r)
+	h.label = ""
+	if lessons {
+		j.cur = r
+		h.lessons = j.lessonsOf(r)
+	}
+	return h
+}
+
+// pathCtxs are the handlers for the paths a file tool names, one per repo, each with that repo's
+// paths: at most 8 work trees, counted by identity, are opened and get lessons.
+func (j *hookJob) pathCtxs(paths []string) []*hookCtx {
+	var out []*hookCtx
+	trees := map[fileID]bool{}
+	for _, p := range paths {
+		rp, h, err := j.pathHome(p)
+		if err == nil && h.way == noHome {
+			continue
+		}
+		if !trees[h.treeID] {
+			if len(trees) == maxHookTrees {
+				continue
+			}
+			trees[h.treeID] = true
+		}
+		r := j.openPath(rp, h, err, false)
+		if r == nil {
+			continue
+		}
+		i := slices.IndexFunc(out, func(c *hookCtx) bool { return c.r.Root == r.Root })
+		if i < 0 {
+			c := j.ctx(r)
+			j.cur = r
+			c.lessons = j.lessonsOf(r)
+			out = append(out, c)
+			i = len(out) - 1
+		}
+		out[i].paths = append(out[i].paths, p)
+	}
+	return out
+}
+
+// refuse logs a protection's refusal once the lookup is done, in the path's home or the cwd's when
+// there is one, and blocks the call.
+func (j *hookJob) refuse(msg, at string) int {
+	var r *Repo
+	if at != "" {
+		rp, h, err := j.pathHome(at)
+		r = j.openPath(rp, h, err, true)
+	}
+	if r == nil {
+		if h, err := j.home(j.in.Cwd); err != nil || h.way != noHome {
+			r, _ = j.open(j.in.Cwd, true)
+		}
+	}
+	if r != nil {
+		r.logEvent(Event{Type: "refused", Source: j.agent, Session: j.in.SessionID, Detail: msg})
+	}
+	fmt.Fprintln(j.stderr, msg)
+	return 2
 }
 
 type hookCtx struct {
@@ -1482,6 +1924,9 @@ type hookCtx struct {
 	in             hookInput
 	lessons        []*Lesson
 	stdout, stderr io.Writer
+	tree           string   // the worktree id of r.Root when it borrows its home; "" otherwise
+	paths          []string // a file tool's paths r judges, as the tool named them; nil: all of them
+	label          string   // r's home as a block names it when it is not the cwd's: its path from the cwd
 }
 
 func sessionName(id string) string {
@@ -1492,8 +1937,9 @@ func sessionName(id string) string {
 	return name
 }
 
+// sessionFile is this session's state, under the work tree's session folder.
 func (h *hookCtx) sessionFile() string {
-	return ".hindsight/state/sessions/" + sessionName(h.in.SessionID) + ".json"
+	return sessionsDir(h.tree) + "/" + sessionName(h.in.SessionID) + ".json"
 }
 
 // sessionsDir is the folder, relative to Home, of a work tree's session files: today's
@@ -1523,12 +1969,111 @@ type sessionLine struct {
 	MAC      string    `json:"mac,omitempty"`
 }
 
+// sign binds a line to its session too, so a line copied from another session's record is not valid.
+func (l sessionLine) sign(key []byte, session string) string {
+	m := hmac.New(sha256.New, key)
+	fmt.Fprintf(m, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", session, l.Kind, l.Home, l.Root, l.Worktree, l.Lesson,
+		l.At.UTC().Format(time.RFC3339Nano), l.Label)
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// recordRel is the session's record in the config home folder.
+func recordRel(session string) string { return "sessions/" + sessionName(session) + ".jsonl" }
+
+// recordMaxAge: session start removes records older than this.
+const recordMaxAge = 14 * 24 * time.Hour
+
+// addRecord appends one signed line to the session's record. With no session id or no allow key
+// nothing is written.
+func addRecord(session string, l sessionLine) {
+	key := allowKey()
+	if session == "" || key == nil {
+		return
+	}
+	l.MAC = l.sign(key, session)
+	b, _ := json.Marshal(l)
+	appendHome(homeConfig, recordRel(session), append(b, '\n'))
+}
+
+// readRecord is the session's record lines with a valid MAC, in order.
+func readRecord(session string) []sessionLine {
+	key := allowKey()
+	if session == "" || key == nil {
+		return nil
+	}
+	b, err := readHome(homeConfig, recordRel(session), maxStateFile)
+	if err != nil {
+		return nil
+	}
+	var out []sessionLine
+	for _, ln := range bytes.Split(b, []byte("\n")) {
+		var l sessionLine
+		if json.Unmarshal(ln, &l) != nil || l.MAC == "" {
+			continue
+		}
+		if hmac.Equal([]byte(l.MAC), []byte(l.sign(key, session))) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// pruneRecords removes the session records older than 14 days.
+func pruneRecords() {
+	entries, err := listHome(homeConfig, "sessions")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		fi, err := e.Info()
+		if err == nil && e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".jsonl") && time.Since(fi.ModTime()) > recordMaxAge {
+			removeHome(homeConfig, "sessions/"+e.Name())
+		}
+	}
+}
+
+// Rules file blocks, as compile writes them: a repo's own, and a workspace block named by the
+// repo's home relative to the workspace.
+var (
+	ownBlockRe   = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=[0-9a-f]{12} -->\r?$`)
+	namedBlockRe = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=[0-9a-f]{12} repo=([A-Za-z0-9._/-]+) -->\r?$`)
+)
+
 // rulesHoldBlock: a rules file the agent loads for a session at cwd holds r's compiled block, so
 // session start need not print the digest (section 2 of docs/specs/workspace.md). Claude Code loads
 // CLAUDE.md from cwd and every folder above it, Codex AGENTS.md from the git top down to cwd. It
 // reads the files through the layer and starts no git process.
 func rulesHoldBlock(r *Repo, agent, cwd string) bool {
-	return true
+	name, top := "CLAUDE.md", ""
+	if agent == "codex" {
+		name = "AGENTS.md"
+		h, err := findHome(cwd)
+		if err != nil || h.tree == "" {
+			return false
+		}
+		top = h.tree
+	}
+	d, _ := r.files()
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		var data []byte
+		if rel, err := filepath.Rel(r.Root, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			data, _ = d.readIn(path.Join(filepath.ToSlash(rel), name), maxStateFile, inRepoLinks)
+		} else if f, err := openOutside(filepath.Join(dir, name)); err == nil {
+			data, _ = io.ReadAll(io.LimitReader(f, maxStateFile))
+			f.Close()
+		}
+		if (dir == r.Root || dir == r.home()) && ownBlockRe.Match(data) {
+			return true
+		}
+		for _, m := range namedBlockRe.FindAllSubmatch(data, -1) {
+			if sub(dir, string(m[1])) == r.home() {
+				return true
+			}
+		}
+		if dir == top || filepath.Dir(dir) == dir {
+			return false
+		}
+	}
 }
 
 func (h *hookCtx) loadSession() sessionState {
@@ -1542,11 +2087,23 @@ func (h *hookCtx) saveSession(s sessionState) {
 	writeHookState(h.r, h.sessionFile(), b)
 }
 
-// touched lists the repo files this session's edit tools wrote (appended by post-tool-use).
+// worktreeOf is the worktree id of r's work tree when it borrows its home, "" otherwise.
+func worktreeOf(r *Repo) string {
+	if r.home() == r.Root {
+		return ""
+	}
+	if h, err := findHome(r.Root); err == nil && h.way == borrowedHome {
+		return h.worktree
+	}
+	return ""
+}
+
+// touched lists the files of r's work tree this session's edit tools wrote (appended by
+// post-tool-use).
 func (r *Repo) touched(session string) []string {
 	var out []string
 	seen := map[string]bool{}
-	readJSONL(r, ".hindsight/state/sessions/"+sessionName(session)+".files.jsonl", func(f string) {
+	readJSONL(r, sessionsDir(worktreeOf(r))+"/"+sessionName(session)+".files.jsonl", func(f string) {
 		if !seen[f] {
 			seen[f] = true
 			out = append(out, f)
@@ -1600,6 +2157,14 @@ func (h *hookCtx) toolPaths() []string {
 	return out
 }
 
+// ownPaths are the tool paths r judges: h.paths, or every path the tool names.
+func (h *hookCtx) ownPaths() []string {
+	if h.paths != nil {
+		return h.paths
+	}
+	return h.toolPaths()
+}
+
 // namedRel is tool path p below the top as the tool named it, matched with the top as text; the
 // names below stay text, so a link there is refused by the read instead of followed. On the way to
 // the top only a system alias is followed (systemLink, as macOS /var and /tmp): any other link, a
@@ -1650,7 +2215,7 @@ func (h *hookCtx) namedRel(p string) (string, bool) {
 	return "", false
 }
 
-// editedFiles lists repo-relative files a tool call writes.
+// editedFiles lists the files below r's top a tool call writes, of the paths r judges.
 func (h *hookCtx) editedFiles(addedOnly bool) []string {
 	var ti struct {
 		FilePath string `json:"file_path"`
@@ -1659,7 +2224,7 @@ func (h *hookCtx) editedFiles(addedOnly bool) []string {
 	var out []string
 	add := func(p string) {
 		p = strings.TrimSpace(p)
-		if p == "" {
+		if p == "" || h.paths != nil && !slices.Contains(h.paths, p) {
 			return
 		}
 		if !filepath.IsAbs(p) {
@@ -1702,7 +2267,7 @@ func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
 	if key == nil {
 		return "", false
 	}
-	d, err := h.r.files()
+	d, err := h.r.homeFiles()
 	if err != nil {
 		return "", false
 	}
@@ -1747,22 +2312,25 @@ func (h *hookCtx) takeAllowance(id string) (reason string, ok bool) {
 
 func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
 	s := h.loadSession()
-	repeat := false
-	for _, b := range s.Blocked {
-		repeat = repeat || b == l.ID
-	}
+	repeat := slices.Contains(s.Blocked, l.ID)
 	h.r.logEvent(Event{Type: "caught", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: redact(blocked)})
+	name, label := l.ID, h.scopeLabel(l)
+	if h.label != "" {
+		name, label = l.ID+" ("+h.label+")", h.label // the repo, as its path from the cwd
+	}
 	if repeat {
 		tail := visibleSource(l.Rule)
 		if instead != "" {
 			tail = "Use " + visibleSource(instead) + "."
 		}
-		fmt.Fprintf(h.stderr, "Hindsight blocked this again: %s. %s\n", l.ID, tail)
+		fmt.Fprintf(h.stderr, "Hindsight blocked this again: %s. %s\n", name, tail)
 		return 2
 	}
 	s.Blocked = append(s.Blocked, l.ID)
 	h.saveSession(s)
-	fmt.Fprintf(h.stderr, "Hindsight blocked this %s. Lesson %s (%s):\n", what, l.ID, h.scopeLabel(l))
+	addRecord(h.in.SessionID, sessionLine{Kind: "block", Home: h.r.home(), Root: h.r.Root, Worktree: h.tree, Lesson: l.ID,
+		At: time.Now().UTC(), Label: h.label})
+	fmt.Fprintf(h.stderr, "Hindsight blocked this %s. Lesson %s (%s):\n", what, l.ID, label)
 	fmt.Fprintln(h.stderr, visibleSource(l.Rule))
 	fmt.Fprintf(h.stderr, "Blocked: %s\n", blocked)
 	if instead != "" {
@@ -1771,8 +2339,24 @@ func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
 	if why := firstLine(l.Why()); why != "" {
 		fmt.Fprintf(h.stderr, "Why: %s\n", visibleSource(why))
 	}
-	fmt.Fprintf(h.stderr, "Do not retry it another way. If the user wants an exception, they can reply: hs:allow %s <reason>\n", l.ID)
+	fmt.Fprintf(h.stderr, "Do not retry it another way. %s\n", allowHint(l.ID, h.label))
 	return 2
+}
+
+// allowHint is how the user allows id once, blocked in the repo label names (or the cwd's, "").
+func allowHint(id, label string) string {
+	switch {
+	case label != "" && strings.ContainsFunc(label, unicode.IsSpace):
+		return "If the user wants an exception, they can give it in a session started in " + label + ": hs:allow " + id + " <reason>"
+	case typeable(label):
+		return "If the user wants an exception, they can reply: hs:allow " + label + "/" + id + " <reason>"
+	}
+	return "If the user wants an exception, they can reply: hs:allow " + id + " <reason>"
+}
+
+// typeable: q can name a repo in hs:allow <repo>/L-n: it shows as it is, holds no blank and no ".." part.
+func typeable(q string) bool {
+	return q != "" && visible(q) == q && !strings.ContainsFunc(q, unicode.IsSpace) && !slices.Contains(strings.Split(q, "/"), "..")
 }
 
 var (
@@ -1820,24 +2404,78 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 // "cd .hindsight && cat state/x" or a glob like ~/.config/hindsight/*.key does too.
 // shortcut: catches the obvious spellings, not every path a shell can build; the key's
 // MAC (not this check) is what makes a grant unforgeable.
-func touchesState(s string) bool {
+func touchesState(s string) bool { return touchesStateAt(s, "", true) }
+
+// touchesStateAt is touchesState for a command run at cwd. home: the cwd has a home, and a word
+// that names .hindsight/state counts as touchesState judges it. At a cwd with no home such a word
+// counts only when, resolved from cwd, it lands under an existing .hindsight/state folder, so a
+// grep for the text in a repo that is not set up runs.
+func touchesStateAt(s, cwd string, home bool) bool {
 	if cfgGlob.MatchString(foldKey(s)) {
 		return true
 	}
-	inDir, stateWord := false, false
-	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
-		w = foldKey(path.Clean(w)) // macOS volumes fold names: .Hindsight/State and .hindſight/ﬆate are .hindsight/state
-		if strings.Contains(w, ".hindsight/state") || strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") ||
+	var inDir []string
+	stateWord := false
+	for _, raw := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
+		w := foldKey(path.Clean(raw)) // macOS volumes fold names: .Hindsight/State and .hindſight/ﬆate are .hindsight/state
+		if strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") || strings.Contains(w, "hindsight/sessions") ||
 			keyGlob.MatchString(w) || globInConfig(w) {
 			return true
 		}
-		inDir = inDir || w == ".hindsight" || strings.HasSuffix(w, "/.hindsight")
+		if strings.Contains(w, ".hindsight/state") && (home || stateFolderAt(cwd, raw, false)) {
+			return true
+		}
+		if w == ".hindsight" || strings.HasSuffix(w, "/.hindsight") {
+			inDir = append(inDir, raw)
+		}
 		stateWord = stateWord || w == "state" || strings.HasPrefix(w, "state/")
 	}
-	return inDir && stateWord
+	return stateWord && slices.ContainsFunc(inDir, func(w string) bool { return home || stateFolderAt(cwd, w, true) })
 }
 
-// lockedFile: a path an edit tool may not write: the sign-in token, the allow key, or .hindsight/state.
+// stateFolderAt: the .hindsight/state folder the word w names (dir: w names the .hindsight folder
+// itself), resolved from cwd, exists, as an Lstat walk from / shows it; one that is refused counts.
+func stateFolderAt(cwd, w string, dir bool) bool {
+	if rest, ok := strings.CutPrefix(w, "~/"); ok && homeDir() != "" {
+		w = sub(homeDir(), rest)
+	}
+	parts := strings.Split(path.Clean(w), "/")
+	for i, p := range parts {
+		if foldKey(p) != ".hindsight" {
+			continue
+		}
+		var at string
+		switch {
+		case dir && i == len(parts)-1:
+			at = strings.Join(parts, "/") + "/state"
+		case !dir && i+1 < len(parts) && foldKey(parts[i+1]) == "state":
+			at = strings.Join(parts[:i+2], "/")
+		default:
+			continue
+		}
+		if !strings.HasPrefix(at, "/") {
+			at = sub(cwd, at)
+		}
+		rp, err := resolveLink(at)
+		if err != nil {
+			return true
+		}
+		fi, err := statOutside(rp)
+		if err == nil && fi.IsDir() || err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordsDir is the folder of the session records, in the config home; "" without a home folder.
+func recordsDir() string {
+	p, _ := homePath(homeConfig, "sessions")
+	return p
+}
+
+// lockedFile: a path an edit tool may not write: the sign-in token, the allow key, the session
+// records, or .hindsight/state.
 // Compared without letter case: on a default macOS volume .../Hindsight/Credentials is the same
 // file as .../hindsight/credentials (on Linux this only refuses a few more odd names).
 // An existing file is also compared by inode: another Unicode form of the name (APFS ignores
@@ -1846,6 +2484,9 @@ func lockedFile(p string) bool {
 	fold := func(p string) string { return foldKey(filepath.ToSlash(filepath.Clean(p))) }
 	s := fold(p)
 	if s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/") {
+		return true
+	}
+	if d := recordsDir(); d != "" && strings.HasPrefix(s+"/", fold(d)+"/") {
 		return true
 	}
 	if a, err := os.Stat(p); err == nil {
@@ -1939,74 +2580,193 @@ func dropHeredocs(cmd string) string {
 	}
 }
 
-func (h *hookCtx) refuse(msg string) int {
-	h.r.logEvent(Event{Type: "refused", Source: h.agent, Session: h.in.SessionID, Detail: msg})
-	fmt.Fprintln(h.stderr, msg)
-	return 2
-}
-
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	return s
 }
 
-func (h *hookCtx) preToolUse() int {
+// What the protections say.
+const (
+	hsAllowMsg = "Hindsight: agents cannot set HS_ALLOW. Ask the user; they can reply: hs:allow <id> <reason>"
+	envMsg     = "Hindsight: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this."
+	stateMsg   = "Hindsight: .hindsight/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
+	configMsg  = "Hindsight: .hindsight/config.toml and .hindsight/config.local.toml are Hindsight's config. Agents cannot change them. Ask the user to make this change."
+)
+
+func (j *hookJob) isShell() bool {
+	return j.in.ToolName == "Bash" || (j.agent == "codex" && j.in.ToolName != "apply_patch")
+}
+
+func (j *hookJob) preToolUse() int {
+	h := j.ctx(nil)
 	cmd := h.toolCommand()
-	isShell := h.in.ToolName == "Bash" || (h.agent == "codex" && h.in.ToolName != "apply_patch")
+	if j.isShell() {
+		if msg := j.protectShell(cmd); msg != "" {
+			return j.refuse(msg, "")
+		}
+		c := j.cwdCtx(true)
+		if c == nil {
+			return j.closed
+		}
+		if code := c.shellGuards(cmd); code != 0 {
+			return code
+		}
+		return j.closed
+	}
+	paths := h.toolPaths()
+	if msg, at := j.protectFiles(paths); msg != "" {
+		return j.refuse(msg, at)
+	}
+	for _, c := range j.pathCtxs(paths) {
+		if code := c.fileAbsent(); code != 0 {
+			return code
+		}
+	}
+	return j.closed
+}
+
+// protectShell is the protections for a shell command, before any lookup: no git process starts
+// unless the command names HS_ALLOW or drops the agent markers at a cwd with a home, whose config
+// says whether agents may (agent_allow).
+func (j *hookJob) protectShell(cmd string) string {
 	// Any mention of HS_ALLOW is refused, not only HS_ALLOW=: an agent has many spellings
 	// (HS_ALLOW+=, read HS_ALLOW <<< L-1, env "HS_ALLOW=..."). A script it wrote is caught in hs check.
 	// The shell removes quotes and backslashes first: HS_ALL''OW and CLAUDE_CODE_CHILD''_SESSION are those names.
 	bare := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(cmd)
-	if isShell && strings.Contains(bare, "HS_ALLOW") && !h.r.Cfg.Guards.AgentAllow {
-		return h.refuse("Hindsight: agents cannot set HS_ALLOW. Ask the user; they can reply: hs:allow <id> <reason>")
+	h, err := j.home(j.in.Cwd)
+	home := err != nil || h.way != noHome
+	// Away from a home only hs and git read those names, so only a command that runs them counts.
+	reaches := home || runsHsOrGit(bare, true)
+	if reaches && strings.Contains(bare, "HS_ALLOW") && !j.agentAllow(home) {
+		return hsAllowMsg
 	}
 	// hs check knows an agent by these variables; HS_ALL''OW= gets past the text check above,
 	// so a command that drops them is refused too. shortcut: the obvious spellings only.
-	if isShell && agentEnvRe.MatchString(bare) && !h.r.Cfg.Guards.AgentAllow {
-		return h.refuse("Hindsight: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this.")
+	if reaches && agentEnvRe.MatchString(bare) && !j.agentAllow(home) {
+		return envMsg
 	}
-	stateMsg := "Hindsight: .hindsight/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
-	if isShell && touchesState(cmd) {
-		return h.refuse(stateMsg)
+	if touchesStateAt(cmd, j.in.Cwd, home) {
+		return stateMsg
 	}
-	if !isShell {
-		// Write, Edit and apply_patch also reach files outside the repo: the sign-in token and the allow key.
-		for _, p := range h.toolPaths() {
-			if !filepath.IsAbs(p) {
-				p = sub(h.in.Cwd, p) // as text: filepath.Join would apply ".." before the links
-			}
-			rp, err := resolveLink(p)
-			if lockedFile(p) || err == nil && lockedFile(rp) {
-				return h.refuse(stateMsg)
+	return ""
+}
+
+// agentAllow is agent_allow of the cwd's home; false without one, or when its repo cannot be opened.
+func (j *hookJob) agentAllow(home bool) bool {
+	if !home {
+		return false
+	}
+	r := j.cwdRepo()
+	return r != nil && r.Cfg.Guards.AgentAllow
+}
+
+// protectFiles is the protections for the paths a file tool names, every one of them, before any
+// lookup and with no git process: the locked files, then .hindsight/state and the config files
+// under each .hindsight/ that step 1 noted on the way up. at is the refused path.
+func (j *hookJob) protectFiles(paths []string) (msg, at string) {
+	for _, p := range paths {
+		if !filepath.IsAbs(p) {
+			p = sub(j.in.Cwd, p) // as text: filepath.Join would apply ".." before the links
+		}
+		rp, err := resolveLink(p)
+		if lockedFile(p) || err == nil && lockedFile(rp) {
+			return stateMsg, p
+		}
+		if err != nil {
+			rp = p
+		}
+		h, _ := j.home(filepath.Dir(rp))
+		for _, n := range h.noted {
+			switch rel := foldKey(filepath.ToSlash(relTo(n, rp))); {
+			case rel == ".hindsight/state" || strings.HasPrefix(rel, ".hindsight/state/"):
+				return stateMsg, p
+			case rel == ".hindsight/config.toml" || rel == ".hindsight/config.local.toml":
+				return configMsg, p
 			}
 		}
 	}
-	if isShell {
-		for _, l := range h.lessons {
-			for _, g := range l.guards() {
-				re, err := regexp.Compile(g.BlockCommand)
-				if err != nil {
-					continue
+	return "", ""
+}
+
+// runPrefix are the words before a program that run it, as matchSegment drops them; runArgs are
+// their options that take the next word.
+var (
+	runPrefix = []string{"env", "sudo", "nice", "nohup", "command", "exec", "time", "if", "then", "do", "else", "elif", "while", "until", "!"}
+	runArgs   = []string{"-u", "-C", "-g", "-n", "-S", "--unset", "--chdir", "--user", "--group", "--adjustment", "--split-string"}
+	assignRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+)
+
+// runsHsOrGit: a simple command of cmd, split as matchSegment splits them, runs hs, hindsight or
+// git: its program's last path part, once assignments and the env, sudo and nohup prefixes with
+// their options are dropped. unwrap: the bodies of sh -c, bash -c and eval are judged too.
+func runsHsOrGit(cmd string, unwrap bool) bool {
+	for _, seg := range segSplit.Split(dropHeredocs(cmd), -1) {
+		w := strings.Fields(strings.TrimLeft(strings.TrimSpace(seg), "({ "))
+		for len(w) > 0 {
+			switch {
+			case assignRe.MatchString(w[0]):
+				w = w[1:]
+				continue
+			case slices.Contains(runPrefix, path.Base(w[0])):
+				w = w[1:]
+				for len(w) > 0 && strings.HasPrefix(w[0], "-") {
+					opt := w[0]
+					if w = w[1:]; slices.Contains(runArgs, opt) && len(w) > 0 {
+						w = w[1:]
+					}
 				}
-				seg, loc := matchSegment(re, cmd)
-				if loc == nil {
-					continue
-				}
-				if reason, ok := h.takeAllowance(l.ID); ok {
-					h.r.logEvent(Event{Type: "allowed", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: reason})
-					continue
-				}
-				instead := strings.TrimSpace(strings.ReplaceAll(g.Instead, "{args}", strings.TrimSpace(seg[loc[1]:])))
-				return h.block(l, "command", cmd, instead)
+				continue
+			}
+			break
+		}
+		if len(w) == 0 {
+			continue
+		}
+		switch prog := path.Base(w[0]); {
+		case prog == "hs" || prog == "hindsight" || prog == "git":
+			return true
+		case unwrap && prog == "eval" && len(w) > 1:
+			if runsHsOrGit(strings.Trim(strings.Join(w[1:], " "), `"' `), false) {
+				return true
+			}
+		case unwrap && (prog == "sh" || prog == "bash" || prog == "zsh") && len(w) > 2 && w[1] == "-c":
+			if runsHsOrGit(strings.Trim(strings.Join(w[2:], " "), `"' `), false) {
+				return true
 			}
 		}
 	}
-	// Writes that create a file a lesson says must not exist.
-	files := h.editedFiles(true)
-	if isShell || h.in.ToolName == "Edit" || h.in.ToolName == "MultiEdit" {
-		files = nil // an edit changes a file that is already there; only creating one repeats file-absent
+	return false
+}
+
+// shellGuards blocks a command a lesson of the cwd's repo guards, unless the user allowed it.
+func (h *hookCtx) shellGuards(cmd string) int {
+	for _, l := range h.lessons {
+		for _, g := range l.guards() {
+			re, err := regexp.Compile(g.BlockCommand)
+			if err != nil {
+				continue
+			}
+			seg, loc := matchSegment(re, cmd)
+			if loc == nil {
+				continue
+			}
+			if reason, ok := h.takeAllowance(l.ID); ok {
+				h.r.logEvent(Event{Type: "allowed", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: reason})
+				continue
+			}
+			instead := strings.TrimSpace(strings.ReplaceAll(g.Instead, "{args}", strings.TrimSpace(seg[loc[1]:])))
+			return h.block(l, "command", cmd, instead)
+		}
 	}
-	for _, f := range files {
+	return 0
+}
+
+// fileAbsent blocks a write that creates a file a lesson of r says must not exist.
+func (h *hookCtx) fileAbsent() int {
+	if h.in.ToolName == "Edit" || h.in.ToolName == "MultiEdit" {
+		return 0 // an edit changes a file that is already there; only creating one repeats file-absent
+	}
+	for _, f := range h.editedFiles(true) {
 		for _, l := range h.lessons {
 			for _, c := range l.codeChecks() {
 				if c.Kind() == "file-absent" && matchAny(c.FileAbsent, f) {
@@ -2022,21 +2782,59 @@ func (h *hookCtx) preToolUse() int {
 	return 0
 }
 
-func (h *hookCtx) postToolUse() int {
-	cr := &checkRun{tree: workTree{root: h.r.Root}, allowEnv: map[string]bool{}}
-	for _, f := range h.editedFiles(false) {
-		if h.in.SessionID != "" && !strings.HasPrefix(f, ".hindsight/") {
-			// Remembered so Stop and hs learn can find the commit that fixed this session's files.
-			appendJSONL(h.r, ".hindsight/state/sessions/"+sessionName(h.in.SessionID)+".files.jsonl", f)
+func (j *hookJob) postToolUse() int {
+	if j.isShell() {
+		j.cwdCtx(true) // a shell tool names no file: the cwd's repo, as pre-tool-use takes it
+		return 0
+	}
+	cs := j.pathCtxs(j.ctx(nil).toolPaths())
+	for _, c := range cs {
+		c.recordEdits()
+	}
+	for _, c := range cs {
+		if code := c.grepEdits(); code != 0 {
+			return code
 		}
 	}
+	return 0
+}
+
+// recordEdits remembers the files of r's work tree this tool wrote, so Stop and hs learn can find
+// the commit that fixed this session's files, and notes the work tree in the session's record the
+// first time the session edits there.
+func (h *hookCtx) recordEdits() {
+	if h.in.SessionID == "" {
+		return
+	}
+	n := 0
+	for _, f := range h.editedFiles(false) {
+		if !strings.HasPrefix(f, ".hindsight/") {
+			appendJSONL(h.r, sessionsDir(h.tree)+"/"+sessionName(h.in.SessionID)+".files.jsonl", f)
+			n++
+		}
+	}
+	touched := func(l sessionLine) bool { return l.Kind == "touch" && l.Home == h.r.home() && l.Root == h.r.Root }
+	if n > 0 && !slices.ContainsFunc(readRecord(h.in.SessionID), touched) {
+		addRecord(h.in.SessionID, sessionLine{Kind: "touch", Home: h.r.home(), Root: h.r.Root, Worktree: h.tree})
+	}
+}
+
+// grepEdits tells the agent when an edited file of r repeats a grep lesson of r.
+func (h *hookCtx) grepEdits() int {
+	cr := &checkRun{tree: workTree{root: h.r.Root}, allowEnv: map[string]bool{}}
 	d, err := h.r.files()
 	if err != nil {
 		return 0
 	}
+	label := func(l *Lesson) string {
+		if h.label != "" {
+			return h.label
+		}
+		return h.scopeLabel(l)
+	}
 	// Read where the tool named the file, not where a link there leads now: a link swapped in after
 	// the edit, to a file the agent's sandbox denies, would show that file's lines to the agent.
-	for _, p := range h.toolPaths() {
+	for _, p := range h.ownPaths() {
 		f, ok := h.namedRel(p)
 		if !ok || skippedEdit(f) {
 			continue
@@ -2060,7 +2858,7 @@ func (h *hookCtx) postToolUse() int {
 				}
 				fd := fs[0]
 				h.r.logEvent(Event{Type: "caught", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: fmt.Sprintf("%s:%d", f, fd.Line)})
-				fmt.Fprintf(h.stderr, "Hindsight: this edit repeats lesson %s (%s).\n", l.ID, h.scopeLabel(l))
+				fmt.Fprintf(h.stderr, "Hindsight: this edit repeats lesson %s (%s).\n", l.ID, label(l))
 				fmt.Fprintf(h.stderr, "Rule: %s\n", visibleSource(l.Rule))
 				if fd.Match != "" {
 					src := fd.frame[1]
@@ -2097,36 +2895,166 @@ func skippedEdit(f string) bool {
 	return false
 }
 
-var promptAllowRe = regexp.MustCompile(`(?i)hs:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
+// promptAllowRe is the first hs:allow in a prompt: hs:allow L-n <reason>, or hs:allow <repo>/L-n
+// <reason> with the repo as a block message named it.
+var promptAllowRe = regexp.MustCompile(`(?i)hs:allow\s+(?:(\S+)/)?(L-\d+)\b[ \t]*([^\n]*)`)
 
-func (h *hookCtx) userPromptSubmit() int {
-	if m := promptAllowRe.FindStringSubmatch(h.in.Prompt); m != nil {
-		id, reason := strings.ToUpper(m[1]), strings.TrimSpace(m[2])
-		if reason == "" {
-			fmt.Fprintf(h.stdout, "Hindsight: hs:allow %s needs a reason, so nothing was allowed.\n", id)
+func (j *hookJob) userPromptSubmit() int {
+	c := j.cwdCtx(false)
+	m := promptAllowRe.FindStringSubmatch(j.in.Prompt)
+	if m == nil {
+		if c == nil || !isCorrection(j.in.Prompt) {
 			return 0
 		}
-		key := allowKey()
+		j.cur = c.r
+		c.lessons = j.lessonsOf(c.r)
+		return c.correction()
+	}
+	qual, id, reason := m[1], strings.ToUpper(m[2]), strings.TrimSpace(m[3])
+	out := j.stdout
+	if reason == "" {
+		fmt.Fprintf(out, "Hindsight: hs:allow %s needs a reason, so nothing was allowed.\n", id)
+		return 0
+	}
+	key := allowKey()
+	switch {
+	case key == nil && allowKeyPath() == "":
+		fmt.Fprintf(out, "Hindsight: could not record hs:allow %s (the home folder is not known, so there is no allow key), so nothing was allowed.\n", id)
+		return 0
+	case key == nil:
+		fmt.Fprintf(out, "Hindsight: could not record hs:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
+		return 0
+	}
+	homes := j.blockedHomes(id)
+	if qual != "" {
+		match := matchHomes(homes, qual)
+		switch len(match) {
+		case 0:
+			fmt.Fprintf(out, "Hindsight: hs:allow %s/%s names no repo where %s blocked in this session, so nothing was allowed. Name the repo as the block message did.\n",
+				visible(qual), id, id)
+			return 0
+		case 1:
+			return j.grant(match[0].r, id, reason, key)
+		}
+		fmt.Fprintf(out, "Hindsight: %s/%s names %d repos here, so nothing was allowed. Allow one: %s\n", visible(qual), id, len(match), allowForms(homes, match, id))
+		return 0
+	}
+	switch len(homes) {
+	case 0:
 		switch {
-		case key == nil && allowKeyPath() == "":
-			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (the home folder is not known, so there is no allow key), so nothing was allowed.\n", id)
-			return 0
-		case key == nil:
-			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
-			return 0
+		case c != nil:
+			return j.grant(c.r, id, reason, key) // an allowance given before the block, as in one repo
+		case !j.cwdHome:
+			fmt.Fprintf(out, "Hindsight: no lesson %s blocked anything in this session, so nothing was allowed.\n", id)
 		}
-		a := allowance{Lesson: id, Session: h.in.SessionID, At: time.Now().UTC(), Reason: reason}
-		a.MAC = a.sign(key)
-		if err := h.r.withAllowances(func(add func(allowance)) { add(a) }); err != nil {
-			fmt.Fprintf(h.stdout, "Hindsight: could not record hs:allow %s (%v), so nothing was allowed.\n", id, err)
-			return 0
+		return 0
+	case 1:
+		return j.grant(homes[0].r, id, reason, key)
+	}
+	fmt.Fprintf(out, "Hindsight: %s blocked in %d repos here. Allow one: %s\n", id, len(homes), allowForms(homes, homes, id))
+	return 0
+}
+
+// blockedHome is a home where the session's record and the home's own session state both hold a
+// block of one lesson: its repo, its identity, the labels its block messages printed, and its path
+// from the current cwd.
+type blockedHome struct {
+	r      *Repo
+	id     fileID
+	labels []string
+	rel    string
+}
+
+// blockedHomes are the homes where lesson id blocked in this session, in record order. Each home
+// the record names is opened with the full check, at most 8 per call; a block counts only when
+// that work tree's session state holds it too.
+func (j *hookJob) blockedHomes(id string) []blockedHome {
+	var all []blockedHome
+	opened := 0
+	for _, l := range readRecord(j.in.SessionID) {
+		if l.Kind != "block" || l.Lesson != id {
+			continue
 		}
-		fmt.Fprintf(h.stdout, "Hindsight: the user allowed %s once, for the next matching command in this session. Reason: %s\n", id, reason)
+		h, err := j.home(l.Root)
+		if err != nil || h.tree != l.Root || h.home != l.Home {
+			continue
+		}
+		i := slices.IndexFunc(all, func(b blockedHome) bool { return b.id == h.homeID })
+		if i < 0 {
+			all = append(all, blockedHome{id: h.homeID, rel: relTo(j.in.Cwd, l.Home)})
+			i = len(all) - 1
+		}
+		if l.Label != "" && !slices.Contains(all[i].labels, l.Label) {
+			all[i].labels = append(all[i].labels, l.Label)
+		}
+		if all[i].r != nil || opened == maxHookTrees {
+			continue
+		}
+		opened++
+		r, _ := j.open(l.Root, true)
+		if r == nil || r.home() != l.Home {
+			continue
+		}
+		if slices.Contains(j.ctx(r).loadSession().Blocked, id) {
+			all[i].r = r
+		}
+	}
+	var out []blockedHome
+	for _, b := range all {
+		if b.r != nil {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// matchHomes are the homes q names, as text: a label a block message printed, or the home's path
+// from the current cwd. q is never opened as a path, and a q with a ".." part names none.
+func matchHomes(homes []blockedHome, q string) []blockedHome {
+	var out []blockedHome
+	for _, b := range homes {
+		if typeable(q) && (slices.Contains(b.labels, q) || b.rel == q) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// allowForms is one way to allow id in each home of some: a qualified form that names that home
+// alone among homes, or else a session started there.
+func allowForms(homes, some []blockedHome, id string) string {
+	var forms []string
+	for _, b := range some {
+		form := "hs:allow " + id + " <reason> in a session started in " + visible(tilde(b.r.home()))
+		for _, q := range append([]string{b.rel}, b.labels...) {
+			if m := matchHomes(homes, q); len(m) == 1 && m[0].id == b.id {
+				form = "hs:allow " + q + "/" + id + " <reason>"
+				break
+			}
+		}
+		forms = append(forms, form)
+	}
+	return strings.Join(forms, " or ")
+}
+
+// grant records the user's hs:allow of id in r's home, signed with the allow key.
+func (j *hookJob) grant(r *Repo, id, reason string, key []byte) int {
+	name := id
+	if c := j.ctx(r); c.label != "" {
+		name += " (" + c.label + ")"
+	}
+	a := allowance{Lesson: id, Session: j.in.SessionID, At: time.Now().UTC(), Reason: reason}
+	a.MAC = a.sign(key)
+	if err := r.withAllowances(func(add func(allowance)) { add(a) }); err != nil {
+		fmt.Fprintf(j.stdout, "Hindsight: could not record hs:allow %s (%v), so nothing was allowed.\n", name, err)
 		return 0
 	}
-	if !isCorrection(h.in.Prompt) {
-		return 0
-	}
+	fmt.Fprintf(j.stdout, "Hindsight: the user allowed %s once, for the next matching command in this session. Reason: %s\n", name, reason)
+	return 0
+}
+
+// correction tells the agent when a correction in the prompt matches a lesson of the cwd's repo.
+func (h *hookCtx) correction() int {
 	low := strings.ToLower(h.in.Prompt)
 	for _, l := range h.lessons {
 		_, forbid := ruleTerms(l)
@@ -2140,36 +3068,126 @@ func (h *hookCtx) userPromptSubmit() int {
 	return 0
 }
 
-// sessionStart re-injects the digest after compaction; at startup the agent reads the rules file itself.
-// shortcut: only on source=compact; upgrade if agents stop loading rules files at startup.
+// digestBudget is the session-start digest's size, in tokens.
+const digestBudget = 400
+
+func (j *hookJob) sessionStart() int {
+	pruneRecords()
+	if c := j.cwdCtx(true); c != nil {
+		return c.sessionStart()
+	}
+	if h, err := j.home(j.in.Cwd); j.cwdHome || err != nil || h.tree == "" {
+		return 0 // a home whose repo cannot be opened, or no git work tree
+	}
+	switch j.in.Source {
+	case "compact":
+		return j.touchedDigest()
+	case "startup", "resume", "clear":
+		return j.rootLine()
+	}
+	return 0
+}
+
+// sessionStart prints the digest after a compaction, and on any other source when no rules file
+// this agent loads holds the repo's block.
 func (h *hookCtx) sessionStart() int {
-	if h.in.Source != "compact" || len(h.lessons) == 0 {
+	if len(h.lessons) == 0 {
 		return 0
 	}
-	ranked := append([]*Lesson(nil), h.lessons...)
-	rank(h.r, ranked)
+	held := rulesHoldBlock(h.r, h.agent, h.in.Cwd)
+	if h.in.Source != "compact" && held {
+		return 0
+	}
+	fmt.Fprint(h.stdout, digest(h.r, h.lessons, "this repo", held, ""))
+	return 0
+}
+
+// digest is the lessons of r, ranked, under a header naming where they apply, as many as fit in
+// the budget after prior. held: a rules file holds the rest, and a line says so. "" when no
+// lesson fits.
+func digest(r *Repo, lessons []*Lesson, where string, held bool, prior string) string {
+	ranked := append([]*Lesson(nil), lessons...)
+	rank(r, ranked)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Hindsight: %s apply in this repo. Guards block repeats. Follow these:\n", plural(len(ranked), "verified lesson", "verified lessons"))
+	fmt.Fprintf(&b, "Hindsight: %s apply in %s. Guards block repeats. Follow these:\n", plural(len(ranked), "verified lesson", "verified lessons"), where)
 	n := 0
 	for _, l := range ranked {
 		line := strings.TrimRight(lessonLine(l), "\n") + "\n"
-		if tokens(b.String()+line) > 400 {
+		if tokens(prior+b.String()+line) > digestBudget {
 			break
 		}
 		b.WriteString(line)
 		n++
 	}
-	if rest := len(ranked) - n; rest > 0 {
+	if n == 0 {
+		return ""
+	}
+	if rest := len(ranked) - n; rest > 0 && held {
 		fmt.Fprintf(&b, "%d more are in the rules file under \"Hindsight lessons\".\n", rest)
 	}
-	fmt.Fprint(h.stdout, b.String())
+	return b.String()
+}
+
+// touchedDigest is, after a compaction at a cwd with no home, the digest of each home the session
+// edited (the record's touch lines), in record order, within one budget.
+func (j *hookJob) touchedDigest() int {
+	var b strings.Builder
+	var seen []string
+	for _, l := range readRecord(j.in.SessionID) {
+		if l.Kind != "touch" || slices.Contains(seen, l.Home) || len(seen) == maxHookTrees {
+			continue
+		}
+		seen = append(seen, l.Home)
+		r, _ := j.open(l.Root, true)
+		if r == nil || r.home() != l.Home {
+			continue
+		}
+		j.cur = r
+		if ls := j.lessonsOf(r); len(ls) > 0 {
+			b.WriteString(digest(r, ls, visible(relTo(j.in.Cwd, r.home())), false, b.String()))
+		}
+	}
+	fmt.Fprint(j.stdout, b.String())
 	return 0
 }
 
-func (h *hookCtx) stop() int {
-	if h.in.TranscriptPath == "" {
+// rootLine is, at a cwd with no home inside a git work tree, the set-up repos below it and their
+// lesson counts, from the scan with its hook limits: paths and counts only, no git process and no
+// lesson read.
+func (j *hookJob) rootLine() int {
+	found, _, err := scanRepos(j.in.Cwd, true)
+	if err != nil {
 		return 0
 	}
+	var parts []string
+	n := 0
+	for _, s := range found {
+		if s.err != nil {
+			continue
+		}
+		if n++; n > maxHookTrees {
+			break
+		}
+		if c, err := lessonCount(s.pathHome); err == nil && c > 0 {
+			parts = append(parts, fmt.Sprintf("%s (%d)", visible(relTo(j.in.Cwd, s.tree)), c))
+		}
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(j.stdout, "Hindsight: lessons apply in %s. Edits there are checked.\n", strings.Join(parts, ", "))
+	}
+	return 0
+}
+
+// stop is the cwd's repo only: at a cwd with no home it writes nothing.
+func (j *hookJob) stop() int {
+	c := j.cwdCtx(false)
+	if c == nil || j.in.TranscriptPath == "" {
+		return 0
+	}
+	return c.stop()
+}
+
+func (h *hookCtx) stop() int {
 	s := h.loadSession()
 	ch, err := parseTranscript(h.in.TranscriptPath, s.Offset, s.Turns)
 	if err != nil {
@@ -2192,7 +3210,7 @@ func (h *hookCtx) stop() int {
 			}
 		}
 	}
-	h.r.recordCandidates(h.agent, h.in.SessionID, ch, known, s.LastCmd)
+	h.stopCandidates(ch, known, s.LastCmd)
 	s.Offset = ch.offset
 	if len(ch.turns) > 0 {
 		s.Turns = ch.turns[len(ch.turns)-1].N
@@ -2204,10 +3222,10 @@ func (h *hookCtx) stop() int {
 	if s.Suggested || h.r.Cfg.Hooks.Suggest == "off" || os.Getenv("HS_QUIET") == "1" {
 		return 0
 	}
-	// Suggest the newest open candidate of this session that a later commit fixed.
+	// Suggest the newest open candidate of this session in this work tree that a later commit fixed.
 	var open []*Candidate
 	for _, c := range h.r.loadCandidates() {
-		if c.Session == h.in.SessionID && !c.Dismissed {
+		if c.Session == h.in.SessionID && c.Tree == h.tree && !c.Dismissed {
 			open = append(open, c)
 		}
 	}
@@ -2230,6 +3248,34 @@ func (h *hookCtx) stop() int {
 	b, _ := json.Marshal(map[string]any{"systemMessage": msg, "suppressOutput": true})
 	fmt.Fprintln(h.stdout, string(b))
 	return 0
+}
+
+// stopCandidates is recordCandidates for the stop hook: it finds corrections in a chunk and appends
+// the new candidates, each with the work tree the session ran in (Candidate.Tree).
+func (h *hookCtx) stopCandidates(ch transcriptChunk, known map[string]bool, prevCmd string) {
+	ci := 0
+	for _, t := range ch.turns {
+		for ci < len(ch.calls) && ch.calls[ci].AfterTurn < t.N {
+			prevCmd = ch.calls[ci].Command
+			ci++
+		}
+		if t.N == 1 || !isCorrection(t.Text) {
+			continue // the first prompt is a request, not a correction
+		}
+		c := Candidate{ID: h.in.SessionID + "-" + strconv.Itoa(t.N), Agent: h.agent, Session: h.in.SessionID, Turn: t.N,
+			Text: redact(strings.TrimSpace(t.Text)), At: t.At, Bad: redact(prevCmd), Tree: h.tree}
+		for _, call := range ch.calls {
+			if call.AfterTurn == t.N {
+				c.Good = redact(call.Command)
+				break
+			}
+		}
+		if known[c.ID] {
+			continue
+		}
+		known[c.ID] = true
+		appendJSONL(h.r, ".hindsight/state/candidates.jsonl", c)
+	}
 }
 
 // fixCommitAfter is the first non-merge commit after t that touches files, the files the
