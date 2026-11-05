@@ -862,19 +862,6 @@ func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
 		Why: "Pick the repo whose history holds the fix:\n" + strings.Join(paths, "\n"), Fix: fix}
 }
 
-// worktreeOf is r's worktree id when it borrows its main checkout's home, else "": the work tree a
-// candidate records.
-func worktreeOf(r *Repo) string {
-	if r.home() == r.Root {
-		return ""
-	}
-	h, err := findHome(r.Root)
-	if err != nil {
-		return ""
-	}
-	return h.worktree
-}
-
 // createUncancelled creates the new lesson l unless a signal came, as saveUncancelled saves one.
 func createUncancelled(r *Repo, l *Lesson) (taken string, err error) {
 	afterCancel()
