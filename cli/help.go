@@ -60,6 +60,9 @@ Flags
   --hooks <list>     Hooks to install (default: detected agents
                      and pre-commit)
   --no-hooks         Install no hooks
+  --local            No file your team sees: git ignores
+                     .hindsight/, hooks are local only; in a
+                     workspace, lessons compile into its files
   --import           Import existing rules as drafts, no prompt
   --no-import        Skip the import question
   --link             Link the repo to your workspace (signed in)
@@ -96,6 +99,12 @@ Lesson
   --scope <scope>         repo (default), org, personal
   --review-after <days>   Default 90
 
+Review (with --from-commit)
+  --finding "<text>"      The review finding's one-line title; the
+                          rule when --rule is not given
+  --verified-by "<text>"  The test that failed on the old code and
+                          passes on the fix; hs never runs it
+
 Flags
   --draft                 Save without verifying
   --compile               Compile rules files once verified
@@ -118,6 +127,8 @@ Usage
 
 Scope (default: files changed against HEAD)
   --staged            Staged content only, as pre-commit sees it
+  --skip-unset        Only with --staged: in a repo that is not set
+                      up, say so and exit 0 (a shared hooks folder)
   --base <ref>        Files changed since the merge base with <ref>
   --all               Every tracked file
 

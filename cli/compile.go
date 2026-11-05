@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,8 +45,138 @@ func targetByName(n string) (target, bool) {
 // r's home, from step 1 run on the folder above Home, so for a worktree the folder above its main
 // checkout. "" when the home is in no other work tree.
 func workspaceOf(r *Repo) (string, error) {
-	h, err := findHome(filepath.Dir(r.Home))
+	h, err := findHome(filepath.Dir(r.home()))
 	return h.tree, err
+}
+
+// workspaceBlock is r's workspace and the name of r's block in the workspace's rules files: the
+// home's path there, with forward slashes. Both are "" when r has no workspace. It starts no git
+// process, so a hook can ask which block is r's.
+func workspaceBlock(r *Repo) (w, block string, err error) {
+	w, err = workspaceOf(r)
+	if w == "" {
+		return "", "", err
+	}
+	return w, filepath.ToSlash(relTo(w, realPath(r.home()))), err
+}
+
+// compileDest is where a compile writes (section 8 of docs/specs/workspace.md): the repo's own
+// rules files, or, for a local-only repo in a workspace, the workspace's, in a block named by the
+// repo's path there.
+type compileDest struct {
+	top   string   // the folder the targets' files are under
+	block string   // the block's name; "" for the repo's own, unnamed block
+	d     *repoDir // top's layer
+}
+
+// compileDestOf decides where r compiles the targets named. Only a repo whose config git ignores
+// writes into its workspace, so a cloned repo someone else controls cannot write into the
+// workspace's files. With no targets nothing is written, so no block needs a name.
+func compileDestOf(r *Repo, targets []string) (compileDest, *HSError) {
+	var w, block string
+	var werr error
+	if len(targets) > 0 {
+		w, block, werr = workspaceBlock(r)
+	}
+	if w != "" || werr != nil {
+		local, herr := localOnly(r)
+		if herr != nil {
+			return compileDest{}, herr
+		}
+		if local {
+			if werr != nil {
+				return compileDest{}, refusalErr("HS030", "", werr)
+			}
+			if !blockNameOK(block) {
+				return compileDest{}, &HSError{Code: "HS001", Exit: 2, Message: "The repo's path cannot name a block: " + visible(block),
+					Why: "A block name holds only ASCII letters, digits, ., _, - and /, and no --.",
+					Fix: []string{"Set compile.targets = [] or move the repo"}}
+			}
+			d, err := rootFiles(w)
+			if err != nil {
+				return compileDest{}, refusalErr("HS020", "", err)
+			}
+			return compileDest{top: w, block: block, d: d}, nil
+		}
+	}
+	d, err := r.files()
+	if err != nil {
+		return compileDest{}, refusalErr("HS020", "", err)
+	}
+	return compileDest{top: r.Root, d: d}, nil
+}
+
+// localOnly: git ignores the home's config.toml in the home's own work tree. git never counts a
+// tracked file as ignored, so a repo that shares its config, or will once it is committed, is not.
+func localOnly(r *Repo) (bool, *HSError) {
+	_, err := runGit(r.home(), "check-ignore", "-q", "--", ".hindsight/config.toml")
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	}
+	return false, gitHSError(err)
+}
+
+var blockNameRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// blockNameOK: name can stand in a marker line. "--" would end the HTML comment the marker is.
+func blockNameOK(name string) bool {
+	return blockNameRe.MatchString(name) && !strings.Contains(name, "--") && !strings.HasPrefix(name, "/") &&
+		!slices.Contains(strings.Split(name, "/"), "..") && name != "."
+}
+
+// target is the target named n as compile writes it under dest's folder.
+func (dest compileDest) target(n string) (target, *HSError) {
+	t, ok := targetByName(n)
+	if !ok {
+		return t, unknownTarget(n)
+	}
+	if t.name == "cline" {
+		st, err := dest.d.statIn(".clinerules", inRepoLinks)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return t, refusalErr("HS020", dest.shown(".clinerules"), err)
+		}
+		if err == nil && !st.IsDir() {
+			t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
+		}
+	}
+	return t, nil
+}
+
+// shown is how compile names a target's file: relative to the repo, or by its full path in a
+// workspace, so a write there is never a surprise. It is the raw name; print sites escape it.
+func (dest compileDest) shown(file string) string {
+	if dest.block == "" {
+		return file
+	}
+	return tilde(filepath.Join(dest.top, file))
+}
+
+// rulesFile is one compile target's file, as hs compile writes it.
+type rulesFile struct {
+	Target string // the target's name, as compile.targets names it
+	Path   string // the file's full path: in the workspace for a local-only repo that has one
+	Block  string // the block's name in it; "" for the repo's own block
+}
+
+// rulesFiles names the file each of r's compile targets writes, the way hs compile decides it.
+// hs hooks status reads the targets through it.
+func rulesFiles(r *Repo) ([]rulesFile, *HSError) {
+	dest, herr := compileDestOf(r, r.Cfg.Compile.Targets)
+	if herr != nil {
+		return nil, herr
+	}
+	var out []rulesFile
+	for _, n := range r.Cfg.Compile.Targets {
+		t, herr := dest.target(n)
+		if herr != nil {
+			return nil, herr
+		}
+		out = append(out, rulesFile{Target: n, Path: filepath.Join(dest.top, t.file), Block: dest.block})
+	}
+	return out, nil
 }
 
 var (
@@ -54,7 +185,170 @@ var (
 	startLine = regexp.MustCompile(`(?m)^<!-- hindsight:start\b.*$`)
 	endMark   = "<!-- hindsight:end -->"
 	lineID    = regexp.MustCompile(`(?m)^- \*\*(L-\d+)\*\* (.*)$`)
+
+	// A line is a marker only when the whole line is exactly one; a workspace block's name its repo.
+	plainStartRe = regexp.MustCompile(`^<!-- hindsight:start v1 sha=([0-9a-f]{12}) -->$`)
+	namedStartRe = regexp.MustCompile(`^<!-- hindsight:start v1 sha=([0-9a-f]{12}) repo=([A-Za-z0-9._/-]+) -->$`)
+	namedEndRe   = regexp.MustCompile(`^<!-- hindsight:end repo=([A-Za-z0-9._/-]+) -->$`)
 )
+
+func namedStart(sha, name string) string {
+	return "<!-- hindsight:start v1 sha=" + sha + " repo=" + name + " -->"
+}
+func namedEnd(name string) string { return "<!-- hindsight:end repo=" + name + " -->" }
+
+// markLine is a line that starts like a marker: from and to are its bytes without the newline.
+type markLine struct {
+	from, to int
+	exact    bool   // the whole line is a marker; false for one that only looks like one
+	open     bool   // a start marker
+	name     string // the block's name; "" for a repo's own block
+	sha      string
+}
+
+// markLines lists the lines of s that start like a marker. A start counts only with a newline
+// after it, as startRe reads it.
+func markLines(s string) []markLine {
+	var out []markLine
+	for at := 0; at < len(s); {
+		to, next := len(s), len(s)
+		if i := strings.IndexByte(s[at:], '\n'); i >= 0 {
+			to, next = at+i, at+i+1
+		}
+		ln, nl := s[at:to], to < len(s)
+		if anyMark.MatchString(ln) {
+			k := markLine{from: at, to: to}
+			if m := plainStartRe.FindStringSubmatch(ln); m != nil && nl {
+				k.exact, k.open, k.sha = true, true, m[1]
+			} else if m := namedStartRe.FindStringSubmatch(ln); m != nil && nl {
+				k.exact, k.open, k.sha, k.name = true, true, m[1], m[2]
+			} else if ln == endMark {
+				k.exact = true
+			} else if m := namedEndRe.FindStringSubmatch(ln); m != nil {
+				k.exact, k.name = true, m[1]
+			}
+			out = append(out, k)
+		}
+		at = next
+	}
+	return out
+}
+
+// holdsBlock: the rules file text holds a start marker of the block named name ("" a repo's own
+// block), exactly as compile writes it.
+func holdsBlock(text, name string) bool {
+	for _, k := range markLines(strings.ReplaceAll(text, "\r\n", "\n")) {
+		if k.exact && k.open && k.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// blockMask is a rules file as one block's compile reads it: every other block, from its start
+// marker to its end, and every lone marker of another block stands as one token line, so splice
+// and forceSplice see only this block and the text around it. A named block's own markers are
+// written in the unnamed form splice reads, and a line that only looks like a marker is hidden
+// too: it is the unnamed block's, as it was before named blocks.
+type blockMask struct {
+	text string
+	name string
+	toks []string // in file order
+	orig []string // what each token stands for
+}
+
+func maskBlocks(old, name, inner string) blockMask {
+	m := blockMask{name: name}
+	pre := "\x00hs"
+	for strings.Contains(old, pre) || strings.Contains(inner, pre) {
+		pre += "\x00"
+	}
+	var b strings.Builder
+	at := 0
+	put := func(from, to int, with string) {
+		b.WriteString(old[at:from])
+		b.WriteString(with)
+		at = to
+	}
+	hide := func(from, to int) {
+		tok := pre + ":" + strconv.Itoa(len(m.toks)) + "\x00"
+		m.toks, m.orig = append(m.toks, tok), append(m.orig, old[from:to])
+		put(from, to, tok)
+	}
+	ks := markLines(old)
+	for i := 0; i < len(ks); i++ {
+		k := ks[i]
+		switch {
+		case k.exact && k.name == name:
+			switch {
+			case name == "":
+			case k.open:
+				put(k.from, k.to, "<!-- hindsight:start v1 sha="+k.sha+" -->")
+			default:
+				put(k.from, k.to, endMark)
+			}
+		case k.exact && k.open:
+			end := k.to
+			for j := i + 1; j < len(ks); j++ {
+				if e := ks[j]; e.exact && !e.open && e.name == k.name {
+					end, i = e.to, j
+					break
+				}
+			}
+			hide(k.from, end)
+		case k.exact || name != "":
+			hide(k.from, k.to)
+		}
+	}
+	b.WriteString(old[at:])
+	m.text = b.String()
+	return m
+}
+
+// unmask is s with this block's markers named again and every token back to its text. Every
+// unnamed marker left in a named block's masked text is that block's own.
+func (m blockMask) unmask(s string) string {
+	if m.name != "" {
+		var b strings.Builder
+		for _, ln := range strings.SplitAfter(s, "\n") {
+			body := strings.TrimSuffix(ln, "\n")
+			if sm := plainStartRe.FindStringSubmatch(body); sm != nil {
+				ln = namedStart(sm[1], m.name) + ln[len(body):]
+			} else if body == endMark {
+				ln = namedEnd(m.name) + ln[len(body):]
+			}
+			b.WriteString(ln)
+		}
+		s = b.String()
+	}
+	for i, tok := range m.toks {
+		s = strings.Replace(s, tok, m.orig[i], 1)
+	}
+	return s
+}
+
+// onlyOthers: s holds other blocks and nothing else but blank space.
+func (m blockMask) onlyOthers(s string) bool {
+	n := 0
+	for _, tok := range m.toks {
+		if strings.Contains(s, tok) {
+			n++
+			s = strings.Replace(s, tok, "", 1)
+		}
+	}
+	return n > 0 && strings.TrimSpace(s) == ""
+}
+
+// others is the other blocks of s, each followed by a blank line, for a whole file --force rewrites.
+func (m blockMask) others(s string) string {
+	var b strings.Builder
+	for _, tok := range m.toks {
+		if strings.Contains(s, tok) {
+			b.WriteString(tok + "\n\n")
+		}
+	}
+	return b.String()
+}
 
 func blockSHA(inner string) string {
 	h := sha256.Sum256([]byte(inner))
@@ -66,7 +360,20 @@ func renderInner(repo string, ls []*Lesson) string {
 	var b strings.Builder
 	b.WriteString("<!-- Managed by hs compile. Edit .hindsight/lessons/, not this block. -->\n")
 	b.WriteString("## Hindsight lessons\n\n")
-	b.WriteString("Verified lessons for " + repo + ". Each one has a check that runs in pre-commit and CI.\n\n")
+	b.WriteString("Verified lessons for " + oneLine(repo) + ". Each one has a check that runs in pre-commit and CI.\n\n")
+	for _, l := range ls {
+		b.WriteString(lessonLine(l) + "\n")
+	}
+	return b.String()
+}
+
+// renderNamed is the text between a workspace block's markers. It names the repo by its path in
+// the workspace only: the config's repo value is not written there.
+func renderNamed(name string, ls []*Lesson) string {
+	var b strings.Builder
+	b.WriteString("Hindsight lessons for " + name + "/. Their paths are inside that folder.\n")
+	b.WriteString("<!-- Managed by hs compile. Edit " + name + "/.hindsight/lessons/, not this block. -->\n")
+	b.WriteString("Each one has a check that runs in pre-commit and CI.\n\n")
 	for _, l := range ls {
 		b.WriteString(lessonLine(l) + "\n")
 	}
@@ -164,9 +471,18 @@ func forceSplice(old, inner string) string {
 
 var endLine = regexp.MustCompile(`(?m)^<!-- hindsight:end -->$`)
 
-// handEditedLines names the lines of a block that changed, for the HS020 message.
-func handEditedLines(file string) string {
+// handEditedLines names the lines of the block named name that changed, for the HS020 message.
+func handEditedLines(file, name string) string {
 	m := startRe.FindStringIndex(file)
+	if name != "" {
+		m = nil
+		for _, k := range markLines(file) {
+			if k.exact && k.open && k.name == name {
+				m = []int{k.from, k.to + 1}
+				break
+			}
+		}
+	}
 	if m == nil {
 		return "The hindsight markers were changed or removed."
 	}
@@ -347,27 +663,43 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			held = append(held, l)
 		}
 	}
+	names := o.targets
+	if len(names) == 0 {
+		names = r.Cfg.Compile.Targets
+	}
+	dest, herr := compileDestOf(r, names)
+	if herr != nil {
+		return herr
+	}
+	// Config text goes into the repo's own block through oneLine; a hidden character in it is refused.
+	if at := hiddenAt(oneLine(r.Cfg.Repo), false, false); at != "" && dest.block == "" && len(names) > 0 {
+		return &HSError{Code: "HS001", Exit: 2, Message: "The repo name in .hindsight/config.toml holds a hidden character (" + at + ")",
+			Why: "It would be written into the rules files, where a reader cannot see it.",
+			Fix: []string{"Set repo in .hindsight/config.toml to plain text, then hs compile"}}
+	}
+	render := func(ls []*Lesson) string {
+		if dest.block != "" {
+			return renderNamed(dest.block, ls)
+		}
+		return renderInner(r.Cfg.Repo, ls)
+	}
 	caught := rank(r, in)
 	budget := o.budget
 	if budget <= 0 {
 		budget = r.Cfg.Compile.Budget
 	}
 	kept := in
-	need := tokens(renderInner(r.Cfg.Repo, in))
-	for len(kept) > 0 && tokens(renderInner(r.Cfg.Repo, kept)) > budget {
+	need := tokens(render(in))
+	for len(kept) > 0 && tokens(render(kept)) > budget {
 		kept = kept[:len(kept)-1]
 	}
 	dropped := in[len(kept):]
 	sort.Slice(kept, func(i, j int) bool { return kept[i].Num() < kept[j].Num() })
-	inner := renderInner(r.Cfg.Repo, kept)
+	inner := render(kept)
 	used := tokens(inner)
 
-	names := o.targets
-	if len(names) == 0 {
-		names = r.Cfg.Compile.Targets
-	}
 	type row struct {
-		file, change, sameAs string
+		file, change, sameAs string // file and sameAs as printed
 		tokens               int
 		edited               bool
 		why                  string
@@ -376,69 +708,61 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	}
 	var rows []row
 	seen := map[string]string{}
-	type write struct{ key, file, out string }
-	var writes []write // in target order, so a write that fails leaves a known set written before it
-	d, err := r.files()
-	if err != nil {
-		return refusalErr("HS020", "", err)
-	}
+	type write struct{ key, file, out string } // file as named, raw
+	var writes []write                         // in target order, so a write that fails leaves a known set written before it
+	d := dest.d
 	for _, n := range names {
-		t, ok := targetByName(n)
-		if !ok {
-			return unknownTarget(n)
+		t, herr := dest.target(n)
+		if herr != nil {
+			return herr
 		}
-		if t.name == "cline" {
-			st, err := d.statIn(".clinerules", inRepoLinks)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return refusalErr("HS020", ".clinerules", err)
-			}
-			if err == nil && !st.IsDir() {
-				t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
-			}
-		}
+		name := dest.shown(t.file)
 		// Keyed by the file the links lead to, so two targets linked to one file are one write; a
 		// dangling link is keyed by the file it will create. The read and the write use the key.
 		key, err := d.resolveIn(t.file, inRepoLinks)
 		if err != nil {
-			return refusalErr("HS020", t.file, err)
+			return refusalErr("HS020", name, err)
 		}
 		if first, dup := seen[key]; dup {
-			rows = append(rows, row{file: t.file, sameAs: first})
+			rows = append(rows, row{file: visible(name), sameAs: first})
 			continue
 		}
-		seen[key] = t.file
+		seen[key] = visible(name)
 		oldB, err := d.readIn(key, maxRulesFile, inRepoLinks)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return refusalErr("HS020", t.file, err)
+			return refusalErr("HS020", name, err)
 		}
 		// CRLF files are spliced as LF and written back as CRLF, so the sha stays stable.
 		crlf := strings.Contains(string(oldB), "\r\n")
 		old := strings.ReplaceAll(string(oldB), "\r\n", "\n")
+		// Each compile reads and replaces only its own block: the others are masked.
+		m := maskBlocks(old, dest.block, inner)
 		var out, oldInner string
 		var edited bool
 		switch {
 		case t.whole && old == "":
 			out = t.header + blockText(inner)
 		case t.whole:
-			// A whole file we own: our header, then our block. Anything else is a hand edit.
-			body, ok := strings.CutPrefix(old, t.header)
+			// A whole file we own: our header, then our block or other repos' blocks. Anything else is a hand edit.
+			body, ok := strings.CutPrefix(m.text, t.header)
 			out, edited, oldInner = splice(body, inner)
 			out = t.header + out
-			edited = edited || !ok || !startRe.MatchString(body)
+			edited = edited || !ok || !startRe.MatchString(body) && !m.onlyOthers(body)
 		default:
-			out, edited, oldInner = splice(old, inner)
+			out, edited, oldInner = splice(m.text, inner)
 		}
 		if edited && o.force {
 			edited = false
 			if t.whole {
-				out = t.header + blockText(inner)
+				out = t.header + m.others(m.text) + blockText(inner)
 			} else {
-				out = forceSplice(old, inner)
+				out = forceSplice(m.text, inner)
 			}
 		}
-		rw := row{file: t.file, tokens: used, edited: edited}
+		out = m.unmask(out)
+		rw := row{file: visible(name), tokens: used, edited: edited}
 		if edited {
-			rw.why = handEditedLines(old)
+			rw.why = handEditedLines(old, dest.block)
 		} else {
 			rw.add, rw.mod, rw.del = changes(oldInner, kept)
 			rw.change = changeWord(rw.add, rw.mod, rw.del)
@@ -447,7 +771,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 				if crlf {
 					out = strings.ReplaceAll(out, "\n", "\r\n")
 				}
-				writes = append(writes, write{key, t.file, out})
+				writes = append(writes, write{key, name, out})
 			}
 		}
 		rows = append(rows, rw)
@@ -544,7 +868,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			}
 			done := make([]string, i)
 			for j, w := range writes[:i] {
-				done[j] = w.file
+				done[j] = visible(w.file)
 			}
 			e := *herr // a copy: refusalErr can hand back the repo check's own error
 			e.Why = strings.TrimSpace(e.Why + "\nWritten before it: " + strings.Join(done, ", ") + ".")
@@ -556,11 +880,11 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	for _, rw := range rows {
 		switch {
 		case rw.sameAs != "":
-			u.Out("%s %-33s%s", u.sym("✓"), rw.file, "same file as "+rw.sameAs)
+			u.Out("%s %s%s", u.sym("✓"), fileCol(rw.file), "same file as "+rw.sameAs)
 		case rw.edited:
 			editedRows = append(editedRows, rw)
 		default:
-			u.Out("%s %-33s%-9d%-9s%6s", u.sym("✓"), rw.file, len(kept), rw.change, thousands(rw.tokens))
+			u.Out("%s %s%-9d%-9s%6s", u.sym("✓"), fileCol(rw.file), len(kept), rw.change, thousands(rw.tokens))
 		}
 	}
 	for _, l := range held {
@@ -582,6 +906,14 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	}
 	u.Out("%s written · budget %s / %s · %s", plural(len(writes), "file", "files"), thousands(used), thousands(budget), ms(time.Since(start)))
 	return nil
+}
+
+// fileCol is the target column: 33 wide, and a full path longer than that keeps one space after it.
+func fileCol(file string) string {
+	if len(file) >= 33 {
+		return file + " "
+	}
+	return fmt.Sprintf("%-33s", file)
 }
 
 func unknownTarget(n string) *HSError {
