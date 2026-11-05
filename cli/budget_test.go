@@ -124,6 +124,10 @@ func hookEvents(t *testing.T, dir string) (events []Event, runs int) {
 func TestBudgetHookTimerStdinOpen(t *testing.T) {
 	f := newFixture(t)
 	dir := hookRepo(t, f, "closed")
+	// macOS checks a new binary on its first start; that must not count against the 3 s.
+	if out, err := exec.Command(hsBinary(t, true), "--version").CombinedOutput(); err != nil {
+		t.Fatalf("hs --version: %v\n%s", err, out)
+	}
 	p := startHS(t, dir, os.Environ(), "", false, "hook", "claude-code", "pre-tool-use")
 	code, took, hung := p.wait(6 * time.Second)
 	if hung || code != 0 || took > 3*time.Second || p.out.String() != "" || p.errb.String() != timerLine+"\n" {
