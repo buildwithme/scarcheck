@@ -275,14 +275,26 @@ func TestWorkspaceCheckLearnFromTheRoot(t *testing.T) {
 		t.Fatalf("a main checkout and its worktree: exit %d\n%s", code, out)
 	}
 	// None holds it: HS012 with the typed hex.
-	env, code = wsJSON(t, ws, "learn", "--from-commit", "deadbeef12", "--rule", "X.", "--check", "grep:x", "--yes")
-	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "HS012" || !strings.HasPrefix(e["message"].(string), "Cannot find deadbeef12 in any set-up repo below ") {
+	env, code = wsJSON(t, ws, "learn", "--from-commit", "deadbeef1234", "--rule", "X.", "--check", "grep:x", "--yes")
+	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "HS012" || !strings.HasPrefix(e["message"].(string), "Cannot find deadbeef1234 in any set-up repo below ") {
 		t.Errorf("no repo holds it: exit %d, %v", code, env["error"])
+	}
+	const shortID = "At a workspace root, pass at least 12 characters of the commit's sha, or run it with -C <repo>"
+	// A 7-character id is cheap to match in a clone someone else controls: HS070, nothing written.
+	// 12 characters are enough.
+	before := lessonEntries(t, app)
+	env, code = wsJSON(t, ws, "--no-input", "learn", "--from-commit", fix[:7], "--rule", "Use dayjs, every time.", "--check", `grep:from "moment"`, "--yes")
+	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "HS070" || e["message"] != shortID || !slices.Equal(lessonEntries(t, app), before) {
+		t.Errorf("a 7-character id at the root: exit %d, %v, lessons %v", code, env["error"], lessonEntries(t, app))
+	}
+	out, code = wsRun(t, ws, "--no-input", "learn", "--from-commit", fix[:12], "--rule", "Use dayjs, every time.", "--check", `grep:from "moment"`, "--yes")
+	if code != 0 || !strings.Contains(out, "✓ Found "+fix[:7]+" in app\n") || !slices.Contains(lessonEntries(t, app), "L-003.md") {
+		t.Errorf("a 12-character id at the root: exit %d, want the Found line and L-003 in app\n%s", code, out)
 	}
 	// A ref name names a commit in every repo: HEAD, and --test alone, which names HEAD.
 	for _, args := range [][]string{{"learn", "--from-commit", "HEAD", "--rule", "X.", "--check", "grep:x", "--yes"}, {"learn", "--test", "true", "--rule", "X.", "--yes"}} {
 		env, code = wsJSON(t, ws, args...)
-		if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "HS070" || e["message"] != "At a workspace root, pass the commit's sha, or run it with -C <repo>" {
+		if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "HS070" || e["message"] != shortID {
 			t.Errorf("hs %v at the root: exit %d, %v", args, code, env["error"])
 		}
 	}

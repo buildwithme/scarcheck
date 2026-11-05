@@ -787,8 +787,9 @@ func sessionFix(before, arg, after string) string {
 	return visibleSource(before + "hs learn --from-session " + shQuote(arg) + after)
 }
 
-// commitID is what --from-commit takes at a workspace root: a commit's sha, never a ref name.
-var commitID = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+// commitID is what --from-commit takes at a workspace root: a commit's sha of 12 to 64 hex
+// characters, never a ref name. A 7-character id is cheap to match in a clone someone else controls.
+var commitID = regexp.MustCompile(`^[0-9a-fA-F]{12,64}$`)
 
 // learnRepo is the repo hs learn works in. At a folder with no home (section 6 of
 // docs/specs/workspace.md), --from-commit names a sha, and the one set-up home below that holds
@@ -841,8 +842,8 @@ func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
 			}
 			fix = append(fix, fixLine(byHome[id].tree, typedLine))
 		}
-		return nil, &HSError{Code: "HS070", Exit: 2, Message: "At a workspace root, pass the commit's sha, or run it with -C <repo>",
-			Why: "A ref name such as HEAD or a branch names a commit in every repo below " + visible(tilde(root)) + ".", Fix: fix}
+		return nil, &HSError{Code: "HS070", Exit: 2, Message: "At a workspace root, pass at least 12 characters of the commit's sha, or run it with -C <repo>",
+			Why: "A ref name such as HEAD or a branch names a commit in every repo below " + visible(tilde(root)) + ", and a shorter id can match a commit in a repo someone else controls.", Fix: fix}
 	}
 	type holder struct {
 		r    *Repo
