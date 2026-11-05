@@ -628,6 +628,13 @@ type objTree struct {
 	dirs  map[string]bool   // the folders modes implies, made at the first link
 	batch *gitBatch
 	until time.Time // a replay fill's deadline for the batch reader; zero outside a fill
+	// Sizes first (check reads): git cat-file --batch-check answers each object's size once, and
+	// each link text is read once. onLink, when set, sees a link text's object and size before it
+	// is read, and can refuse the read.
+	check  *gitBatch
+	sizes  map[string]int64
+	links  map[string][]byte
+	onLink func(obj string, size int64) error
 }
 
 func (o *objTree) Files() ([]string, error) { return o.files, nil }
@@ -693,7 +700,7 @@ func (o *objTree) resolve(p string) (string, error) {
 			if links++; links > maxLinks {
 				return refuse(reasonTooMany)
 			}
-			b, err := o.object(cur)
+			b, err := o.linkText(cur)
 			if errors.Is(err, errObjectTooBig) || err == nil && (len(b) == 0 || len(b) > maxTreeLink) {
 				return refuse(reasonBadLink)
 			}
@@ -751,6 +758,11 @@ func (o *objTree) object(p string) ([]byte, error) {
 	if !ok {
 		return nil, os.ErrNotExist
 	}
+	return o.blob(obj)
+}
+
+// blob reads the object obj through the batch reader.
+func (o *objTree) blob(obj string) ([]byte, error) {
 	if !fullObjectID.MatchString(obj) {
 		return nil, fmt.Errorf("git cat-file --batch: \"%s\" is not a full object id", obj)
 	}
@@ -763,12 +775,80 @@ func (o *objTree) object(p string) ([]byte, error) {
 	}
 	data, err := o.batch.read(obj)
 	if o.batch.broken {
-		o.Close() // the stream is out of step now; the next Read starts a fresh one
+		o.closeBatch() // the stream is out of step now; the next Read starts a fresh one
 	}
 	return data, err
 }
 
+// size is the size of the object obj, asked once of git cat-file --batch-check.
+func (o *objTree) size(obj string) (int64, error) {
+	if n, ok := o.sizes[obj]; ok {
+		return n, nil
+	}
+	if !fullObjectID.MatchString(obj) {
+		return 0, fmt.Errorf("git cat-file --batch-check: \"%s\" is not a full object id", obj)
+	}
+	if o.check == nil {
+		b, err := startGitBatchUntil(o.root, o.until, "--batch-check")
+		if err != nil {
+			return 0, err
+		}
+		o.check = b
+	}
+	n, err := o.check.ask(obj)
+	if o.check.broken {
+		o.check.close()
+		o.check = nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if o.sizes == nil {
+		o.sizes = map[string]int64{}
+	}
+	o.sizes[obj] = n
+	return n, nil
+}
+
+// linkText is the target text of the link entry p, read once per object, sizes first: an empty
+// one or one longer than maxTreeLink comes back empty, unread.
+func (o *objTree) linkText(p string) ([]byte, error) {
+	obj, ok := o.blobs[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if b, ok := o.links[obj]; ok {
+		return b, nil
+	}
+	n, err := o.size(obj)
+	if err != nil || n == 0 || n > maxTreeLink {
+		return nil, err
+	}
+	if o.onLink != nil {
+		if err := o.onLink(obj, n); err != nil {
+			return nil, err
+		}
+	}
+	b, err := o.blob(obj)
+	if err != nil {
+		return nil, err
+	}
+	if o.links == nil {
+		o.links = map[string][]byte{}
+	}
+	o.links[obj] = b
+	return b, nil
+}
+
 func (o *objTree) Close() {
+	o.closeBatch()
+	if o.check != nil {
+		o.check.close()
+		o.check = nil
+	}
+}
+
+func (o *objTree) closeBatch() {
 	if o.batch != nil {
 		o.batch.close()
 		o.batch = nil

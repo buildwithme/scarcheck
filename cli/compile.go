@@ -230,35 +230,52 @@ type compileOpts struct {
 	force   bool
 }
 
-// markFailing holds back verified lessons whose code checks flag HEAD. It returns the error that
-// stopped it from reading HEAD; compile warns (or stops, on a memory stop), the listings show
-// what they have.
+// markFailing holds back verified lessons whose code checks flag HEAD, all of them in one run that
+// reads each blob once. It returns the error that stopped it from reading HEAD, the read cap's
+// included, and then holds no lesson back; compile warns (or stops, on a memory stop), the listings
+// show what they have.
 func markFailing(r *Repo, ls []*Lesson) error {
 	if !hasHead(r.Root) {
 		return nil
 	}
-	var tree *objTree
+	var cr *checkRun
+	type lessonParts struct {
+		l     *Lesson
+		parts []*part
+	}
+	var todo []lessonParts
 	for _, l := range ls {
 		if l.State != "verified" || len(l.codeChecks()) == 0 {
 			continue
 		}
-		if tree == nil {
-			t, err := commitTree(r.Root, "HEAD")
+		if cr == nil {
+			tree, err := commitTree(r.Root, "HEAD")
 			if err != nil {
 				return err
 			}
-			tree = t
 			defer tree.Close()
+			files, _ := tree.Files()
+			cr = &checkRun{tree: tree, files: files, dir: r.Root}
 		}
-		files, _ := tree.Files()
-		cr := &checkRun{tree: tree, files: files, dir: r.Root}
+		lp := lessonParts{l: l}
 		for _, c := range l.codeChecks() {
-			if c.Kind() == "command" {
-				continue // shortcut: command checks only run in check and verify; compile stays fast.
+			if c.Kind() != "command" { // shortcut: command checks only run in check and verify; compile stays fast.
+				lp.parts = append(lp.parts, cr.add(l, c))
 			}
-			if fs, err := evalCheck(c, l, cr); err == nil && len(fs) > 0 {
-				l.State = "failing"
-				l.Note = fmt.Sprintf("its %s check flags HEAD (%s)", c.Kind(), firstPlace(fs))
+		}
+		todo = append(todo, lp)
+	}
+	if cr == nil {
+		return nil
+	}
+	if herr := cr.pass(); herr != nil {
+		return herr
+	}
+	for _, lp := range todo {
+		for _, p := range lp.parts {
+			if p.err == nil && p.n > 0 {
+				lp.l.State = "failing"
+				lp.l.Note = fmt.Sprintf("its %s check flags HEAD (%s)", p.c.Kind(), firstPlace([]Finding{p.first}))
 				break
 			}
 		}

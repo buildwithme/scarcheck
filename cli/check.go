@@ -69,6 +69,35 @@ type checkRun struct {
 	skips      []skippedFile // files the layer or the tree refused, or over the cap: skipped and counted, once each
 	skipSeen   map[string]bool
 	lessonsOK  int
+	parts      []*part // the code checks queued (run, add), in order; finish fills the lists above from them
+	notShown   int     // findings past a cap: counted, not kept
+	kept, text int     // findings kept, and the bytes of their lines
+	full       bool    // a cap was reached: no finding is kept from then on
+	read       int64   // distinct content read, against checkReadCap
+}
+
+// The caps of one run (docs/specs/hands-off-p1e-budgets.md, slice 3). Test seams: production code
+// never changes them.
+var (
+	checkReadCap int64 = 4 << 30  // distinct content read: blob sizes in a tree, link texts too; sizes at the open in the work tree
+	checkKeepCap       = 100000   // findings kept
+	checkTextCap       = 64 << 20 // bytes of the kept findings' lines, a line shared by findings once
+)
+
+// part is one entry of a run in today's order: a lesson's code check with what it found, or a
+// lesson's HS_ALLOW, or a command check pre-commit skips. The pass fills the grep parts; finish puts
+// every part's results in the run's lists.
+type part struct {
+	l        *Lesson
+	c        Check
+	re       *regexp.Regexp // a grep check's
+	findings []Finding      // the ones kept
+	allowed  []Allowed
+	skipped  []Skipped
+	skips    []skippedFile // the files its grep skipped, for checkRun.skip
+	err      error         // its pattern or command failed, or a file could not be read (a fileReadErr)
+	n        int           // its findings, kept or not
+	first    Finding       // the first of them, without its text
 }
 
 var allowRe = regexp.MustCompile(`hs:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
@@ -79,16 +108,16 @@ var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".curso
 
 func skipPath(p string) bool { return strings.HasPrefix(p, ".hindsight/") }
 
-// run applies every code check of a lesson to the run's files.
+// run queues every code check of a lesson as the run's next parts; finish runs them.
 func (cr *checkRun) run(l *Lesson) {
 	if cr.allowEnv[l.ID] {
-		cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, Reason: "HS_ALLOW"})
+		cr.parts = append(cr.parts, &part{allowed: []Allowed{{Lesson: l.ID, Reason: "HS_ALLOW"}}})
 		return
 	}
 	cr.lessonsOK++
 	for _, c := range l.codeChecks() {
 		if c.Kind() == "command" && !cr.commands {
-			cr.skipped = append(cr.skipped, Skipped{l.ID, "command", "pre-commit skips command checks (check.precommit_commands)"})
+			cr.parts = append(cr.parts, &part{skipped: []Skipped{{l.ID, "command", "pre-commit skips command checks (check.precommit_commands)"}}})
 			continue
 		}
 		if c.Kind() == "command" && (!cr.ci || cr.unreviewed[l.Path]) && !cr.trusted[commandHash(c.Command)] {
@@ -99,19 +128,56 @@ func (cr *checkRun) run(l *Lesson) {
 			cr.untrusted = append(cr.untrusted, Skipped{l.ID, "command", c.Command})
 			continue
 		}
-		fs, err := evalCheck(c, l, cr)
-		if errors.Is(err, errTreeRead) {
-			if cr.readErr == nil {
-				cr.readErr = err
-			}
-			continue
-		}
-		if err != nil {
-			cr.cantRun = append(cr.cantRun, Skipped{l.ID, c.Kind(), err.Error()})
-			continue
-		}
-		cr.findings = append(cr.findings, fs...)
+		cr.add(l, c)
 	}
+}
+
+// add queues l's code check c as the run's next part. The pass reads files for a grep check, a
+// command check runs in finish (or in its caller's loop), and a file-absent check, which reads
+// nothing, runs now.
+func (cr *checkRun) add(l *Lesson, c Check) *part {
+	p := &part{l: l, c: c}
+	cr.parts = append(cr.parts, p)
+	switch c.Kind() {
+	case "grep":
+		p.re, p.err = regexp.Compile(c.Grep)
+	case "file-absent":
+		fs, _ := evalCheck(c, l, cr)
+		cr.keep(p, fs)
+	}
+	return p
+}
+
+// finish runs the pass for the grep parts, then the command parts, and puts each part's results in
+// the run's lists in today's order: lesson, then check, then file. It returns the read cap's
+// HS002, and then no command has run.
+func (cr *checkRun) finish() *HSError {
+	if herr := cr.pass(); herr != nil {
+		return herr
+	}
+	for _, p := range cr.parts {
+		if p.l != nil && p.c.Kind() == "command" {
+			fs, err := evalCheck(p.c, p.l, cr)
+			p.err = err
+			cr.keep(p, fs)
+		}
+		cr.allowed = append(cr.allowed, p.allowed...)
+		cr.skipped = append(cr.skipped, p.skipped...)
+		for _, s := range p.skips {
+			cr.skip(s.Path, s.Reason)
+		}
+		switch {
+		case errors.Is(p.err, errTreeRead):
+			if cr.readErr == nil {
+				cr.readErr = p.err
+			}
+		case p.err != nil:
+			cr.cantRun = append(cr.cantRun, Skipped{p.l.ID, p.c.Kind(), p.err.Error()})
+		default:
+			cr.findings = append(cr.findings, p.findings...)
+		}
+	}
+	return nil
 }
 
 // errTreeRead marks a file the run could not read (a batch reader past its deadline, a broken
@@ -119,6 +185,33 @@ func (cr *checkRun) run(l *Lesson) {
 // out of the repo, a FIFO, one that cannot be opened) or an object over the batch reader's cap is
 // skipped instead, as a binary file is, and counted.
 var errTreeRead = errors.New("cannot read")
+
+// fileReadErr is errTreeRead for the file at path.
+type fileReadErr struct {
+	path string
+	err  error
+}
+
+func (e *fileReadErr) Error() string {
+	return errTreeRead.Error() + " " + e.path + ": " + e.err.Error()
+}
+func (e *fileReadErr) Unwrap() []error { return []error{errTreeRead, e.err} }
+
+// errReadCap: the run would read more than checkReadCap of distinct content.
+var errReadCap = errors.New("over the read cap")
+
+// readCapErr is HS002 for a run stopped at the read cap; no finding is shown.
+func readCapErr() *HSError {
+	n := sizeText(int(checkReadCap))
+	return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight stopped this check: it would read more than " + n,
+		Why: "Hindsight reads at most " + n + " of files in one check, so a repo cannot make it read without end.",
+		Fix: []string{"Check fewer files: name them (hs check <paths>) or use --base <ref>"}}
+}
+
+// notShownLine follows the findings in text output when n of them were past a cap.
+func notShownLine(n int) string {
+	return fmt.Sprintf("%d more repeats not shown: Hindsight keeps at most %d repeats and %s of their lines per check", n, checkKeepCap, sizeText(checkTextCap))
+}
 
 // skipReason is why a check skips a file it could not read, and false for an error that fails the run.
 func skipReason(err error) (string, bool) {
@@ -143,6 +236,34 @@ func (cr *checkRun) skip(f, reason string) {
 	}
 }
 
+// room says whether the run keeps one more finding whose lines add text bytes, and counts it in.
+// Past either cap it keeps none from then on.
+func (cr *checkRun) room(text int) bool {
+	if cr.full || cr.kept >= checkKeepCap || cr.text+text > checkTextCap {
+		cr.full = true
+		return false
+	}
+	cr.kept++
+	cr.text += text
+	return true
+}
+
+// keep adds the findings fs to part p within the run's caps.
+func (cr *checkRun) keep(p *part, fs []Finding) {
+	for _, fd := range fs {
+		if p.n++; p.n == 1 {
+			p.first = fd
+		}
+		if cr.room(0) {
+			p.findings = append(p.findings, fd)
+		} else {
+			cr.notShown++
+		}
+	}
+}
+
+// evalCheck runs one check alone: a grep check as a run of its own on cr's tree and files, which
+// hands cr its allowed lines and skips.
 func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 	base := Finding{Lesson: l.ID, Rule: l.Rule, Check: c.Kind(), Fix: l.Fix()}
 	var out []Finding
@@ -161,31 +282,21 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 			}
 		}
 	case "grep":
-		re, err := regexp.Compile(c.Grep)
-		if err != nil {
-			return nil, err
+		one := &checkRun{tree: cr.tree, files: cr.files}
+		p := one.add(l, c)
+		if herr := one.pass(); herr != nil {
+			return nil, herr
 		}
-		for _, f := range cr.files {
-			if skipPath(f) || managedFiles[f] || (len(c.Paths) > 0 && !matchAny(c.Paths, f)) {
-				continue
-			}
-			data, err := cr.tree.Read(f)
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
-				continue // deleted, or a folder (a submodule, a nested repo)
-			}
-			if reason, ok := skipReason(err); ok {
-				cr.skipped = append(cr.skipped, Skipped{l.ID, c.Kind(), f + " " + reason + ", so it was not read"})
-				cr.skip(f, reason)
-				continue
-			}
-			if err != nil {
-				return nil, fmt.Errorf("%w %s: %w", errTreeRead, f, err)
-			}
-			if bytes.IndexByte(data, 0) >= 0 {
-				continue // binary
-			}
-			out = append(out, grepFile(re, l, base, f, data, cr)...)
+		cr.allowed = append(cr.allowed, p.allowed...)
+		cr.skipped = append(cr.skipped, p.skipped...)
+		for _, s := range p.skips {
+			cr.skip(s.Path, s.Reason)
 		}
+		cr.notShown += one.notShown
+		if p.err != nil {
+			return nil, p.err
+		}
+		out = p.findings
 	case "command":
 		ok, msg, err := runCommand(c.Command, cr.dir, cr.timeout, cr.fill)
 		if err != nil {
@@ -200,42 +311,430 @@ func evalCheck(c Check, l *Lesson, cr *checkRun) ([]Finding, error) {
 	return out, nil
 }
 
+// --- the pass: each file read once for every grep check ---
+
+// contentKey names a file's content before it is read: its blob in a tree, its device and inode in
+// the work tree.
+type contentKey struct {
+	obj string
+	id  fileID
+}
+
+// keyRead is what a run knows of one content: the grep parts run on it and what each found, which
+// every later path with that content gets.
+type keyRead struct {
+	ran     []keyRun
+	counted bool  // its size is in the read cap's sum (the work tree)
+	err     error // its read from a tree failed, not as a skip: a part that needs it again fails so
+}
+
+type keyRun struct {
+	p int      // the part, by index in checkRun.parts
+	g *keyGrep // nil: it found nothing
+}
+
+// keyGrep is what a grep part found in one content, with no file set: n findings, the ones kept
+// with their lines copied out of the file, and the allowed lines.
+type keyGrep struct {
+	n       int
+	first   Finding
+	found   []Finding
+	allowed []Allowed
+}
+
+func (kr *keyRead) result(p int) (*keyGrep, bool) {
+	for _, r := range kr.ran {
+		if r.p == p {
+			return r.g, true
+		}
+	}
+	return nil, false
+}
+
+// ranAll: every part in need ran on this content.
+func (kr *keyRead) ranAll(need []int) bool {
+	for _, p := range need {
+		if _, ok := kr.result(p); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// treeKey is a tree file's content key, or why it has none.
+type treeKey struct {
+	obj string
+	err error
+}
+
+// pass reads each file the grep parts need once and runs every part that applies on that one read:
+// files outer, parts inner. Each content (contentKey) is read once, and again only for a part no
+// earlier path with it needed; what a part found in it goes to every path with it. Past the read
+// cap it returns HS002: in a tree before its first content read, in the work tree before the read
+// that would pass it.
+func (cr *checkRun) pass() *HSError {
+	if !slices.ContainsFunc(cr.parts, func(p *part) bool { return p.re != nil && p.err == nil }) {
+		return nil
+	}
+	keys := map[contentKey]*keyRead{}
+	o, inTree := cr.tree.(*objTree)
+	var ents []treeKey
+	var d *repoDir
+	var derr error
+	if inTree {
+		var err error
+		if ents, err = cr.treeKeys(o); err != nil {
+			return readCapErr()
+		}
+	} else {
+		w, _ := cr.tree.(workTree)
+		d, derr = (&Repo{Root: w.root}).files()
+	}
+	var need []int
+	for i, f := range cr.files {
+		if need = cr.needs(f, need[:0]); len(need) == 0 {
+			continue
+		}
+		var kr *keyRead
+		var data []byte
+		err := derr
+		switch {
+		case inTree:
+			kr, data, err = cr.readTree(o, ents[i], keys, need)
+		case err == nil:
+			kr, data, err = cr.readWork(d, f, keys, need)
+		}
+		if errors.Is(err, errReadCap) {
+			return readCapErr()
+		}
+		cr.take(f, need, kr, data, err)
+	}
+	return nil
+}
+
+// needs appends to need the grep parts that read f, by index: not a file in .hindsight, not a
+// managed file, in the part's paths if it has any, and with no error yet.
+func (cr *checkRun) needs(f string, need []int) []int {
+	if skipPath(f) || managedFiles[f] {
+		return need
+	}
+	for i, p := range cr.parts {
+		if p.re != nil && p.err == nil && (len(p.c.Paths) == 0 || matchAny(p.c.Paths, f)) {
+			need = append(need, i)
+		}
+	}
+	return need
+}
+
+// treeKeys finds the key of each tree file a grep part needs, sizes first: before its first
+// --batch read it sums the sizes of the entries those files are, and before the first content read
+// the sizes of the distinct blobs it would read, link texts included, each sum against the read
+// cap (errReadCap, its only error). A blob over the per-file cap is skipped unread.
+func (cr *checkRun) treeKeys(o *objTree) ([]treeKey, error) {
+	ents := make([]treeKey, len(cr.files))
+	seen := map[string]bool{}
+	count := func(obj string, n int64) error {
+		if seen[obj] {
+			return nil
+		}
+		if n > checkReadCap-cr.read {
+			return errReadCap
+		}
+		seen[obj] = true
+		cr.read += n
+		return nil
+	}
+	var need []int
+	for i, f := range cr.files {
+		obj, ok := o.blobs[f]
+		if need = cr.needs(f, need[:0]); len(need) == 0 || !ok {
+			continue
+		}
+		n, err := o.size(obj)
+		if err != nil {
+			ents[i].err = err
+			continue
+		}
+		if link := o.modes[f] == "120000"; link && (n == 0 || n > maxTreeLink) || !link && n > int64(gitOutCap) {
+			continue // not read
+		}
+		if err := count(obj, n); err != nil {
+			return nil, err
+		}
+	}
+	o.onLink = count
+	defer func() { o.onLink = nil }()
+	for i, f := range cr.files {
+		if need = cr.needs(f, need[:0]); len(need) == 0 || ents[i].err != nil {
+			continue
+		}
+		r := f
+		if o.modes != nil {
+			var err error
+			if r, err = o.resolve(f); errors.Is(err, errReadCap) {
+				return nil, err
+			} else if err != nil {
+				ents[i].err = err
+				continue
+			}
+		}
+		obj, ok := o.blobs[r]
+		if !ok {
+			ents[i].err = os.ErrNotExist
+			continue
+		}
+		n, err := o.size(obj)
+		switch {
+		case err != nil:
+			ents[i].err = err
+		case n > int64(gitOutCap):
+			ents[i].err = fmt.Errorf("%s is over %s: %w", obj, sizeText(gitOutCap), errObjectTooBig)
+		default:
+			if err := count(obj, n); err != nil {
+				return nil, err
+			}
+			ents[i].obj = obj
+		}
+	}
+	return ents, nil
+}
+
+// readTree reads the content of a tree file, keyed in e, unless every part in need ran on it.
+func (cr *checkRun) readTree(o *objTree, e treeKey, keys map[contentKey]*keyRead, need []int) (*keyRead, []byte, error) {
+	if e.err != nil {
+		return nil, nil, e.err
+	}
+	k := contentKey{obj: e.obj}
+	kr := keys[k]
+	if kr == nil {
+		kr = &keyRead{}
+		keys[k] = kr
+	}
+	if kr.err != nil || kr.ranAll(need) {
+		return kr, nil, kr.err
+	}
+	data, err := o.blob(e.obj)
+	if _, skip := skipReason(err); err != nil && !skip {
+		kr.err = err
+	}
+	return kr, data, err
+}
+
+// readWork finds work-tree file f's content with its walk and reads it unless every part in need
+// ran on it, its size at the open counted once against the read cap.
+func (cr *checkRun) readWork(d *repoDir, f string, keys map[contentKey]*keyRead, need []int) (*keyRead, []byte, error) {
+	var kr *keyRead
+	at := int64(-1) // the size this read counted at the open
+	data, err := d.readCheck(f, int64(gitOutCap), func(id fileID) bool {
+		k := contentKey{id: id}
+		if kr = keys[k]; kr == nil {
+			kr = &keyRead{}
+			keys[k] = kr
+		}
+		return !kr.ranAll(need)
+	}, func(n int64) error {
+		if !kr.counted {
+			if n > checkReadCap-cr.read {
+				return errReadCap
+			}
+			cr.read, kr.counted, at = cr.read+n, true, n
+		}
+		return nil
+	})
+	if err == nil && at >= 0 && int64(len(data)) > at {
+		// it grew after the open: those bytes count too
+		if cr.read += int64(len(data)) - at; cr.read > checkReadCap {
+			return nil, nil, errReadCap
+		}
+	}
+	return kr, data, err
+}
+
+// take gives the parts in need path f's results: what earlier reads of its content (kr) found for
+// a part, and for the others a grep of data, or err.
+func (cr *checkRun) take(f string, need []int, kr *keyRead, data []byte, err error) {
+	var src []string
+	var lines map[int]string // the lines of data kept findings hold, copied out of it
+	binary := bytes.IndexByte(data, 0) >= 0
+	for _, i := range need {
+		p := cr.parts[i]
+		if kr != nil {
+			if g, ok := kr.result(i); ok {
+				cr.give(p, g, f)
+				continue
+			}
+		}
+		if err != nil {
+			cr.fail(p, f, err)
+			continue
+		}
+		var g *keyGrep
+		if !binary {
+			if src == nil {
+				src, lines = srcLines(data), map[int]string{}
+			}
+			g = cr.grepKey(p, f, src, lines)
+		}
+		kr.ran = append(kr.ran, keyRun{i, g})
+	}
+}
+
+// fail gives part p path f's read error: nothing for a deleted file or a folder (a submodule, a
+// nested repo), a counted skip for one the layer refused or over the per-file cap, and else the
+// error that fails the run.
+func (cr *checkRun) fail(p *part, f string, err error) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
+		return
+	}
+	if reason, ok := skipReason(err); ok {
+		p.skipped = append(p.skipped, Skipped{p.l.ID, p.c.Kind(), f + " " + reason + ", so it was not read"})
+		p.skips = append(p.skips, skippedFile{f, reason})
+		return
+	}
+	p.err = &fileReadErr{f, err}
+}
+
+// grepKey runs grep part p on src, the lines of one content read for path f. What it finds goes to
+// p for f within the run's caps, each kept match's lines copied out of the file once per content
+// (lines), and comes back for the later paths with that content.
+func (cr *checkRun) grepKey(p *part, f string, src []string, lines map[int]string) *keyGrep {
+	g := &keyGrep{}
+	base := Finding{Lesson: p.l.ID, Rule: p.l.Rule, Check: p.c.Kind(), Fix: p.l.Fix()}
+	line := func(j int) string { return lines[j] }
+	grepLines(p.re, p.l.ID, src, func(i int, loc []int) {
+		if g.n++; g.n == 1 {
+			g.first = base // its place only: firstPlace names the line
+			g.first.Line = i + 1
+		}
+		text := 0
+		if loc != nil {
+			for j := max(i-1, 0); j <= min(i+1, len(src)-1); j++ {
+				if _, ok := lines[j]; !ok {
+					text += len(src[j])
+				}
+			}
+		}
+		if !cr.room(text) {
+			cr.notShown++
+			return
+		}
+		if loc != nil {
+			for j := max(i-1, 0); j <= min(i+1, len(src)-1); j++ {
+				if _, ok := lines[j]; !ok {
+					lines[j] = strings.Clone(src[j])
+				}
+			}
+		}
+		fd := lineFinding(base, p.l.ID, src, i, loc, line)
+		g.found = append(g.found, fd)
+		fd.File = f
+		p.findings = append(p.findings, fd)
+	}, func(i int, reason string) {
+		a := Allowed{Lesson: p.l.ID, Line: i + 1, Reason: strings.Clone(reason)}
+		g.allowed = append(g.allowed, a)
+		a.File = f
+		p.allowed = append(p.allowed, a)
+	})
+	if p.n == 0 && g.n > 0 {
+		p.first = g.first
+		p.first.File = f
+	}
+	p.n += g.n
+	if g.n == 0 && len(g.allowed) == 0 {
+		return nil
+	}
+	return g
+}
+
+// give adds to part p, for path f, what an earlier read of f's content found for it.
+func (cr *checkRun) give(p *part, g *keyGrep, f string) {
+	if g == nil {
+		return
+	}
+	if p.n == 0 && g.n > 0 {
+		p.first = g.first
+		p.first.File = f
+	}
+	p.n += g.n
+	for _, fd := range g.found {
+		if !cr.room(0) {
+			cr.notShown++
+			continue
+		}
+		fd.File = f
+		p.findings = append(p.findings, fd)
+	}
+	cr.notShown += g.n - len(g.found)
+	for _, a := range g.allowed {
+		a.File = f
+		p.allowed = append(p.allowed, a)
+	}
+}
+
+// srcLines are a file's lines as grep checks see them.
+func srcLines(data []byte) []string {
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+// grepFile greps one file's data for lesson l: the post-tool-use hook's check of an edited file.
 func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte, cr *checkRun) []Finding {
 	var out []Finding
-	src := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	src := srcLines(data)
+	base.File = f
+	line := func(j int) string { return src[j] }
+	grepLines(re, l.ID, src, func(i int, loc []int) {
+		out = append(out, lineFinding(base, l.ID, src, i, loc, line))
+	}, func(i int, reason string) {
+		cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, File: f, Line: i + 1, Reason: reason})
+	})
+	return out
+}
+
+// grepLines runs re over src as a check reports it: hit for each match on a line (loc, its byte
+// range there), hit with loc nil for a line an "hs:allow <id>" with no reason is on or above, and
+// allow for each line an "hs:allow <id> <reason>" allows.
+func grepLines(re *regexp.Regexp, id string, src []string, hit func(i int, loc []int), allow func(i int, reason string)) {
 	for i, ln := range src {
 		locs := re.FindAllStringIndex(ln, -1)
 		if len(locs) == 0 {
 			continue
 		}
-		if reason, found := allowedAt(src, i, l.ID); found {
+		if reason, found := allowedAt(src, i, id); found {
 			if reason != "" {
-				cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, File: f, Line: i + 1, Reason: reason})
-				continue
+				allow(i, reason)
+			} else {
+				hit(i, nil)
 			}
-			fd := base
-			fd.File, fd.Line = f, i+1
-			fd.Message = "hs:allow " + l.ID + " needs a reason"
-			out = append(out, fd)
 			continue
 		}
 		for _, loc := range locs {
-			fd := base
-			fd.File, fd.Line, fd.EndLine = f, i+1, i+1
-			fd.Column = len([]rune(ln[:loc[0]])) + 1
-			fd.EndColumn = len([]rune(ln[:loc[1]])) + 1
-			fd.Match = ln[loc[0]:loc[1]]
-			for j := i - 1; j <= i+1; j++ {
-				if j >= 0 && j < len(src) {
-					fd.frame = append(fd.frame, src[j])
-				} else {
-					fd.frame = append(fd.frame, "\x00")
-				}
-			}
-			out = append(out, fd)
+			hit(i, loc)
 		}
 	}
-	return out
+}
+
+// lineFinding is base's finding at line i of src: a match at loc, its text and frame from line, or
+// with loc nil an hs:allow that needs a reason.
+func lineFinding(base Finding, id string, src []string, i int, loc []int, line func(j int) string) Finding {
+	fd := base
+	fd.Line = i + 1
+	if loc == nil {
+		fd.Message = "hs:allow " + id + " needs a reason"
+		return fd
+	}
+	ln := src[i]
+	fd.EndLine = i + 1
+	fd.Column = len([]rune(ln[:loc[0]])) + 1
+	fd.EndColumn = len([]rune(ln[:loc[1]])) + 1
+	fd.Match = line(i)[loc[0]:loc[1]]
+	for j := i - 1; j <= i+1; j++ {
+		if j >= 0 && j < len(src) {
+			fd.frame = append(fd.frame, line(j))
+		} else {
+			fd.frame = append(fd.frame, "\x00")
+		}
+	}
+	return fd
 }
 
 // allowedAt finds "hs:allow <id> <reason>" on line i or the line above.
@@ -474,7 +973,6 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 
 	scope, scopeWord := "changed", "changed files"
 	var files []string
-	missing := "" // --staged: the first file read whose object is not in this clone
 	switch {
 	case f.has("staged"):
 		scope, scopeWord = "staged", "staged files"
@@ -499,7 +997,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			return nil, gitListErr(err)
 		}
 		defer t.Close()
-		cr.tree = missingTree{t, &missing}
+		cr.tree = t
 	case f.has("all"):
 		scope, scopeWord = "all", "files"
 		out, err := git(r.Root, "ls-files", "-z")
@@ -584,10 +1082,15 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		}
 		cr.run(l)
 	}
+	herr = cr.finish()
 	stop()
+	if herr != nil {
+		return nil, herr
+	}
 	if cr.readErr != nil {
-		if missing != "" && errors.Is(cr.readErr, errObjectMissing) {
-			return nil, stagedMissing(visible(missing))
+		var fe *fileReadErr
+		if cr.staged && errors.As(cr.readErr, &fe) && errors.Is(fe.err, errObjectMissing) {
+			return nil, stagedMissing(visible(fe.path))
 		}
 		return nil, internalErr(cr.readErr)
 	}
@@ -619,7 +1122,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 
 	data := map[string]any{"scope": scope, "lessons_checked": cr.lessonsOK, "files_checked": len(files),
 		"duration_ms": elapsed.Milliseconds(), "repeats": nonNil(cr.findings), "skipped": nonNil(append(cr.skipped, cr.cantRun...)),
-		"allowed": nonNil(cr.allowed), "skipped_files": nonNil(cr.skips)}
+		"allowed": nonNil(cr.allowed), "skipped_files": nonNil(cr.skips), "repeats_not_shown": cr.notShown}
 
 	for _, s := range cr.untrusted {
 		fix := "Read it, then run it once: hs lessons verify " + s.Lesson
@@ -639,6 +1142,9 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	}
 	if format != "github" {
 		printFindings(g.ui, cr.findings)
+		if cr.notShown > 0 {
+			g.ui.Result("%s", notShownLine(cr.notShown))
+		}
 	}
 
 	var herr2 *HSError
@@ -657,11 +1163,15 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			summaryNotes = append(summaryNotes, e.Message)
 		}
 	}
+	if cr.notShown > 0 {
+		summaryNotes = append(summaryNotes, notShownLine(cr.notShown))
+	}
 	if ci {
 		writeStepSummary(cr.findings, stats0(cr, files, scopeWord, start), summaryNotes...)
 	}
 	stats := stats0(cr, files, scopeWord, start)
-	if len(cr.findings) > 0 {
+	repeats := len(cr.findings) + cr.notShown // the result line counts the ones not shown too
+	if repeats > 0 {
 		nfiles := map[string]bool{}
 		grep := false
 		for _, fd := range cr.findings {
@@ -672,7 +1182,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		if cr.staged && os.Getenv("GIT_INDEX_FILE") != "" {
 			where = " · commit stopped" // running inside git commit
 		}
-		g.ui.Result("%s%s · %s", plural(len(cr.findings), "repeat", "repeats"), where, stats)
+		g.ui.Result("%s%s · %s", plural(repeats, "repeat", "repeats"), where, stats)
 		if grep && os.Getenv("GIT_INDEX_FILE") != "" {
 			g.ui.Hint("Fix it and commit again, or allow this line: // hs:allow %s <reason>", firstGrep(cr.findings))
 		} else if grep {
@@ -688,7 +1198,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	if skipErr != nil {
 		return data, skipErr
 	}
-	if len(cr.findings) > 0 {
+	if repeats > 0 {
 		return data, &HSError{Exit: 1, Code: "", Message: ""}
 	}
 	if !g.ui.quiet {

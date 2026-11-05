@@ -1088,6 +1088,11 @@ func (w *walk) read(max int64) ([]byte, error) {
 		return nil, err
 	}
 	defer syscall.Close(fd)
+	return w.readOpen(fd, max)
+}
+
+// readOpen reads fd, the result openFile opened, of at most max bytes.
+func (w *walk) readOpen(fd int, max int64) ([]byte, error) {
 	b, err := io.ReadAll(&fileReader{fd: fd, left: max + 1})
 	if err != nil {
 		return nil, w.refuse(reasonOpen(err))
@@ -1155,6 +1160,37 @@ func (d *repoDir) readIn(rel string, max int64, rule linkRule) ([]byte, error) {
 	}
 	defer w.close()
 	return w.read(max)
+}
+
+// readCheck reads rel for a check as readIn does with checkRead, links followed inside the repo and
+// a path into .hindsight missing, but first hands open the file's key: the device and inode of the
+// walk's last fstatat. When open says no, nothing is opened and the data is nil. Once the file is
+// open and still the one the walk found, size sees its size at the open and can refuse the read
+// with its error.
+func (d *repoDir) readCheck(rel string, max int64, open func(id fileID) bool, size func(n int64) error) ([]byte, error) {
+	if max < 0 {
+		return nil, &fileRefused{rel, reasonOpen(syscall.EINVAL)} // every read has a limit
+	}
+	w, err := d.walkIn(rel, checkRead, walkOpts{})
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	if err := w.regular(max); err != nil {
+		return nil, err
+	}
+	if !open(idOf(&w.st)) {
+		return nil, nil
+	}
+	fd, err := w.openFile(syscall.O_RDONLY, max)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(fd)
+	if err := size(w.st.Size); err != nil {
+		return nil, err
+	}
+	return w.readOpen(fd, max)
 }
 
 // openIn streams a state file up to its size at the open, at most 64 MB: lines appended later are not read.

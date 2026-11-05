@@ -173,9 +173,11 @@ func gitSizeErr(name string, limit int) *HSError {
 	return gitStopped(name, "git output passed "+sizeText(limit))
 }
 
-// sizeText is n bytes in the largest whole unit: 64 MB, 64 KB, 1000 bytes.
+// sizeText is n bytes in the largest whole unit: 4 GB, 64 MB, 64 KB, 1000 bytes.
 func sizeText(n int) string {
 	switch {
+	case n >= 1<<30 && n%(1<<30) == 0:
+		return fmt.Sprintf("%d GB", n>>30)
 	case n >= 1<<20 && n%(1<<20) == 0:
 		return fmt.Sprintf("%d MB", n>>20)
 	case n >= 1<<10 && n%(1<<10) == 0:
@@ -685,7 +687,7 @@ var gitOptions = map[string][]string{
 	"log":          {"-1", "--reverse", "--no-merges", "--format=%s", "--format=%H", "--since=*", "--author=*"},
 	"symbolic-ref": {"--quiet"},
 	"config":       {"--get", "--get-all", "--get-regexp", "--list", "-z", "--show-scope", "--show-origin", "--includes"},
-	"cat-file":     {"--batch"},
+	"cat-file":     {"--batch", "--batch-check"},
 	"check-ignore": {"-q"},
 	"version":      nil,
 }
@@ -749,9 +751,13 @@ func gitAllowed(args []string) error {
 		if modes != 1 || len(plain) != keys || dashdash || keys == 1 && args[len(args)-1] != plain[0] {
 			bad = "config takes --list, or one of --get, --get-all, --get-regexp, then one key"
 		}
-	case "cat-file", "version":
-		if !slices.Equal(args[1:], opts) {
-			bad = sub + " takes only " + strings.Join(opts, " ")
+	case "cat-file":
+		if len(args) != 2 || !slices.Contains(opts, args[1]) {
+			bad = "cat-file takes only --batch or --batch-check"
+		}
+	case "version":
+		if len(args) != 1 {
+			bad = "version takes no arguments"
 		}
 	}
 	if bad != "" {
@@ -1016,9 +1022,10 @@ func cleanStderr(b []byte) string {
 
 var fullObjectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// gitBatch is one long-lived `git cat-file --batch`. It lives until its deadline: 60 s, or the
-// hook budget in a hook run.
+// gitBatch is one long-lived `git cat-file --batch`, or `--batch-check` for sizes only. It lives
+// until its deadline: 60 s, or the hook budget in a hook run.
 type gitBatch struct {
+	name    string // "git cat-file --batch" or "git cat-file --batch-check"
 	cmd     *exec.Cmd
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -1033,10 +1040,19 @@ type gitBatch struct {
 	waitErr error // Wait's result, once git has stopped: how git ended
 }
 
-// startGitBatchUntil also ends at until (zero: no end of its own), so a fill's reads stop with its writes.
-func startGitBatchUntil(dir string, until time.Time) (*gitBatch, error) {
+// startGitBatchUntil also ends at until (zero: no end of its own), so a fill's reads stop with its
+// writes. opt is cat-file's option: --batch when none is given, --batch-check for sizes (size).
+func startGitBatchUntil(dir string, until time.Time, opt ...string) (*gitBatch, error) {
+	args := append([]string{"cat-file"}, opt...)
+	if len(opt) == 0 {
+		args = append(args, "--batch")
+	}
+	if err := gitAllowed(args); err != nil {
+		return nil, err
+	}
+	name := "git " + strings.Join(args, " ")
 	if !until.IsZero() && !time.Now().Before(until) {
-		return nil, gitTimeErr("git cat-file --batch", true)
+		return nil, gitTimeErr(name, true)
 	}
 	r, err := gitRepoOf(dir)
 	if err != nil {
@@ -1055,14 +1071,13 @@ func startGitBatchUntil(dir string, until time.Time) (*gitBatch, error) {
 	}
 	deadline, wait, err := gitDeadline(true)
 	if err != nil {
-		return nil, fmt.Errorf("git cat-file --batch: %v", err)
+		return nil, fmt.Errorf("%s: %v", name, err)
 	}
 	if !until.IsZero() && until.Before(deadline) {
 		deadline = until
 	}
-	args := []string{"cat-file", "--batch"}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	b := &gitBatch{ctx: ctx, cancel: cancel, errb: &capBuffer{max: gitErrCap}, pin: r}
+	b := &gitBatch{name: name, ctx: ctx, cancel: cancel, errb: &capBuffer{max: gitErrCap}, pin: r}
 	b.cmd = gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, &r, gitIndexPath(r), append(gitConfig(args), rc.off...)), wait)
 	b.cmd.Stderr = b.errb
 	if b.in, err = b.cmd.StdinPipe(); err == nil {
@@ -1081,9 +1096,9 @@ func startGitBatchUntil(dir string, until time.Time) (*gitBatch, error) {
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, strikeGit(gitTimeErr("git cat-file --batch", true)) // the deadline passed after the check above
+			return nil, strikeGit(gitTimeErr(name, true)) // the deadline passed after the check above
 		}
-		return nil, fmt.Errorf("git cat-file --batch: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	b.watch = watchMemory(b.cmd.Process)
 	if gitStarted != nil {
@@ -1099,41 +1114,21 @@ var errObjectTooBig = errors.New("too big to read")
 // errObjectMissing (git answered "<id> missing") is not os.ErrNotExist, so no check takes a missing blob for a deleted file.
 var errObjectMissing = errors.New("not in this clone")
 
+// batchReadSeam is a test seam: called with each object the batch reader is asked for.
+var batchReadSeam func(obj string)
+
 // read sends one full hex object id and returns that object. One over gitOutCap is not read
 // (errObjectTooBig). When the stream fails because the memory guard killed git or the deadline
 // passed, it returns that error.
 func (b *gitBatch) read(obj string) ([]byte, error) {
-	if !fullObjectID.MatchString(obj) {
-		return nil, fmt.Errorf("git cat-file --batch: \"%s\" is not a full object id", obj)
+	if hstestBuild && batchReadSeam != nil {
+		batchReadSeam(obj)
 	}
-	if _, err := io.WriteString(b.in, obj+"\n"); err != nil {
-		return nil, b.fail(obj, err)
-	}
-	header, err := b.out.ReadString('\n')
+	size, err := b.ask(obj)
 	if err != nil {
-		return nil, b.fail(obj, err)
+		return nil, err
 	}
-	f := strings.Fields(header)
-	if len(f) == 2 && f[1] == "missing" {
-		if f[0] == obj {
-			return nil, fmt.Errorf("cat-file: %s: %w", obj, errObjectMissing)
-		}
-		b.broken = true // an answer for another object: the stream is out of step
-		b.cancel()
-		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
-	}
-	if len(f) != 3 || f[0] != obj {
-		b.broken = true // not obj's answer: the stream is out of step, and the bytes that follow are another object's
-		b.cancel()      // nobody reads what git still writes
-		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
-	}
-	size, err := strconv.Atoi(f[2])
-	if err != nil || size < 0 {
-		b.broken = true
-		b.cancel()
-		return nil, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
-	}
-	if size > gitOutCap {
+	if size > int64(gitOutCap) {
 		b.broken = true
 		b.cancel() // git is writing an object nobody reads: stop it
 		return nil, fmt.Errorf("%s is over %s: %w", obj, sizeText(gitOutCap), errObjectTooBig)
@@ -1143,6 +1138,43 @@ func (b *gitBatch) read(obj string) ([]byte, error) {
 		return nil, b.fail(obj, err)
 	}
 	return buf[:size], nil
+}
+
+// ask sends one full hex object id and reads git's header for it: the object's size, or
+// errObjectMissing. A --batch-check process answers no more; an answer for another object puts the
+// stream out of step (broken).
+func (b *gitBatch) ask(obj string) (int64, error) {
+	if !fullObjectID.MatchString(obj) {
+		return 0, fmt.Errorf("%s: \"%s\" is not a full object id", b.name, obj)
+	}
+	if _, err := io.WriteString(b.in, obj+"\n"); err != nil {
+		return 0, b.fail(obj, err)
+	}
+	header, err := b.out.ReadString('\n')
+	if err != nil {
+		return 0, b.fail(obj, err)
+	}
+	f := strings.Fields(header)
+	if len(f) == 2 && f[1] == "missing" {
+		if f[0] == obj {
+			return 0, fmt.Errorf("cat-file: %s: %w", obj, errObjectMissing)
+		}
+		b.broken = true // an answer for another object: the stream is out of step
+		b.cancel()
+		return 0, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
+	}
+	if len(f) != 3 || f[0] != obj {
+		b.broken = true // not obj's answer: the stream is out of step, and the bytes that follow are another object's
+		b.cancel()      // nobody reads what git still writes
+		return 0, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
+	}
+	size, err := strconv.ParseInt(f[2], 10, 64)
+	if err != nil || size < 0 {
+		b.broken = true
+		b.cancel()
+		return 0, fmt.Errorf("cat-file: %s", strings.TrimSpace(header))
+	}
+	return size, nil
 }
 
 // fail ends a stream that is out of step, and returns the memory guard's error when it killed
@@ -1155,10 +1187,10 @@ func (b *gitBatch) fail(obj string, err error) error {
 		return kerr
 	}
 	if errors.Is(b.ctx.Err(), context.DeadlineExceeded) {
-		return strikeGit(gitTimeErr("git cat-file --batch", true))
+		return strikeGit(gitTimeErr(b.name, true))
 	}
 	herr := &HSError{Code: "HS002", Exit: 3, Message: "git stopped halfway through a file in this repo",
-		Why: visible(strings.TrimSpace("git cat-file --batch: " + err.Error() + " " + cleanStderr(b.errb.bytes()))),
+		Why: visible(strings.TrimSpace(b.name + ": " + err.Error() + " " + cleanStderr(b.errb.bytes()))),
 		Fix: []string{"Look for a broken object with git fsck, or try again"}}
 	var ee *exec.ExitError
 	if errors.As(b.waitErr, &ee) {
@@ -1169,7 +1201,7 @@ func (b *gitBatch) fail(obj string, err error) error {
 	stderr := string(b.errb.bytes())
 	// inflate's "out of memory" or malloc's "Out of memory" is this machine's, not the object's, whatever else git printed
 	if strings.Contains(strings.ToLower(stderr), "out of memory") {
-		return replayErr(errors.New(strings.TrimSpace("git cat-file --batch: " + err.Error() + " " + cleanStderr(b.errb.bytes()))))
+		return replayErr(errors.New(strings.TrimSpace(b.name + ": " + err.Error() + " " + cleanStderr(b.errb.bytes()))))
 	}
 	// a bad checksum or a cut stream, in a loose object or a pack: git's own words for an object it cannot read back
 	if strings.Contains(stderr, "inflate: data stream error") || strings.Contains(stderr, "is corrupt") || strings.Contains(stderr, "unable to stream") {
@@ -1200,7 +1232,7 @@ func (b *gitBatch) stop() error {
 			gitCancelKill.Store(true)
 		}
 		b.cancel()
-		b.killErr = b.watch.killErr(b.cmd.ProcessState, &b.pin, "git cat-file --batch")
+		b.killErr = b.watch.killErr(b.cmd.ProcessState, &b.pin, b.name)
 	}
 	return b.killErr
 }

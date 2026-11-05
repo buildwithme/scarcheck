@@ -36,15 +36,26 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippe
 	}
 	defer tree.Close()
 	files, _ := tree.Files()
-	missing := ""
-	cr := &checkRun{tree: missingTree{tree, &missing}, files: files, timeout: time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond}
+	cr := &checkRun{tree: tree, files: files, timeout: time.Duration(r.Cfg.Check.TimeoutMS) * time.Millisecond}
+	parts := make([]*part, len(checks))
+	for i, c := range checks {
+		if c.Kind() != "block-command" {
+			parts[i] = cr.add(l, c)
+		}
+	}
+	// One pass reads each blob once for every grep check; the checks' results and errors then come
+	// in their order, as each command runs in its own fill.
+	if herr := cr.pass(); herr != nil {
+		return nil, nil, nil, herr
+	}
 	var out []Finding
 	var skips []fillSkips
-	for _, c := range checks {
-		if c.Kind() == "block-command" {
+	for i, c := range checks {
+		p := parts[i]
+		switch {
+		case p == nil:
 			continue
-		}
-		if c.Kind() == "command" {
+		case c.Kind() == "command":
 			f, err := fillTree(r.Root, rev)
 			if err != nil {
 				return nil, nil, nil, replayErr(err)
@@ -57,20 +68,21 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippe
 				return nil, nil, nil, err
 			}
 			skips = append(skips, f.skips)
-			out = append(out, fs...)
-			continue
-		}
-		fs, err := evalCheck(c, l, cr)
-		if err != nil {
+			cr.keep(p, fs)
+		case p.err != nil:
+			var fe *fileReadErr
 			switch {
-			case missing != "" && errors.Is(err, errObjectMissing):
-				return nil, nil, nil, fillMissing(visible(missing))
-			case errors.Is(err, errTreeRead):
-				return failed(err, replayErr(err)) // git failed reading the commit, not the check's tool
+			case errors.As(p.err, &fe) && errors.Is(fe.err, errObjectMissing):
+				return nil, nil, nil, fillMissing(visible(fe.path))
+			case errors.Is(p.err, errTreeRead):
+				return failed(p.err, replayErr(p.err)) // git failed reading the commit, not the check's tool
 			}
-			return nil, nil, nil, err
+			return nil, nil, nil, p.err
 		}
-		out = append(out, fs...)
+		out = append(out, p.findings...)
+		for _, s := range p.skips {
+			cr.skip(s.Path, s.Reason)
+		}
 	}
 	return out, cr.skips, skippedOf(skips), nil
 }
@@ -85,20 +97,6 @@ func listErr(err error) *HSError {
 		}
 	}
 	return e
-}
-
-// missingTree remembers the first file the clone does not have, so a replay's grep names it in HS012.
-type missingTree struct {
-	Tree
-	missing *string
-}
-
-func (t missingTree) Read(p string) ([]byte, error) {
-	b, err := t.Tree.Read(p)
-	if errors.Is(err, errObjectMissing) && *t.missing == "" {
-		*t.missing = p
-	}
-	return b, err
 }
 
 // replayErr is a fill's error as it is; any other error is a git failure no fill rule sorts,
