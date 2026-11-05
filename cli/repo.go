@@ -904,9 +904,9 @@ const maxTreeLink = readlinkSize - 2
 
 // resolve is the entry p names, its link entries followed by the inRepoLinks rules against every
 // entry of the tree: relative targets only, .. from the link's folder and never above the top, at
-// most 40 links, no part like .git. A path whose first part is exactly .hindsight, a folder, a
-// submodule or no entry at all is not a file (os.ErrNotExist or EISDIR, which a check does not
-// count); every other refusal is a fileRefused, which it counts.
+// most 40 links, no part like .git. A folder, a submodule or no entry at all is not a file
+// (os.ErrNotExist or EISDIR, which a check does not count), and a path whose first part is exactly
+// .hindsight is errIntoHS, missing too; every other refusal is a fileRefused, which it counts.
 func (o *objTree) resolve(p string) (int, error) {
 	refuse := func(reason string) (int, error) { return 0, &fileRefused{p, reason} }
 	q := strings.Split(p, "/")
@@ -938,7 +938,7 @@ func (o *objTree) resolve(p string) (int, error) {
 			return refuse(reasonGit)
 		}
 		if len(done) == 0 && part == ".hindsight" {
-			return 0, os.ErrNotExist // hs's own folder: skipped, as the work tree skips it
+			return 0, errIntoHS // hs's own folder, as the work tree's walk gives it
 		}
 		cur := path.Join(path.Join(done...), part)
 		i, ok := o.find(cur)

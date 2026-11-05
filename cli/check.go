@@ -134,6 +134,28 @@ var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".curso
 
 func skipPath(p string) bool { return strings.HasPrefix(p, ".hindsight/") }
 
+// ownFile: one of Hindsight's own files, which no check reads or counts: a managed file, or in
+// .hindsight its ignore file, its config, a lesson file, and what state and cache hold.
+func ownFile(p string) bool {
+	switch rest, hs := strings.CutPrefix(p, ".hindsight/"); {
+	case !hs:
+		return managedFiles[p]
+	case rest == ".gitignore", rest == "config.toml", rest == "config.local.toml", rest == "lessons/.gitkeep",
+		strings.HasPrefix(rest, "state/"), strings.HasPrefix(rest, "cache/"):
+		return true
+	}
+	lesson, _ := path.Match(".hindsight/lessons/L-*.md", p)
+	return lesson
+}
+
+// The reasons a grep check counts a file that its paths name and that it does not read, besides
+// the file layer's reasonHS (a link into .hindsight). A check with no paths skips the three
+// without a count.
+const (
+	reasonBinary = "is a binary file"
+	reasonInHS   = "is in .hindsight"
+)
+
 // run queues every code check of a lesson as the run's next parts; finish runs them.
 func (cr *checkRun) run(l *Lesson) {
 	if cr.allowEnv[l.ID] {
@@ -356,6 +378,7 @@ type contentKey struct {
 type keyRead struct {
 	ran     []keyRun
 	counted bool  // its size is in the read cap's sum (the work tree)
+	binary  bool  // it holds a NUL byte, so no part greps it
 	err     error // its read from a tree failed, not as a skip: a part that needs it again fails so
 }
 
@@ -429,6 +452,10 @@ func (cr *checkRun) pass() *HSError {
 		if need = cr.needs(f, need[:0]); len(need) == 0 {
 			continue
 		}
+		if skipPath(f) {
+			cr.take(f, need, nil, nil, &fileRefused{f, reasonInHS}) // counted unread
+			continue
+		}
 		var kr *keyRead
 		var data []byte
 		err := derr
@@ -446,14 +473,16 @@ func (cr *checkRun) pass() *HSError {
 	return nil
 }
 
-// needs appends to need the grep parts that read f, by index: not a file in .hindsight, not a
-// managed file, in the part's paths if it has any, and with no error yet.
+// needs appends to need the grep parts that read f, by index: in the part's paths if it has any,
+// and with no error yet. No part reads one of Hindsight's own files, and another file in
+// .hindsight is needed only by the parts whose paths name it, which count it unread.
 func (cr *checkRun) needs(f string, need []int) []int {
-	if skipPath(f) || managedFiles[f] {
+	if ownFile(f) {
 		return need
 	}
+	hs := skipPath(f)
 	for i, p := range cr.parts {
-		if p.re != nil && p.err == nil && (len(p.c.Paths) == 0 || matchAny(p.c.Paths, f)) {
+		if p.re != nil && p.err == nil && (len(p.c.Paths) == 0 && !hs || matchAny(p.c.Paths, f)) {
 			need = append(need, i)
 		}
 	}
@@ -482,7 +511,7 @@ func (cr *checkRun) treeKeys(o *objTree) (*treeKeys, error) {
 	for i, f := range cr.files {
 		tk.obj[i] = -1
 		e, ok := o.find(f)
-		if need = cr.needs(f, need[:0]); len(need) == 0 || !ok || o.ents[e].mode == modeSubmodule {
+		if need = cr.needs(f, need[:0]); len(need) == 0 || skipPath(f) || !ok || o.ents[e].mode == modeSubmodule {
 			continue
 		}
 		id := o.ents[e].id
@@ -501,7 +530,7 @@ func (cr *checkRun) treeKeys(o *objTree) (*treeKeys, error) {
 	o.onLink = count
 	defer func() { o.onLink = nil }()
 	for i, f := range cr.files {
-		if need = cr.needs(f, need[:0]); len(need) == 0 || tk.err[i] != nil {
+		if need = cr.needs(f, need[:0]); len(need) == 0 || skipPath(f) || tk.err[i] != nil {
 			continue
 		}
 		e, err := o.resolve(f)
@@ -589,54 +618,72 @@ func (cr *checkRun) readWork(d *repoDir, f string, keys map[contentKey]*keyRead,
 }
 
 // take gives the parts in need path f's results: what earlier reads of its content (kr) found for
-// a part, and for the others a grep of data, or err.
+// a part, and for the others a grep of data, or err. No part greps a binary content, and the parts
+// with paths count f as skipped.
 func (cr *checkRun) take(f string, need []int, kr *keyRead, data []byte, err error) {
 	var src []string
 	var lines map[int]string // the lines of data kept findings hold, copied out of it
-	binary := bytes.IndexByte(data, 0) >= 0
+	if err == nil && bytes.IndexByte(data, 0) >= 0 {
+		kr.binary = true
+	}
 	listed := false // f is in a part's skips
 	for _, i := range need {
 		p := cr.parts[i]
+		var g *keyGrep
+		ran := false
 		if kr != nil {
-			if g, ok := kr.result(i); ok {
-				cr.give(p, g, f)
-				continue
-			}
+			g, ran = kr.result(i)
 		}
-		if err != nil {
+		switch {
+		case ran:
+			cr.give(p, g, f)
+		case err != nil:
 			listed = cr.fail(p, f, err, listed)
 			continue
-		}
-		var g *keyGrep
-		if !binary {
-			if src == nil {
-				src, lines = srcLines(data), map[int]string{}
+		default:
+			if !kr.binary {
+				if src == nil {
+					src, lines = srcLines(data), map[int]string{}
+				}
+				g = cr.grepKey(p, f, src, lines)
 			}
-			g = cr.grepKey(p, f, src, lines)
+			kr.ran = append(kr.ran, keyRun{i, g})
 		}
-		kr.ran = append(kr.ran, keyRun{i, g})
+		if kr.binary && len(p.c.Paths) > 0 {
+			listed = cr.unread(p, f, reasonBinary, listed)
+		}
 	}
 }
 
 // fail gives part p path f's read error: nothing for a deleted file or a folder (a submodule, a
-// nested repo), a counted skip for one the layer refused or over the per-file cap, and else the
-// error that fails the run. listed says an earlier part has f in its skips, which counts f for
-// the run (checkRun.skip takes the first in part order); it returns whether a part has it now.
+// nested repo), or for a link into .hindsight unless p's paths name it; a counted skip for that
+// link, for one the layer refused or over the per-file cap; and else the error that fails the run.
+// listed says an earlier part has f in its skips, which counts f for the run (checkRun.skip takes
+// the first in part order); it returns whether a part has it now.
 func (cr *checkRun) fail(p *part, f string, err error, listed bool) bool {
+	if errors.Is(err, errIntoHS) && len(p.c.Paths) > 0 {
+		return cr.unread(p, f, reasonHS, listed)
+	}
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EISDIR) {
 		return listed
 	}
 	if reason, ok := skipReason(err); ok {
-		if cr.skippedCap.room(0) {
-			p.skipped = append(p.skipped, Skipped{p.l.ID, p.c.Kind(), f + " " + reason + ", so it was not read"})
-		}
-		if !listed {
-			p.skips = append(p.skips, skippedFile{f, reason})
-		}
-		return true
+		return cr.unread(p, f, reason, listed)
 	}
 	p.err = &fileReadErr{f, err}
 	return listed
+}
+
+// unread counts f as a file part p did not read, for reason: in p's skipped entries, and in its
+// skips unless listed (as in fail). It returns true.
+func (cr *checkRun) unread(p *part, f, reason string, listed bool) bool {
+	if cr.skippedCap.room(0) {
+		p.skipped = append(p.skipped, Skipped{p.l.ID, p.c.Kind(), f + " " + reason + ", so it was not read"})
+	}
+	if !listed {
+		p.skips = append(p.skips, skippedFile{f, reason})
+	}
+	return true
 }
 
 // grepKey runs grep part p on src, the lines of one content read for path f. What it finds goes to
@@ -1372,7 +1419,7 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		line := skipLine(cr.skips)
 		if ci && !f.has("allow-skip") {
 			skipErr = &HSError{Code: "HS016", Exit: 1, Message: plural(len(cr.skips), "file", "files") + " could not be checked", Why: line,
-				Fix: []string{"Make them regular files inside the repo, or allow skips: --allow-skip"}}
+				Fix: skipFix(cr.skips)}
 			summaryNotes = append(summaryNotes, "Failed: "+line)
 		} else {
 			g.ui.Warn(line, "")
@@ -1549,6 +1596,23 @@ var skipCauses = map[string]string{reasonNotRegular: "not a regular file", reaso
 	reasonLeaves: "a link out of the repo", reasonBadLink: "a link hs cannot read", reasonGit: "into the repo's git folder",
 	reasonHS: "a link into .hindsight", reasonTooMany: "too many parts or links"}
 
+// pathSkips are the reasons a check counts a file only because a lesson's paths name it.
+var pathSkips = []string{reasonBinary, reasonInHS, reasonHS}
+
+// skipFix is HS016's Fix for skips: one line for the files the layer refused or found too big, one
+// for the files a lesson's paths name.
+func skipFix(skips []skippedFile) []string {
+	var fix []string
+	named := func(s skippedFile) bool { return slices.Contains(pathSkips, s.Reason) }
+	if slices.ContainsFunc(skips, func(s skippedFile) bool { return !named(s) }) {
+		fix = append(fix, "Make them regular files inside the repo, or allow skips: --allow-skip")
+	}
+	if slices.ContainsFunc(skips, named) {
+		fix = append(fix, "Narrow the paths of the lessons that name them, or allow skips: --allow-skip")
+	}
+	return fix
+}
+
 func skipCause(reason string) string {
 	if c, ok := skipCauses[reason]; ok {
 		return c
@@ -1577,8 +1641,13 @@ func skipLine(skips []skippedFile) string {
 // warnSkippedFile is hs learn's and hs lessons verify's line for a file a replay's check did not read.
 func warnSkippedFile(u *UI, s skippedFile) {
 	why := "Hindsight reads only regular files inside the repo, links followed inside it; this one was skipped."
-	if strings.HasPrefix(s.Reason, "is over ") {
+	switch {
+	case strings.HasPrefix(s.Reason, "is over "):
 		why = "Hindsight reads files up to " + sizeText(gitOutCap) + "; a bigger one is skipped, like a binary file."
+	case s.Reason == reasonBinary:
+		why = "Hindsight checks text files only; this one holds a NUL byte, and the lesson's paths name it."
+	case s.Reason == reasonInHS:
+		why = "Hindsight does not check files in .hindsight; the lesson's paths name this one."
 	}
 	u.Warn(visible(s.Path)+" was not checked: it "+visible(s.Reason), why)
 }

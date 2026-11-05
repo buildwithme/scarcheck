@@ -25,7 +25,7 @@ type linkRule int
 const (
 	noLinks     linkRule = iota // a link at any part is refused
 	inRepoLinks                 // a relative link that stays in the repo is followed
-	checkRead                   // inRepoLinks, and a path into .hindsight is skipped without a count
+	checkRead                   // inRepoLinks, and a path into .hindsight is missing (errIntoHS)
 )
 
 // fileRefused is a repo file the layer will not read or write, and why.
@@ -54,6 +54,10 @@ var errSwapped = errors.New(reasonSwapped)
 
 // errManyNames: a folder listed holds more than maxNames entries, and the rest were not read.
 var errManyNames = errors.New(reasonManyNames)
+
+// errIntoHS: a check read's path leads into .hindsight, through a link. Every reader takes it as
+// missing (fs.ErrNotExist); a check counts it, with reasonHS, for a lesson whose paths name the path.
+var errIntoHS = fmt.Errorf("%s: %w", reasonHS, fs.ErrNotExist)
 
 func reasonOver(max int64) string { return "is over " + sizeText(int(max)) }
 
@@ -934,13 +938,13 @@ func (w *walk) isHS(id fileID) bool {
 	return w.fromTop && len(w.stack) == 1 && statAt(w.t.fd, ".hindsight", &st) == nil && idOf(&st) == id
 }
 
-// intoHS is the rule for a walk that enters .hindsight; a check skips it without a count, as missing.
+// intoHS is the rule for a walk that enters .hindsight; a check read takes it as missing (errIntoHS).
 func (w *walk) intoHS(s step) error {
 	switch {
 	case s.hooks || w.rule == noLinks:
 		return nil
 	case w.rule == checkRead && w.fromTop && len(w.stack) == 1:
-		return notExist(w.rel)
+		return &fs.PathError{Op: "open", Path: w.rel, Err: errIntoHS}
 	}
 	return w.refuse(reasonHS)
 }
