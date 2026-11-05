@@ -862,16 +862,16 @@ func TestWorkspaceCheckParentWalk(t *testing.T) {
 	}
 }
 
-// The Linux walk reads each step's short name and parent from /proc/<pid>/stat. A readable parent
-// 0 (a docker exec shell, whose parent is outside the pid namespace) is no parent, so the walk
-// ends there with no agent, as at pid 1; only a stat that cannot be read counts as an agent.
+// The Linux walk reads each step's short name and parent from /proc/<pid>/stat. A stat that cannot
+// be read, or a parent 0 (a docker exec shell, whose parent is outside the pid namespace), counts
+// as an agent.
 func TestWorkspaceCheckAgentProcStat(t *testing.T) {
 	for _, c := range []struct {
 		stat, name string
 		ppid       int
 		ok         bool
 	}{
-		{"42 (bash) S 0 42 42 34816 42 4194560\n", "bash", 0, true},
+		{"42 (bash) S 0 42 42 34816 42 4194560\n", "", 0, false},
 		{"7 (a (b) c) S 3 7 7 0 -1\n", "a (b) c", 3, true},
 		{"42 () S 1 42\n", "", 0, false},
 		{"42 (bash) S\n", "", 0, false},

@@ -1834,7 +1834,7 @@ const (
 
 // statParent reads the short name and parent of a Linux /proc/<pid>/stat,
 // "<pid> (<comm>) <state> <ppid> ...", where comm may hold blanks and parentheses. ok false: the
-// step cannot be read. A parent 0 is one outside the pid namespace (a docker exec shell).
+// step cannot be read, or its parent is 0.
 func statParent(s string) (name string, ppid int, ok bool) {
 	i, j := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
 	if i < 0 || j < i {
@@ -1844,7 +1844,8 @@ func statParent(s string) (name string, ppid int, ok bool) {
 	if len(f) < 2 || name == "" {
 		return "", 0, false
 	}
-	if ppid, err := strconv.Atoi(f[1]); err == nil && ppid >= 0 {
+	// A parent 0 is outside the pid namespace (docker exec), where an agent may hide: fail closed.
+	if ppid, err := strconv.Atoi(f[1]); err == nil && ppid > 0 {
 		return name, ppid, true
 	}
 	return "", 0, false
