@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -126,20 +127,24 @@ func localOnly(r *Repo) (bool, *HSError) {
 }
 
 // trackedHome is the first path git tracks under .hindsight/ in the work tree at dir, "" for none.
-// It reads the whole index, since a pathspec is literal and so matches case, and counts any first
+// It reads the index listing, since a pathspec is literal and so matches case, and counts any first
 // part a disk could open as .hindsight (likeName): .HINDSIGHT/lessons/L-001.md is read as
-// .hindsight/lessons/L-001.md where the disk ignores case.
+// .hindsight/lessons/L-001.md where the disk ignores case. The listing is streamed and stops at the
+// first such path, so no index is held whole.
 func trackedHome(dir string) (string, error) {
-	out, err := runGit(dir, "ls-files", "-z")
-	if err != nil {
+	found := ""
+	errFound := errors.New("found")
+	err := gitEach(dir, func(rec []byte, cut bool) error {
+		if first, _, _ := bytes.Cut(rec, []byte{'/'}); likeName(string(first), ".hindsight") {
+			found = string(rec)
+			return errFound
+		}
+		return nil
+	}, "ls-files", "-z")
+	if err != nil && !errors.Is(err, errFound) {
 		return "", err
 	}
-	for _, p := range zsplit(string(out)) {
-		if first, _, _ := strings.Cut(p, "/"); likeName(first, ".hindsight") {
-			return p, nil
-		}
-	}
-	return "", nil
+	return found, nil
 }
 
 var blockNameRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)

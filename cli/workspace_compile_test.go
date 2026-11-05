@@ -232,6 +232,37 @@ func TestWorkspaceCompileTrackedLessonOtherCase(t *testing.T) {
 	}
 }
 
+// trackedHome stops its index listing at the first path under .hindsight/: the 5000 entries git
+// lists after the lesson are never handed on, so an index near the entry cap stays under the
+// runner's output cap.
+func TestWorkspaceCompileTrackedHomeStopsEarly(t *testing.T) {
+	if !hstestBuild {
+		t.Skip("the record seam needs -tags hstest")
+	}
+	w := newWCWS(t)
+	pub := filepath.Join(w.ws, "pub")
+	w.f.repo(pub, map[string]string{"CLAUDE.md": "# pub team\n", ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + wcLesson2 + "---\n"})
+	blob := w.f.gitStdin(pub, "", "hash-object", "-w", "--stdin")
+	var info strings.Builder
+	const after = 5000
+	for i := range after {
+		info.WriteString("100644 " + blob + "\tz/" + strconv.Itoa(i) + "\x00")
+	}
+	w.f.gitStdin(pub, info.String(), "update-index", "-z", "--index-info")
+	if n := len(strings.Split(w.f.git(pub, "ls-files"), "\n")); n < after+2 {
+		t.Fatalf("positive control: the index lists %d paths, want at least %d", n, after+2)
+	}
+
+	n := countRecords(t)
+	got, err := trackedHome(pub)
+	if err != nil || got != ".hindsight/lessons/L-001.md" {
+		t.Fatalf("trackedHome = %q, %v; want the lesson", got, err)
+	}
+	if *n < 1 || *n > 10 {
+		t.Errorf("trackedHome read %d records of the listing, want the few up to the lesson", *n)
+	}
+}
+
 // Check 16: two nested repos keep two blocks and each compile replaces only its own; the
 // workspace's own unnamed block stays byte for byte; a hand-edited named block is HS020 for that
 // block only, and the other blocks are still written; --force replaces only the one block.
