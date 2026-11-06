@@ -2237,12 +2237,132 @@ func TestFixCommitAfterMatchesTheEmailExactly(t *testing.T) {
 	if out := f.git(dir, "log", "--format=%H", "--author=a.b@x.com"); !strings.Contains(out, other) {
 		t.Fatal("positive control: plain git log --author=a.b@x.com did not match a+b@x.com")
 	}
-	if got := fixCommitAfter(dir, since, nil); got != "" {
+	if got := fixCommitAfter(dir, since, nil, nil); got != "" {
 		t.Fatalf("the look-alike author's commit %s was taken for the fix", got)
 	}
 	mine := commitAs("a.b@x.com", "c")
-	if got := fixCommitAfter(dir, since, nil); got != short(mine) {
+	if got := fixCommitAfter(dir, since, nil, nil); got != short(mine) {
 		t.Fatalf("got %q, want %s", got, short(mine))
+	}
+	if got := fixCommitAfter(dir, since, nil, map[string]bool{mine: true}); got != "" {
+		t.Fatalf("a commit another session recorded was taken: %s", got)
+	}
+}
+
+// Two sessions share a checkout. A shell commit session B recorded is not session A's fix.
+// A commit on another worktree's branch is not on this HEAD. A commit nobody recorded
+// (the person's terminal) still is. The record stays under .hindsight/state and is not a sync field.
+func TestOtherSessionCommitIsNotTheFix(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"a.js": "a\n"})
+	var out, errb bytes.Buffer
+	if code := run([]string{"-C", dir, "--no-input", "init", "--yes"}, &out, &errb); code != 0 {
+		t.Fatalf("init: %d\n%s%s", code, out.String(), errb.String())
+	}
+	hookCall := func(event, session string) int {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{
+			"session_id": session, "cwd": dir, "hook_event_name": event,
+			"tool_name": "Bash", "tool_input": map[string]string{"command": "git commit -qm fix"},
+		})
+		in := filepath.Join(t.TempDir(), "in.json")
+		putFile(t, in, string(b))
+		stdin, err := os.Open(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stdin.Close()
+		old := os.Stdin
+		os.Stdin = stdin
+		defer func() { os.Stdin = old }()
+		var so, se bytes.Buffer
+		return run([]string{"hook", "claude-code", event}, &so, &se)
+	}
+	time.Sleep(1100 * time.Millisecond) // git log --since is whole seconds
+	since := time.Now()
+	if code := hookCall("pre-tool-use", "session-b"); code != 0 {
+		t.Fatalf("pre B: %d", code)
+	}
+	putFile(t, filepath.Join(dir, "b.js"), "b\n")
+	f.git(dir, "add", "b.js")
+	f.git(dir, "commit", "-qm", "B")
+	bsha := f.git(dir, "rev-parse", "HEAD")
+	if code := hookCall("post-tool-use", "session-b"); code != 0 {
+		t.Fatalf("post B: %d", code)
+	}
+	rel := filepath.Join(dir, ".hindsight", "state", "sessions", "session-b.commits.jsonl")
+	gotb, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(gotb)); got != `"`+bsha+`"` {
+		t.Fatalf("session B's record: %q, want the commit and nothing outside state", got)
+	}
+	r := &Repo{Root: dir}
+	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != "" {
+		t.Fatalf("session A was given session B's commit %s", got)
+	}
+	if got := fixCommitAfter(dir, since, []string{"b.js"}, r.claimedByOthers("session-a")); got != "" {
+		t.Fatalf("session A was given session B's commit via the edited path %s", got)
+	}
+	// Overlapping shell calls: the session that records second does not take the sha already written.
+	if code := hookCall("pre-tool-use", "session-c"); code != 0 || hookCall("pre-tool-use", "session-d") != 0 {
+		t.Fatal("pre C/D")
+	}
+	putFile(t, filepath.Join(dir, "d.js"), "d\n")
+	f.git(dir, "add", "d.js")
+	f.git(dir, "commit", "-qm", "D")
+	if hookCall("post-tool-use", "session-d") != 0 {
+		t.Fatal("post D")
+	}
+	dsha := f.git(dir, "rev-parse", "HEAD")
+	putFile(t, filepath.Join(dir, "e.js"), "e\n")
+	f.git(dir, "add", "e.js")
+	f.git(dir, "commit", "-qm", "C")
+	if hookCall("post-tool-use", "session-c") != 0 {
+		t.Fatal("post C")
+	}
+	csha := f.git(dir, "rev-parse", "HEAD")
+	cb, err := os.ReadFile(filepath.Join(dir, ".hindsight", "state", "sessions", "session-c.commits.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cb), dsha) || !strings.Contains(string(cb), csha) {
+		t.Fatalf("session C recorded %s", cb)
+	}
+	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-c")); got != short(csha) {
+		t.Fatalf("session C's fix: got %q, want %s", got, short(csha))
+	}
+	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-d")); got != short(dsha) {
+		t.Fatalf("session D's fix: got %q, want %s", got, short(dsha))
+	}
+	// The person's own terminal commit, recorded by no session, is still the fix.
+	putFile(t, filepath.Join(dir, "c.js"), "c\n")
+	f.git(dir, "add", "c.js")
+	f.git(dir, "commit", "-qm", "person")
+	mine := f.git(dir, "rev-parse", "HEAD")
+	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != short(mine) {
+		t.Fatalf("an unrecorded commit: got %q, want %s", got, short(mine))
+	}
+	// Another worktree's branch is not this checkout's HEAD.
+	wt := filepath.Join(t.TempDir(), "wt")
+	f.git(dir, "worktree", "add", "-q", "-b", "other", wt)
+	putFile(t, filepath.Join(wt, "w.js"), "w\n")
+	f.git(wt, "add", "w.js")
+	f.git(wt, "commit", "-qm", "other worktree")
+	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != short(mine) {
+		t.Fatalf("after another worktree committed: got %q, want %s", got, short(mine))
+	}
+	// A second repo's commit is not this one's.
+	other := filepath.Join(t.TempDir(), "other-repo")
+	f.repo(other, map[string]string{"z.js": "z\n"})
+	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != short(mine) {
+		t.Fatalf("after another repo committed: got %q, want %s", got, short(mine))
+	}
+	wire, _ := json.Marshal(toWire(&Lesson{Rule: "r", Status: "verified", Checks: []Check{}}, "acme/web"))
+	if bytes.Contains(wire, []byte("session")) || bytes.Contains(wire, []byte("commits")) || bytes.Contains(wire, []byte(bsha)) {
+		t.Fatalf("sync payload grew session data: %s", wire)
 	}
 }
 

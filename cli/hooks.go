@@ -1477,6 +1477,7 @@ type sessionState struct {
 	LastCmd   string   `json:"last_cmd,omitempty"`
 	Suggested bool     `json:"suggested,omitempty"`
 	Blocked   []string `json:"blocked,omitempty"`
+	Head      string   `json:"head,omitempty"` // sha at the start of this session's in-flight shell call; local state only
 }
 
 // allowance is one line of .hindsight/state/allowances.jsonl: either a grant from the human's
@@ -2741,6 +2742,7 @@ func (j *hookJob) preToolUse() int {
 		if code := c.shellGuards(cmd); code != 0 {
 			return code
 		}
+		c.noteHead()
 		return j.closed
 	}
 	paths := h.toolPaths()
@@ -2926,7 +2928,9 @@ func (h *hookCtx) fileAbsent() int {
 
 func (j *hookJob) postToolUse() int {
 	if j.isShell() {
-		j.cwdCtx(true) // a shell tool names no file: the cwd's repo, as pre-tool-use takes it
+		if c := j.cwdCtx(true); c != nil { // a shell tool names no file: the cwd's repo, as pre-tool-use takes it
+			c.noteCommits()
+		}
 		return 0
 	}
 	cs := j.pathCtxs(j.ctx(nil).toolPaths())
@@ -3375,7 +3379,7 @@ func (h *hookCtx) stop() int {
 		return 0
 	}
 	c := open[len(open)-1]
-	sha := fixCommitAfter(h.r.Root, c.At, h.r.touched(c.Session))
+	sha := fixCommitAfter(h.r.Root, c.At, h.r.touched(c.Session), h.r.claimedByOthers(c.Session))
 	if sha == "" {
 		return 0
 	}
@@ -3394,8 +3398,10 @@ func (h *hookCtx) stop() int {
 
 // fixCommitAfter is the first non-merge commit after t that touches files, the files the
 // session edited. Without them (the agent edited through the shell) it is the first commit by
-// this git user, so a teammate's pull is not taken for the fix. Returns "" when there is none.
-func fixCommitAfter(root string, t time.Time, files []string) string {
+// this git user, so a teammate's pull is not taken for the fix. skip holds full shas another
+// session of this checkout recorded while its own shell ran; those are not this session's fix.
+// A commit no session recorded (the person's terminal) stays eligible. Returns "" when there is none.
+func fixCommitAfter(root string, t time.Time, files []string, skip map[string]bool) string {
 	if t.IsZero() || !hasHead(root) {
 		return ""
 	}
@@ -3409,5 +3415,82 @@ func fixCommitAfter(root string, t time.Time, files []string) string {
 	if err != nil || out == "" {
 		return ""
 	}
-	return short(lines(out)[0])
+	for _, sha := range lines(out) {
+		if !skip[sha] {
+			return short(sha)
+		}
+	}
+	return ""
+}
+
+// noteHead remembers HEAD before this session's shell call runs. Local session state only.
+func (h *hookCtx) noteHead() {
+	if h.in.SessionID == "" || h.r == nil {
+		return
+	}
+	sha, err := git(h.r.Root, "rev-parse", "HEAD")
+	if err != nil || sha == "" {
+		return
+	}
+	s := h.loadSession()
+	s.Head = sha
+	h.saveSession(s)
+}
+
+// noteCommits records shas HEAD gained during this session's shell call, in
+// .hindsight/state/sessions/<session>.commits.jsonl. Nothing here is synced.
+func (h *hookCtx) noteCommits() {
+	if h.in.SessionID == "" || h.r == nil {
+		return
+	}
+	s := h.loadSession()
+	old := s.Head
+	if old == "" {
+		return
+	}
+	s.Head = ""
+	h.saveSession(s)
+	now, err := git(h.r.Root, "rev-parse", "HEAD")
+	if err != nil || now == "" || now == old {
+		return
+	}
+	out, err := git(h.r.Root, "log", "--reverse", "--format=%H", old+".."+now)
+	if err != nil || out == "" {
+		return
+	}
+	rel := sessionsDir(h.tree) + "/" + sessionName(h.in.SessionID) + ".commits.jsonl"
+	taken := h.r.claimedByOthers(h.in.SessionID) // a sha another session already recorded stays theirs
+	for _, sha := range lines(out) {
+		if sha != "" && !taken[sha] {
+			appendJSONL(h.r, rel, sha)
+		}
+	}
+}
+
+// claimedByOthers are full shas other sessions of this work tree recorded. This session's
+// own file is not included, and neither is a session in another work tree.
+func (r *Repo) claimedByOthers(session string) map[string]bool {
+	out := map[string]bool{}
+	d, err := r.homeFiles()
+	if err != nil {
+		return out
+	}
+	dir := sessionsDir(worktreeOf(r))
+	ents, err := d.listIn(dir, noLinks)
+	if err != nil {
+		return out
+	}
+	mine := sessionName(session) + ".commits.jsonl"
+	for _, e := range ents {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".commits.jsonl") || name == mine || e.IsDir() {
+			continue
+		}
+		readJSONL(r, dir+"/"+name, func(sha string) {
+			if sha != "" {
+				out[sha] = true
+			}
+		})
+	}
+	return out
 }

@@ -545,7 +545,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 				Fix: []string{sessionFix("cd to that work tree, then ", cand.ID, "")}}
 		}
 		u.Line("%s Correction  %s %s, turn %d: %q", u.sym("●"), agentName(cand.Agent), shortSession(cand.Session), cand.Turn, cand.Text)
-		sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session))
+		sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session), r.claimedByOthers(cand.Session))
 		if sha == "" {
 			dirty, _ := git(r.Root, "status", "--porcelain")
 			why := "Verification compares the commit before the fix with the fix,\nand no commit was made after the correction."
