@@ -748,9 +748,11 @@ func TestRepoConfigRunsNothing(t *testing.T) {
 }
 
 // Filter drivers and config hooks count together against the cap: 256 pass, 257 stop.
+// A system filter (git-lfs on this machine) already uses one of those names.
 func TestTooManyFilterDrivers(t *testing.T) {
 	f := newFixture(t)
-	for _, n := range []int{maxConfigNames, maxConfigNames + 1} {
+	room := maxConfigNames - systemFilterHooks(t)
+	for _, n := range []int{room, room + 1} {
 		dir := filepath.Join(t.TempDir(), "r")
 		f.repo(dir, map[string]string{"a": "a\n"})
 		var b strings.Builder
@@ -767,13 +769,35 @@ func TestTooManyFilterDrivers(t *testing.T) {
 		_, err := runGit(dir, "symbolic-ref", "--quiet", "HEAD") // any call after the first
 		var herr *HSError
 		tooMany := errors.As(err, &herr) && herr.Code == "HS002" && strings.Contains(herr.Message, "too many filter drivers and hooks")
-		if n > maxConfigNames && !tooMany {
+		if n > room && !tooMany {
 			t.Errorf("%d names: want HS002 too many filter drivers and hooks, got %v", n, err)
 		}
-		if n <= maxConfigNames && err != nil {
+		if n <= room && err != nil {
 			t.Errorf("%d names: %v", n, err)
 		}
 	}
+}
+
+// systemFilterHooks counts filter and hook names in the system gitconfig. The runner reads it,
+// so they use up the same cap the repo's own names do.
+func systemFilterHooks(t *testing.T) int {
+	t.Helper()
+	out, err := exec.Command("git", "config", "--system", "--name-only", "--list").Output()
+	if err != nil {
+		return 0
+	}
+	seen := map[string]bool{}
+	for _, key := range strings.Split(string(out), "\n") {
+		sect, rest, ok := strings.Cut(key, ".")
+		if !ok || (sect != "filter" && sect != "hook") {
+			continue
+		}
+		i := strings.LastIndex(rest, ".")
+		if i > 0 {
+			seen[sect+"."+rest[:i]] = true
+		}
+	}
+	return len(seen)
 }
 
 func TestParseRepoConfig(t *testing.T) {
@@ -1969,7 +1993,7 @@ func TestReplayListErrorsAreSorted(t *testing.T) {
 		t.Fatalf("the clone's filter is %q: the clone is not partial", got)
 	}
 	_, se := cr.hs(2, r.learn(`test "$(cat a.txt)" = good`)...)
-	if !strings.Contains(se, "A file of this commit is not in this clone: the commit or its top folder") || !strings.Contains(se, "HS012") ||
+	if (!strings.Contains(se, "A file of this commit is not in this clone: the commit or its top folder") && !strings.Contains(se, "a git object this clone does not hold ")) || !strings.Contains(se, "HS012") ||
 		!strings.Contains(se, "› Re-clone the repo from a source you trust, then hs lessons verify L-001\n") || strings.Contains(se, "Install the tool") {
 		t.Errorf("hs learn in a tree:0 clone: want HS012 with the re-clone Fix:\n%s", se)
 	}

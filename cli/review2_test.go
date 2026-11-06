@@ -308,6 +308,66 @@ func TestPathGuardAndStateSpellings(t *testing.T) {
 
 // --- R-N7, R-N9, R-N10, R-N6: small ones ---
 
+func TestRunsStagedCheck(t *testing.T) {
+	for s, want := range map[string]bool{
+		"#!/bin/sh\nexec hs --no-input --offline check --staged\n": true,
+		"exec hs check --staged --no-input --offline\n":            true,
+		"npx hs check --staged\n":                                  true,
+		"hs check --staged\n":                                      true,
+		"# hs check --staged\n":                                    false,
+		"echo hs check --staged\n":                                 false,
+		"hs check --staged-only\n":                                 false,
+		"hs --offline check\n":                                     false,
+	} {
+		if got := runsStagedCheck(s); got != want {
+			t.Errorf("runsStagedCheck(%q) = %v", s, got)
+		}
+	}
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	hook := filepath.Join(tr.root, ".git", "hooks", "pre-commit")
+	script := "#!/bin/sh\nexec hs --no-input --offline check --staged\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := tr.hs(0, "hooks", "status")
+	on := false
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(ln), "pre-commit") && strings.Contains(ln, " on ") {
+			on = true
+		}
+	}
+	if !on {
+		t.Fatalf("status missed a flagged pre-commit:\n%s", out)
+	}
+	tr.hs(0, "hooks", "install", "pre-commit")
+	if got := tr.read(".git/hooks/pre-commit"); got != script {
+		t.Fatalf("install rewrote a hook that already checks staged files:\n%s", got)
+	}
+}
+
+func TestIgnoredPathAndYAMLAllowHint(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
+	tr.write(".gitignore", "secret.yaml\n")
+	tr.write("secret.yaml", "moment\n")
+	out, errb := tr.hs(0, "check", "secret.yaml")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "ignored by git, not checked") {
+		t.Fatalf("ignored path looked checked:\n%s", all)
+	}
+	tr.write("a.yaml", "moment\n")
+	out, errb = tr.hs(1, "check", "a.yaml")
+	if all := out + errb; !strings.Contains(all, "# hs:allow L-001 <reason>") || strings.Contains(all, "// hs:allow") {
+		t.Fatalf("yaml hint:\n%s", all)
+	}
+	tr.write("a.js", "moment\n")
+	out, errb = tr.hs(1, "check", "a.js")
+	if all := out + errb; !strings.Contains(all, "// hs:allow L-001 <reason>") {
+		t.Fatalf("js hint:\n%s", all)
+	}
+}
+
 func TestHuskyLineDetection(t *testing.T) {
 	for s, want := range map[string]bool{
 		"hs check --staged\n": true, "npx hs check --staged\n": true, "  hs check --staged  \n": true,

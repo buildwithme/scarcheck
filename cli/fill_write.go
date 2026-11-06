@@ -31,6 +31,8 @@ var (
 	badCommit = []string{"error: bogus commit object ", "error: bad tree pointer in commit ", "error: bad parents in commit "}
 	// badName is git finding no object for the name it was given.
 	badName = regexp.MustCompile(`fatal: Not a valid object name (\S+)`)
+	// promisorFetch is git 2.43 (and later, with GIT_NO_LAZY_FETCH) refusing to get an object this clone does not hold.
+	promisorFetch = regexp.MustCompile(`could not fetch ([0-9a-f]{40,64}) from promisor remote`)
 )
 
 // listTree lists the commit's entries with one runner call, ls-tree -r -z -l --full-tree, read as
@@ -91,6 +93,12 @@ func treeListErr(err error) error {
 		e := fillRefused("a path in this commit is deeper than git's core.maxTreeDepth allows")
 		e.Fix = []string{"Find the setting with git config --show-origin core.maxTreeDepth"}
 		return e
+	case code == 128 && has("from promisor remote"):
+		id := ""
+		if d := promisorFetch.FindStringSubmatch(msg); d != nil {
+			id = " " + d[1]
+		}
+		return fillMissing("a git object this clone does not hold" + id)
 	case code == 128 && has("fatal: not a tree object"):
 		// git says the same for a commit this clone lacks and for one whose own tree it lacks (a --filter=tree:0 clone)
 		return fillMissing("the commit or its top folder")

@@ -281,7 +281,7 @@ Usage
   hs hooks install [targets...] [flags]
   hs hooks status
   hs hooks uninstall [targets...]
-  hs hooks test <target> [--command "<cmd>"] [--file <path>]
+  hs hooks test <target>   Not built yet
 
 Targets
   claude-code   .claude/settings.json: SessionStart, UserPromptSubmit,
@@ -301,7 +301,6 @@ Flags
 Examples
   hs hooks install claude-code codex
   hs hooks install ci --dry-run
-  hs hooks test claude-code --command "npm install zod"
 
 Exit codes: 0 ok · 1 could not write safely · 2 usage
 `,

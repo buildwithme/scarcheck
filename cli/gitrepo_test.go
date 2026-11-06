@@ -1255,29 +1255,35 @@ func TestOtherReposAreRefused(t *testing.T) {
 	}
 
 	// A reftable repo whose reftable folder holds links to another reftable repo's tables.
-	reftableRepo := func(name, subject string) string {
-		d := filepath.Join(tmp, name)
-		os.MkdirAll(d, 0o755)
-		f.git(d, "init", "-q", "--ref-format=reftable")
-		f.git(d, "commit", "--allow-empty", "-qm", subject)
-		return d
-	}
-	rtOther := reftableRepo("rt-other", "other reftable repo")
-	rtMine := reftableRepo("rt-mine", "mine")
-	rtDir := filepath.Join(rtMine, ".git", "reftable")
-	os.RemoveAll(rtDir)
-	os.MkdirAll(rtDir, 0o755)
-	tables, _ := os.ReadDir(filepath.Join(rtOther, ".git", "reftable"))
-	for _, tb := range tables {
-		os.Symlink(filepath.Join(rtOther, ".git", "reftable", tb.Name()), filepath.Join(rtDir, tb.Name()))
-	}
-	rtOtherHead := f.git(rtOther, "rev-parse", "HEAD")
-	add("links in reftable", rtMine, 0, func() string {
-		if s := plainOut(f, rtMine, "rev-parse", "refs/heads/main"); s != rtOtherHead {
-			return "plain git's main is " + s
+	// git before 2.45 has no --ref-format; the rest of this test still runs.
+	if out, err := f.cmd(tmp, "init", "-q", "--ref-format=reftable", "reftable-probe").CombinedOutput(); err != nil {
+		t.Logf("skipped reftable links: this git cannot make a reftable repo (git 2.45 or later can): %v %s", err, out)
+	} else {
+		os.RemoveAll(filepath.Join(tmp, "reftable-probe"))
+		reftableRepo := func(name, subject string) string {
+			d := filepath.Join(tmp, name)
+			os.MkdirAll(d, 0o755)
+			f.git(d, "init", "-q", "--ref-format=reftable")
+			f.git(d, "commit", "--allow-empty", "-qm", subject)
+			return d
 		}
-		return ""
-	})
+		rtOther := reftableRepo("rt-other", "other reftable repo")
+		rtMine := reftableRepo("rt-mine", "mine")
+		rtDir := filepath.Join(rtMine, ".git", "reftable")
+		os.RemoveAll(rtDir)
+		os.MkdirAll(rtDir, 0o755)
+		tables, _ := os.ReadDir(filepath.Join(rtOther, ".git", "reftable"))
+		for _, tb := range tables {
+			os.Symlink(filepath.Join(rtOther, ".git", "reftable", tb.Name()), filepath.Join(rtDir, tb.Name()))
+		}
+		rtOtherHead := f.git(rtOther, "rev-parse", "HEAD")
+		add("links in reftable", rtMine, 0, func() string {
+			if s := plainOut(f, rtMine, "rev-parse", "refs/heads/main"); s != rtOtherHead {
+				return "plain git's main is " + s
+			}
+			return ""
+		})
+	}
 
 	for _, c := range cases {
 		if msg := c.control(); msg != "" {
@@ -1906,7 +1912,10 @@ func TestNormalLayoutsWork(t *testing.T) {
 	for _, c := range []struct{ name, flag string }{{"a reftable repo", "--ref-format=reftable"}, {"a sha256 repo", "--object-format=sha256"}} {
 		d := at(strings.TrimPrefix(c.flag, "--"))
 		os.MkdirAll(d, 0o755)
-		f.git(d, "init", "-q", c.flag)
+		if out, err := f.cmd(d, "init", "-q", c.flag).CombinedOutput(); err != nil {
+			t.Logf("skipped %s: %v %s", c.name, err, out)
+			continue
+		}
 		for name, s := range layoutFiles {
 			putFile(t, filepath.Join(d, name), s)
 		}
@@ -1914,9 +1923,11 @@ func TestNormalLayoutsWork(t *testing.T) {
 		f.git(d, "commit", "-qm", "start")
 		listsTheMistake(t, c.name, d)
 	}
-	head, _ := os.ReadFile(filepath.Join(at("ref-format=reftable"), ".git", "HEAD"))
-	if string(head) != "ref: refs/heads/.invalid\n" {
-		t.Errorf("the reftable repo's HEAD is %q", head)
+	if _, err := os.Stat(filepath.Join(at("ref-format=reftable"), ".git")); err == nil {
+		head, _ := os.ReadFile(filepath.Join(at("ref-format=reftable"), ".git", "HEAD"))
+		if string(head) != "ref: refs/heads/.invalid\n" {
+			t.Errorf("the reftable repo's HEAD is %q", head)
+		}
 	}
 
 	rebasing := at("rebasing")

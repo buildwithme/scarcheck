@@ -1506,9 +1506,11 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		}
 		g.ui.Result("%s%s · %s", plural(repeats, "repeat", "repeats"), where, stats)
 		if grep && os.Getenv("GIT_INDEX_FILE") != "" {
-			g.ui.Hint("Fix it and commit again, or allow this line: // hs:allow %s <reason>", firstGrep(cr.findings))
+			id, file := firstGrep(cr.findings)
+			g.ui.Hint("Fix it and commit again, or allow this line: %s", allowHintText(id, file))
 		} else if grep {
-			g.ui.Hint("Meant it? Put // hs:allow %s <reason> on the line above", firstGrep(cr.findings))
+			id, file := firstGrep(cr.findings)
+			g.ui.Hint("Meant it? Put %s on the line above", allowHintText(id, file))
 		}
 	}
 	if herr2 != nil {
@@ -1522,6 +1524,12 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 	}
 	if repeats > 0 {
 		return data, &HSError{Exit: 1, Code: "", Message: ""}
+	}
+	if missed := missedPaths(r.Root, g.dir, files, pos); len(missed) > 0 {
+		g.ui.Warn("ignored by git, not checked: "+visible(strings.Join(missed, ", ")), "")
+		if len(files) == 0 {
+			return data, nil
+		}
 	}
 	if !g.ui.quiet {
 		g.ui.Out("%s No repeats · %s", g.ui.sym("✓"), stats)
@@ -1738,13 +1746,72 @@ func (r *Repo) trust(checks []Check) error {
 	return nil
 }
 
-func firstGrep(fs []Finding) string {
+func firstGrep(fs []Finding) (id, file string) {
 	for _, f := range fs {
 		if f.Check == "grep" {
-			return f.Lesson
+			return f.Lesson, f.File
 		}
 	}
+	return "", ""
+}
+
+// allowMark is the comment syntax of the file's language. // is not a YAML comment.
+// ext is taken from the last path part so this stays out of path/filepath (the file scan).
+func allowMark(path string) string {
+	switch strings.ToLower(fileExt(path)) {
+	case ".py", ".yaml", ".yml", ".toml", ".sh", ".rb", ".pl", ".r":
+		return "#"
+	case ".sql", ".lua":
+		return "--"
+	case ".html", ".xml", ".md", ".svg":
+		return "<!--"
+	default:
+		return "//"
+	}
+}
+
+// fileExt is the last path part's extension, including the dot. A leading dot on the name is not one.
+func fileExt(path string) string {
+	base := path
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		base = path[i+1:]
+	}
+	if i := strings.LastIndex(base, "."); i > 0 {
+		return base[i:]
+	}
 	return ""
+}
+
+func allowHintText(id, file string) string {
+	mark := allowMark(file)
+	s := mark + " hs:allow " + id + " <reason>"
+	if mark == "<!--" {
+		s += " -->"
+	}
+	return s
+}
+
+// missedPaths are typed paths that matched no file git would check.
+func missedPaths(root, cwd string, files, paths []string) []string {
+	var missed []string
+	for _, p := range paths {
+		abs := p
+		if !filepath.IsAbs(p) {
+			abs = filepath.Join(cwd, p)
+		}
+		rel := strings.TrimSuffix(filepath.ToSlash(relTo(root, abs)), "/")
+		hit := false
+		for _, f := range files {
+			if rel == "." || f == rel || strings.HasPrefix(f, rel+"/") {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			missed = append(missed, p)
+		}
+	}
+	return missed
 }
 
 func anyMatch(globs, files []string) bool {

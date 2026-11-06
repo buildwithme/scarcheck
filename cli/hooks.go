@@ -564,7 +564,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	note := ""
 	// A hook over 1 MB is not ours either: it is kept, never written over.
 	if err == nil && !strings.Contains(string(old), preCommitMark) || tooBig {
-		if strings.Contains(string(old), "hs check --staged") {
+		if runsStagedCheck(string(old)) {
 			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
 			return nil
 		}
@@ -598,6 +598,38 @@ func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
 
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
 const huskyLine = "hs check --staged"
+
+// runsStagedCheck is true when a hook script runs hs check --staged. Flags may sit
+// before or after check (hs --offline check --staged). A comment or an echo does not count.
+func runsStagedCheck(script string) bool {
+	for _, ln := range strings.Split(script, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "echo ") {
+			continue
+		}
+		seenHS, seenCheck := false, false
+		for _, f := range strings.Fields(ln) {
+			base := f
+			if i := strings.LastIndex(base, "/"); i >= 0 {
+				base = base[i+1:]
+			}
+			if !seenHS {
+				if base == "hs" {
+					seenHS = true
+				}
+				continue
+			}
+			if f == "check" {
+				seenCheck = true
+				continue
+			}
+			if seenCheck && f == "--staged" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // hasHuskyLine is true when a line (not a comment) runs hs check --staged, like
 // "npx hs check --staged"; a mention in a comment or an echo does not count.
@@ -1302,7 +1334,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 				via, _ = d.resolveHookIn(h, "pre-commit")
 			}
 		}
-		if rerr == nil && strings.Contains(string(b), "hs check --staged") {
+		if rerr == nil && runsStagedCheck(string(b)) {
 			pc = relTo(r.Root, p)
 		} else if hookLink(lerr) {
 			refusedLine = visible(hookRefused(r, h, "pre-commit", lerr).line)
