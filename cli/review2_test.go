@@ -356,17 +356,18 @@ func TestRunsStagedCheck(t *testing.T) {
 		"hs check --staged\ncat <<EOF\necho no\nEOF\n":                        true,
 		"while false; do\nhs check --staged\ndone\n":                          false,
 		"for x in a; do\nhs check --staged\ndone\n":                           false,
-		"case x in\nx)\nhs check --staged\n;;\nesac\nhs check --staged\n":     true,
+		"case x in\nx)\nhs check --staged\n;;\nesac\nhs check --staged\n":     false,
 		"echo $(hs check --staged)\n":                                         false,
 		"echo `\nhs check --staged\n`\n":                                      false,
 		"if false; then\nhs check --staged\nfi\n":                             false,
 		"if false; then hs check --staged; fi\n":                              false,
-		"if false; then\necho x\nfi\nhs check --staged\n":                     true,
-		"{\necho no\n}\nhs check --staged\n":                                  true,
+		"if false; then\necho x\nfi\nhs check --staged\n":                     false,
+		"{\necho no\n}\nhs check --staged\n":                                  false,
 		"{\nhs check --staged\n}\n":                                           false,
 		"echo \"\nhs check --staged\n\"\n":                                    false,
 		"echo \"ok\"\nhs check --staged\n":                                    true,
 		". \"$(dirname -- \"$0\")/_/husky.sh\"\nhs check --staged\n":          true,
+		". somefile\nhs check --staged\n":                                     false,
 		"echo $(\nhs check --staged\n)\n":                                     false,
 		"! hs check --staged\n":                                               true,
 		"command -v hs check --staged\n":                                      false,
@@ -391,8 +392,21 @@ func TestRunsStagedCheck(t *testing.T) {
 		"hs check --staged; exit 0\n":                                         true,
 		"exec false\nhs check --staged\n":                                     false,
 		"{ exit 0; }\nhs check --staged\n":                                    false,
-		"( exit 0 )\nhs check --staged\n":                                     true,
-		"false && { exit 0; }\nhs check --staged\n":                           true,
+		"( exit 0 )\nhs check --staged\n":                                     false,
+		"false && { exit 0; }\nhs check --staged\n":                           false,
+		"if true; then\nexit 0\nfi\nhs check --staged\n":                      false,
+		"[ -n \"$CI\" ] && { exit 0; }\nhs check --staged\n":                  false,
+		"eval exit 0\nhs check --staged\n":                                    false,
+		"sh -c 'exit 0'\nhs check --staged\n":                                 false,
+		"/bin/sh -c 'exit 0'\nhs check --staged\n":                            false,
+		"command eval exit 0\nhs check --staged\n":                            false,
+		"\"exit\" 0\nhs check --staged\n":                                     false,
+		"'exit' 0\nhs check --staged\n":                                       false,
+		"command exit 0\nhs check --staged\n":                                 false,
+		"env exit 0\nhs check --staged\n":                                     false,
+		"command exec true\nhs check --staged\n":                              false,
+		"hs check --staged\nif true; then\nexit 0\nfi\n":                      true,
+		"echo $(exit 0)\nhs check --staged\n":                                 true,
 		"set -e\nfalse\nhs check --staged\n":                                  false,
 		"set -e\nhs check --staged\n":                                         true,
 		"set -e\nfalse && hs check --staged\n":                                false,
@@ -717,27 +731,39 @@ func TestHookAppendStaysOutsideTheScript(t *testing.T) {
 		"set -e\nfalse\n":                       false,
 		"set -e\n":                              true,
 	} {
-		if _, ok, _ := stagedHook(s); ok != want {
+		if _, ok, _, _ := stagedHook(s); ok != want {
 			t.Errorf("append %q = %v, want %v", s, ok, want)
 		}
 	}
-	if runs, _, fail := stagedHook(preCommitScript(false)); !runs || fail {
-		t.Fatalf("stock pre-commit runs %v proven-fail %v", runs, fail)
+	if !stockHook(preCommitScript(false)) || !runsStagedCheck(preCommitScript(false)) {
+		t.Fatal("stock pre-commit was not the exact template")
 	}
-	if runs, _, fail := stagedHook(preCommitScript(true)); !runs || fail {
-		t.Fatalf("global pre-commit runs %v proven-fail %v", runs, fail)
+	if !stockHook(preCommitScript(true)) || !runsStagedCheck(preCommitScript(true)) {
+		t.Fatal("global pre-commit was not the exact template")
 	}
-	if _, _, fail := stagedHook("false && echo x | hs check --staged\n"); !fail {
+	if !stockHook(preCommitScript(false)+"#\n") || stockHook(preCommitScript(false)+"echo\n") {
+		t.Fatal("stock padding accepted an edit")
+	}
+	if runs, _, fail, un := stagedHook(preCommitScript(false)); runs || fail || !un {
+		t.Fatalf("scanner proved the stock hook: runs %v fail %v unproven %v", runs, fail, un)
+	}
+	if runs, _, fail, un := stagedHook(preCommitScript(true)); runs || fail || !un {
+		t.Fatalf("scanner proved the global hook: runs %v fail %v unproven %v", runs, fail, un)
+	}
+	if _, _, fail, un := stagedHook("false && echo x | hs check --staged\n"); !fail || un {
 		t.Fatal("a hook that always fails was not proven to fail")
 	}
-	if _, _, fail := stagedHook("npm test\n"); fail {
-		t.Fatal("npm test looked like a proven failure")
+	if _, _, fail, un := stagedHook("npm test\n"); fail || un {
+		t.Fatal("npm test looked like a proven failure or unknown control flow")
 	}
-	if _, _, fail := stagedHook("exit 0\n"); fail {
-		t.Fatal("exit 0 looked like a proven failure")
+	if _, _, fail, un := stagedHook("exit 0\n"); fail || un {
+		t.Fatal("exit 0 looked like a proven failure or unknown control flow")
 	}
-	if _, _, fail := stagedHook("set -e\nfalse\nhs check --staged\n"); !fail {
+	if _, _, fail, _ := stagedHook("set -e\nfalse\nhs check --staged\n"); !fail {
 		t.Fatal("set -e then false was not a proven failure")
+	}
+	if _, _, _, un := stagedHook("if true; then\nexit 0\nfi\nhs check --staged\n"); !un {
+		t.Fatal("if true then exit was treated as proven fall-through")
 	}
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -780,6 +806,12 @@ func TestHookAppendStaysOutsideTheScript(t *testing.T) {
 	if got := tr.read(".husky/pre-commit"); got != only || !strings.Contains(se, "not changed") {
 		t.Fatalf("install appended after exec true:\n%q\n%s", got, se)
 	}
+	branched := "if true; then\nexit 0\nfi\n"
+	tr.write(".husky/pre-commit", branched)
+	_, se = tr.hs(0, "hooks", "install", "pre-commit")
+	if got := tr.read(".husky/pre-commit"); got != branched || !strings.Contains(se, "not changed") || !strings.Contains(se, "cannot prove") {
+		t.Fatalf("install appended after an if:\n%q\n%s", got, se)
+	}
 }
 
 // A git hook that always exits non-zero must not be moved aside and reported as installed:
@@ -819,6 +851,30 @@ func TestGitHookRefusesAScriptThatBlocksTheCheck(t *testing.T) {
 	if got := tr.read(".git/hooks/pre-commit"); got != blocked || strings.Contains(se, "kept your hook") {
 		t.Fatalf("install rewrote a hook set -e exits before the check:\n%q\n%s", got, se)
 	}
+	for _, unknown := range []string{
+		"if true; then\nexit 0\nfi\nhs check --staged\n",
+		"[ -n \"$CI\" ] && { exit 0; }\nhs check --staged\n",
+		"eval exit 0\nhs check --staged\n",
+		"sh -c 'exit 0'\nhs check --staged\n",
+		"\"exit\" 0\nhs check --staged\n",
+	} {
+		if err := os.WriteFile(hook, []byte(unknown), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, se = tr.hs(0, "hooks", "status")
+		for _, ln := range strings.Split(out, "\n") {
+			if strings.Contains(ln, "pre-commit") && strings.Contains(ln, " on ") {
+				t.Fatalf("status said an unproven hook runs the check:\n%s", out)
+			}
+		}
+		_, se = tr.hs(0, "hooks", "install", "pre-commit")
+		if got := tr.read(".git/hooks/pre-commit"); got != unknown || !strings.Contains(se, "not changed") || !strings.Contains(se, "cannot prove") || strings.Contains(se, "kept your hook") {
+			t.Fatalf("install wrapped an unproven hook:\n%q\n%s", got, se)
+		}
+		if _, err := os.Stat(hook + ".local"); !os.IsNotExist(err) {
+			t.Fatalf("pre-commit.local was written for an unproven hook: %v", err)
+		}
+	}
 	plain := "#!/bin/sh\nnpm test\n"
 	if err := os.WriteFile(hook, []byte(plain), 0o755); err != nil {
 		t.Fatal(err)
@@ -832,6 +888,10 @@ func TestGitHookRefusesAScriptThatBlocksTheCheck(t *testing.T) {
 	}
 	if !strings.Contains(tr.read(".git/hooks/pre-commit"), "exec hs check --staged") {
 		t.Fatal("the stock hook was not written after npm test")
+	}
+	out, _ = tr.hs(0, "hooks", "status")
+	if !strings.Contains(out, "on   .git/hooks/pre-commit") || !strings.Contains(out, "after pre-commit.local exits 0") {
+		t.Fatalf("stock hook with a local hook was not labeled:\n%s", out)
 	}
 }
 

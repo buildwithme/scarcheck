@@ -489,14 +489,14 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return refusalErr("HS020", ".husky/pre-commit", err)
 		}
-		runs, appendOK, _ := stagedHook(string(old))
+		runs, appendOK, _, unproven := stagedHook(string(old))
 		if runs {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
 			return nil
 		}
-		// A line added at the end of an open heredoc, quote, continuation, or block would not run.
-		if len(old) > 0 && !appendOK {
-			u.Warn(".husky/pre-commit was not changed: a line added at the end would not run on its own",
+		// Open quote, heredoc, or control flow this scan does not prove: a new last line is not a check.
+		if len(old) > 0 && (!appendOK || unproven) {
+			u.Warn(".husky/pre-commit was not changed: Hindsight cannot prove a line added at the end would run",
 				"Add `hs check --staged` where it always runs, then run hs hooks install pre-commit again")
 			return nil
 		}
@@ -571,9 +571,16 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	note := ""
 	// A hook over 1 MB is not ours either: it is kept, never written over.
 	if err == nil && !strings.Contains(string(old), preCommitMark) || tooBig {
-		runs, _, fail := stagedHook(string(old))
+		runs, _, fail, unproven := stagedHook(string(old))
 		if runs && !tooBig {
 			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
+			return nil
+		}
+		// if/while/for/case/{/(, eval, a shell, or a quoted command: a later check is not proven.
+		// Moving that script aside would report the check on when the old hook can exit first.
+		if unproven && !tooBig {
+			u.Warn(rel+" was not changed: Hindsight cannot prove hs check --staged would run after it",
+				"Add `hs check --staged` where it always runs, then run hs hooks install pre-commit again")
 			return nil
 		}
 		// The stock hook runs pre-commit.local and exits with its status before hs.
@@ -614,23 +621,54 @@ func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
 const huskyLine = "hs check --staged"
 
+// huskyPrelude is the one line husky writes. Any other sourced file can exit.
+func huskyPrelude(line string) bool {
+	return strings.TrimSpace(line) == `. "$(dirname -- "$0")/_/husky.sh"`
+}
+
+// stockHook is the exact script install writes. A trailing run of # and newlines still
+// counts (the size test pads with #). Any other edit is not this template.
+func stockHook(script string) bool {
+	for _, s := range []string{preCommitScript(false), preCommitScript(true)} {
+		if script == s || (strings.HasPrefix(script, s) && hashPad(script[len(s):])) {
+			return true
+		}
+	}
+	return false
+}
+
+func hashPad(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '#' && s[i] != '\n' && s[i] != '\r' {
+			return false
+		}
+	}
+	return true
+}
+
 // runsStagedCheck is true when a hook script runs hs check --staged unconditionally.
 // Flags may sit before or after check (hs --offline check --staged). A comment, an echo,
 // or a no-op such as ": hs check --staged" does not count. A line with quotes, substitution,
-// or a flag this scan does not know is not established.
+// or a flag this scan does not know is not established. The stock hook is the exact template.
 func runsStagedCheck(script string) bool {
-	runs, _, _ := stagedHook(script)
+	if stockHook(script) {
+		return true
+	}
+	runs, _, _, _ := stagedHook(script)
 	return runs
 }
 
-// shortcut: proof stops at a reached exit or exec, or at set -e plus a command that can fail; known status is only true, false, and :. A shell parser when a hook needs an if branch or a quoted control word.
+// shortcut: straight-line commands only; if/while/for/case/{/(, eval, source, a shell, or a quoted command word ends the proof. Known status is only true, false, and :. The stock hook is the exact template. A shell parser when a hook needs a branch.
 // stagedHook reports that proof, whether a line added at the end would itself run,
-// and whether the script is proven to exit non-zero (so a wrapper that runs it first
-// never reaches hs). A pipeline keeps the conditional state of the && or || it sits in.
+// whether the script is proven to exit non-zero (so a wrapper that runs it first
+// never reaches hs), and whether control flow this scan does not prove was seen.
+// A pipeline keeps the conditional state of the && or || it sits in.
 // A newline after &&, ||, or | continues that list. A trailing \ joins the next line
-// with nothing inserted. A heredoc body, an open quote, and the inside of
-// if/while/for/until/case/{/( are not commands.
-func stagedHook(script string) (runs, appendOK, provenFail bool) {
+// with nothing inserted. A heredoc body and an open quote are not commands.
+func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 	appendOK = true
 	var (
 		st                              hookState
@@ -667,7 +705,7 @@ func stagedHook(script string) (runs, appendOK, provenFail bool) {
 			dq, sq, bt = quoteCarry(logical, false, false, false)
 			if strings.Contains(logical, "<<") {
 				appendOK = false
-				return runs, false, false
+				return runs, false, false, false
 			}
 			continue
 		}
@@ -677,13 +715,19 @@ func stagedHook(script string) (runs, appendOK, provenFail bool) {
 			}
 			continue
 		}
-		lineRuns, dIf, dLoop, dCase, dParen, dBrace, delim, tabs, unknown, opaque := readHookLine(logical, &st, ifs, loops, cases, paren, brace)
-		if unknown || dIf < 0 || dLoop < 0 || dCase < 0 || dParen < 0 || dBrace < 0 {
-			appendOK = false
-			return runs, false, false
+		if huskyPrelude(logical) {
+			continue
 		}
+		lineRuns, dIf, dLoop, dCase, dParen, dBrace, delim, tabs, unknown, opaque := readHookLine(logical, &st, ifs, loops, cases, paren, brace)
 		if lineRuns && !opaque {
 			runs = true
+		}
+		if st.unproven {
+			return runs, false, false, true
+		}
+		if unknown || dIf < 0 || dLoop < 0 || dCase < 0 || dParen < 0 || dBrace < 0 {
+			appendOK = false
+			return runs, false, false, false
 		}
 		ifs, loops, cases, paren, brace = dIf, dLoop, dCase, dParen, dBrace
 		heredoc, heredocTabs = delim, tabs
@@ -691,7 +735,7 @@ func stagedHook(script string) (runs, appendOK, provenFail bool) {
 	if open() || st.gate != gateRun || st.pipe != 0 || st.stopped {
 		appendOK = false
 	}
-	return runs, appendOK, st.script == stFail
+	return runs, appendOK, st.script == stFail, false
 }
 
 // shellCode is the line outside a comment. cont is an unquoted trailing backslash.
@@ -925,6 +969,11 @@ func readHookLine(line string, st *hookState, ifs, loops, cases, paren, brace in
 				neg = !neg
 				continue
 			}
+			// Unknown control flow ends the proof. A later check is not established.
+			if cmdStart && !isEnvAssign(word) && unprovenWord(word) {
+				st.unproven = true
+				return ran, ifs, loops, cases, paren, brace, delim, tabs, false, opaque
+			}
 			if isCloser(word) {
 				take("")
 				if !closeWord(word, &ifs, &loops, &cases, &paren, &brace) {
@@ -972,8 +1021,8 @@ func readHookLine(line string, st *hookState, ifs, loops, cases, paren, brace in
 }
 
 // A reached exit or exec ends the shell. Only true, :, and false have a known status.
-// set -e counts only when this command is proven to run. An exit inside if/while/for/case,
-// a subshell, or a { group this scan cannot prove is entered does not end the proof.
+// set -e counts only when this command is proven to run. if/while/for/case/{/(, eval,
+// source, a shell, and a quoted command word set unproven and end the proof.
 const (
 	stUnknown = -1
 	stZero    = 0
@@ -989,14 +1038,39 @@ type hookFrame struct {
 }
 
 type hookState struct {
-	gate    int
-	prev    int
-	pipe    int // 0 none, 1 runs, 2 skipped, 3 unknown
-	pipeN   int
-	stopped bool
-	errexit bool
-	script  int
-	frames  []hookFrame
+	gate     int
+	prev     int
+	pipe     int // 0 none, 1 runs, 2 skipped, 3 unknown
+	pipeN    int
+	stopped  bool
+	errexit  bool
+	unproven bool
+	script   int
+	frames   []hookFrame
+}
+
+// unprovenWord is control flow this scan will not treat as fall-through.
+// A command word with a quote, a backtick, or $ can be exit. An assignment is not.
+func unprovenWord(word string) bool {
+	if strings.ContainsAny(word, "\"'`$") {
+		return true
+	}
+	switch baseCmd(word) {
+	case "if", "while", "until", "for", "case", "{", "(", "eval", "source", ".", "sh", "bash", "dash", "ksh", "zsh":
+		return true
+	}
+	return false
+}
+
+// unprovenLead catches `command eval` and `env sh`, where the shell word is not first.
+func unprovenLead(lead string, body []string) bool {
+	if unprovenWord(lead) {
+		return true
+	}
+	if len(body) == 0 || !hookWrapper(lead) {
+		return false
+	}
+	return unprovenWord(body[0])
 }
 
 func frameWord(word string) bool {
@@ -1064,7 +1138,7 @@ func (s *hookState) reach(depth int) (must, might bool) {
 }
 
 func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, nextOp string) (ran bool) {
-	if len(toks) == 0 {
+	if len(toks) == 0 || s.unproven {
 		return false
 	}
 	must, might := s.reach(depth)
@@ -1084,10 +1158,14 @@ func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, next
 	}
 	lead, body := splitCmd(toks)
 	isCheck := simpleStaged(toks)
+	if !isCheck && unprovenLead(lead, body) {
+		s.unproven = true
+		return false
+	}
 	if must && depth == 0 && !opaque && isCheck {
 		ran = true
 	}
-	if might && s.exitsShell(lead, isCheck, inPipe, depth) {
+	if might && s.exitsShell(lead, body, isCheck, inPipe, depth) {
 		s.stopped = true
 	}
 	if must && lead == "set" {
@@ -1095,7 +1173,7 @@ func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, next
 			s.errexit = on
 		}
 	}
-	if lead == "exec" && might && !inPipe {
+	if (lead == "exec" || wrappedName(lead, body, "exec")) && might && !inPipe {
 		s.stopped = true
 	}
 	st := stUnknown
@@ -1140,14 +1218,18 @@ func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, next
 	return ran
 }
 
-func (s *hookState) exitsShell(lead string, isCheck, inPipe bool, depth int) bool {
+func (s *hookState) exitsShell(lead string, body []string, isCheck, inPipe bool, depth int) bool {
 	if inPipe || !s.shellProven(depth) {
 		return false
 	}
-	if lead == "exit" {
+	if lead == "exit" || wrappedName(lead, body, "exit") {
 		return true
 	}
-	return lead == "exec" && !isCheck
+	return (lead == "exec" || wrappedName(lead, body, "exec")) && !isCheck
+}
+
+func wrappedName(lead string, body []string, name string) bool {
+	return hookWrapper(lead) && len(body) > 0 && baseCmd(body[0]) == name
 }
 
 func invertStatus(st int) int {
@@ -2184,12 +2266,15 @@ func hooksStatus(g *Global) (any, *HSError) {
 		} else if hookLink(lerr) {
 			refusedLine = visible(hookRefused(r, h, "pre-commit", lerr).line)
 		}
-		if _, err := d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks); hookLink(err) {
+		if _, localErr := d.readHookIn(h, "pre-commit.local", maxHookFile, noLinks); hookLink(localErr) {
 			if pc != "" {
 				note = " · " + visible(relTo(r.Root, p+".local")) + " is a link"
 			} else if refusedLine == "" {
-				refusedLine = visible(hookRefused(r, h, "pre-commit.local", err).line)
+				refusedLine = visible(hookRefused(r, h, "pre-commit.local", localErr).line)
 			}
+		} else if pc != "" && stockHook(string(b)) && !errors.Is(localErr, fs.ErrNotExist) {
+			// The template runs pre-commit.local first and skips exec hs when that hook exits non-zero.
+			note = " · after pre-commit.local exits 0"
 		}
 	} else if errors.As(err, &refused) {
 		refusedLine = visible(refused.line)
