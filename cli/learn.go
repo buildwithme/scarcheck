@@ -35,17 +35,19 @@ type evalled struct {
 	held     []heldBytes       // a hidden file small enough to scan for a moved match
 }
 
-// heldBytes is one hidden file's content, when it is small enough to scan.
+// heldBytes is one hidden blob. unseen means its bytes are new or changed and were not read.
 type heldBytes struct {
 	path, id string
 	body     []byte
+	unseen   bool
 }
 
-// evalAt runs code checks against a commit: blobs from the object database, each command in a
+// evalAgainst runs code checks against a commit: blobs from the object database, each command in a
 // fill of the commit's files (fill.go), never in the person's working tree. It also returns the
 // files its checks skipped (a link the tree's rules refuse, an object over the batch reader's cap),
-// and what the fills left out.
-func evalAt(r *Repo, l *Lesson, checks []Check, rev string) (evalled, error) {
+// and what the fills left out. prior is the earlier commit, so a hidden blob that did not change
+// is not read again.
+func evalAgainst(r *Repo, l *Lesson, checks []Check, rev string, prior *evalled) (evalled, error) {
 	sigs := watchSignals()
 	defer signal.Stop(sigs)
 	// failed returns shown unless raw is a cancel: Ctrl-C can kill the list's or the reader's git before the handler sets the flag, and the caller would save a draft
@@ -114,18 +116,27 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) (evalled, error) {
 	unreadLinks(tree, cr)
 	fillSkipped := skippedOf(skips)
 	unread := proofUnread(tree, cr, fillSkipped, command)
-	blob, readID, hideAt, held := contentCoverage(tree, cr, unread, command)
+	blob, readID, hideAt, held := contentCoverage(tree, cr, unread, command, prior)
 	return evalled{findings: out, check: cr.skips, fill: fillSkipped, files: files, unread: unread, blob: blob, readID: readID, hideAt: hideAt, held: held}, nil
 }
 
-// hideScan is how much of a hidden file a replay will read to see if the matched text moved.
-// shortcut: a hidden file over 64KB, or past 1MB of them, is not scanned for a moved match. The same blob id still blocks.
-const hideScan = 64 << 10
+// evalAt runs one commit with no earlier tree to compare.
+func evalAt(r *Repo, l *Lesson, checks []Check, rev string) (evalled, error) {
+	return evalAgainst(r, l, checks, rev, nil)
+}
+
+// shortcut: one new or changed hidden file is read up to 64 KB, and 1 MB of them; past that the replay drafts, scan the rest when a replay needs it.
+const (
+	hideScan   = 64 << 10
+	hideBudget = 1 << 20
+)
 
 // contentCoverage records every file's content id. A file the check read is in readID.
 // A file it did not read, including one needs() skips (.hindsight, a managed file), is hidden.
-// held keeps a small hidden file's bytes so a different blob can still be the same match.
-func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, command bool) (blob map[string]string, readID map[string]bool, hideAt map[string]string, held []heldBytes) {
+// held is each hidden blob. When prior is set, a blob that is new or changed is read by id
+// (a path under .hindsight is refused by Read). One this replay cannot read is unseen: that is
+// not a pass. An unchanged hidden blob is not a new place for the match, and is not read.
+func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, command bool, prior *evalled) (blob map[string]string, readID map[string]bool, hideAt map[string]string, held []heldBytes) {
 	blob, readID, hideAt = map[string]string{}, map[string]bool{}, map[string]string{}
 	if tree == nil || tree.ents == nil {
 		return
@@ -144,8 +155,12 @@ func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, comman
 			hideAt[id] = f
 		}
 	}
-	budget := 1 << 20
+	if prior == nil {
+		return
+	}
+	budget := hideBudget
 	seen := map[string]bool{}
+	already := unreadBlobs(*prior)
 	for _, f := range cr.files {
 		id := blob[f]
 		if id == "" || readID[id] || seen[id] {
@@ -153,12 +168,20 @@ func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, comman
 		}
 		seen[id] = true
 		h := heldBytes{path: f, id: id}
-		if n, ok := blobLen(tree, f); ok && n <= hideScan && int(n) <= budget {
-			if b, err := tree.Read(f); err == nil && len(b) <= hideScan {
+		if already[id] {
+			held = append(held, h)
+			continue
+		}
+		n, nOK := blobLen(tree, f)
+		if nOK && n <= hideScan && int(n) <= budget {
+			if b, err := tree.blob(id); err == nil && int64(len(b)) <= hideScan {
 				h.body = b
 				budget -= len(b)
+				held = append(held, h)
+				continue
 			}
 		}
+		h.unseen = true
 		held = append(held, h)
 	}
 	return
@@ -335,40 +358,52 @@ func lostRead(before, after evalled, command bool) string {
 	if path != "" {
 		return path
 	}
-	// The same text in a new blob (a NUL added on a new path) is still that match.
-	// A file that was already hidden, and does not hold the old blob, is not.
+	// The exact matched text in a new or changed hidden blob is still that match.
+	// An unchanged hidden blob is not. A relevant blob this replay did not read is not a pass.
+	// This is the exact text, not every other string the pattern could match.
+	var needles [][]byte
 	for _, fd := range before.findings {
-		if fd.Check != "grep" || fd.Match == "" {
+		if fd.Check == "grep" && fd.Match != "" {
+			needles = append(needles, []byte(fd.Match))
+		}
+	}
+	if len(needles) == 0 {
+		return ""
+	}
+	matchPath, unseenPath := "", ""
+	already := unreadBlobs(before)
+	for _, h := range after.held {
+		if already[h.id] {
 			continue
 		}
-		needle := []byte(fd.Match)
-		for _, h := range after.held {
-			if len(h.body) == 0 || hiddenBefore(before, h.path) || !bytes.Contains(h.body, needle) {
-				continue
+		if h.unseen {
+			if unseenPath == "" || h.path < unseenPath {
+				unseenPath = h.path
 			}
-			if path == "" || h.path < path {
-				path = h.path
+			continue
+		}
+		for _, n := range needles {
+			if bytes.Contains(h.body, n) && (matchPath == "" || h.path < matchPath) {
+				matchPath = h.path
 			}
 		}
 	}
-	return path
+	if matchPath != "" {
+		return matchPath
+	}
+	return unseenPath
 }
 
-func hiddenBefore(before evalled, path string) bool {
-	if before.unread[path] {
-		return true
-	}
-	for _, p := range before.hideAt {
-		if p == path {
-			return true
+// unreadBlobs is every blob the earlier commit held and its checks did not read.
+// The same bytes at a new path are not a new copy. A new or changed blob is.
+func unreadBlobs(before evalled) map[string]bool {
+	ids := map[string]bool{}
+	for _, id := range before.blob {
+		if id != "" && !before.readID[id] {
+			ids[id] = true
 		}
 	}
-	for _, h := range before.held {
-		if h.path == path {
-			return true
-		}
-	}
-	return false
+	return ids
 }
 
 // skippedFile is one entry a replay's fills left out; the path is raw, escaped where a line is built.
@@ -481,7 +516,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		}
 	}
 	if len(code) > 0 {
-		bf, err := evalAt(r, &tmp, code, rp.before)
+		bf, err := evalAgainst(r, &tmp, code, rp.before, nil)
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
 		}
@@ -495,7 +530,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		}
 		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, visible(firstPlace(bf.findings)))
 		noted(before, bf.fill)
-		af, err := evalAt(r, &tmp, code, rp.after)
+		af, err := evalAgainst(r, &tmp, code, rp.after, &bf)
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
 		}
@@ -555,7 +590,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		if err != nil {
 			return nil, replays, replayErr(err)
 		}
-		hf, err := evalAt(r, &tmp, code, head)
+		hf, err := evalAgainst(r, &tmp, code, head, &beforeEval)
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
 		}
@@ -574,7 +609,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		noted(commitLabel(r.Root, head), hf.fill)
 	}
 	if unreadPath != "" {
-		why := visible(unreadPath) + " was not read after the fix, so finding nothing is not proof the rule holds.\nDeleting the matched file is a pass. A file that was already unread does not block this, unless it still holds the bytes the check could read before."
+		why := visible(unreadPath) + " was not read after the fix, so finding nothing is not proof the rule holds.\nDeleting the matched file is a pass. A file that was already hidden does not block this while its bytes stay the same. A hidden file whose bytes changed, or a new one this replay could not scan, does. The scan looks for the exact matched text, not for every other string the pattern could match."
 		if guardOK {
 			why += "\nThe guard matched the recorded command. That is not a replay of this file."
 		}

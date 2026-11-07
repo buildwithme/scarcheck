@@ -3652,8 +3652,10 @@ func TestReplayDoesNotTrustUnreadBytes(t *testing.T) {
 
 // Coverage is every path that can hold the bytes, including a file the check
 // does not read. The same blob under .hindsight or in a managed file is not a
-// deletion. A new unread file that contains the matched text is not one either.
-// A preexisting unread file with different bytes still is not.
+// deletion. A new or changed hidden blob that contains the exact matched text
+// is not one either, and neither is a new or changed hidden blob this replay
+// could not scan. A preexisting hidden blob that did not change is not a new copy.
+// The scan is that exact text, not every string the pattern could match.
 func TestReplaySeesHiddenCopies(t *testing.T) {
 	notVerified := func(tr *testRepo, path string, args ...string) {
 		t.Helper()
@@ -3729,6 +3731,201 @@ func TestReplaySeesHiddenCopies(t *testing.T) {
 	tr.write("a.js", "dayjs\n")
 	commit(tr)
 	verified(tr, grep...)
+
+	// A different blob under .hindsight still holds the matched text. Reading the
+	// path is refused; the blob itself is what matters.
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	tr.write(".hindsight/keep.js", "moment\nX")
+	commit(tr)
+	notVerified(tr, ".hindsight/keep.js", grep...)
+
+	tr = start()
+	tr.write(".hindsight/keep.js", "other\n")
+	tr.git("add", ".hindsight/keep.js")
+	tr.git("commit", "-qm", "other")
+	tr.write(".hindsight/keep.js", "moment\x00\n")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	notVerified(tr, ".hindsight/keep.js", grep...)
+
+	// A managed file that was already hidden, then changed to the matched text, is not a pass.
+	// The same path left unchanged, with different bytes, still is.
+	tr = start()
+	tr.write("CLAUDE.md", "hello\n")
+	tr.git("add", "CLAUDE.md")
+	tr.git("commit", "-qm", "hello")
+	tr.write("CLAUDE.md", "moment\nX")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	notVerified(tr, "CLAUDE.md", grep...)
+}
+
+// A hidden file this replay did not scan is not a pass. An unchanged hidden file is not
+// a new place for the match, so a real deletion beside those still passes. The scan looks
+// for the exact matched text: a different string the pattern would also match is not that.
+func TestReplayUnknownIsNotAPass(t *testing.T) {
+	notVerified := func(tr *testRepo, path string, args ...string) {
+		t.Helper()
+		s, e := tr.hs(1, args...)
+		got := s + e
+		if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, path+" was not read") {
+			t.Fatalf("%s:\n%s", path, got)
+		}
+	}
+	verified := func(tr *testRepo, args ...string) {
+		t.Helper()
+		s, e := tr.hs(0, args...)
+		got := s + e
+		if !strings.Contains(got, "verified ·") || strings.Contains(got, "Not verified") {
+			t.Fatalf("want a pass:\n%s", got)
+		}
+	}
+	commit := func(tr *testRepo) {
+		t.Helper()
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "after")
+	}
+	start := func() *testRepo {
+		t.Helper()
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.write("a.js", "moment\n")
+		tr.git("add", "-A") // the init files are already hidden; a later commit must not make them new
+		tr.git("commit", "-qm", "add")
+		return tr
+	}
+	pad := func(n int) string { return "moment\n" + strings.Repeat("\x00", n-len("moment\n")) }
+	blank := func(n int) string { return strings.Repeat("\x00", n) }
+	grep := []string{"learn", "--from-commit", "HEAD", "--check", "grep:moment", "--rule", "No moment", "--yes"}
+
+	tr := start()
+	tr.git("rm", "-q", "a.js")
+	tr.write("CLAUDE.md", pad(hideScan))
+	commit(tr)
+	notVerified(tr, "CLAUDE.md", grep...)
+
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	tr.write("CLAUDE.md", pad(hideScan+1))
+	commit(tr)
+	notVerified(tr, "CLAUDE.md", grep...)
+
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	tr.write("b.bin", pad(hideScan+1))
+	commit(tr)
+	notVerified(tr, "b.bin", grep...)
+
+	// A new file past the scan budget is not proof it lacks the text, even when it is only NULs.
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	tr.write("z-pad.bin", blank(hideScan+1))
+	commit(tr)
+	notVerified(tr, "z-pad.bin", grep...)
+
+	pads := hideBudget / hideScan
+	writePads := func(tr *testRepo, n int, match string) {
+		t.Helper()
+		for i := range n {
+			b := []byte(blank(hideScan))
+			b[0], b[1] = byte(i), byte(i>>8) // distinct blobs, so each one spends the budget
+			tr.write(fmt.Sprintf("p%02d.bin", i), string(b))
+		}
+		if match != "" {
+			tr.write(match, pad(hideScan))
+		}
+	}
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	writePads(tr, pads, "z-match.bin")
+	commit(tr)
+	notVerified(tr, "z-match.bin", grep...)
+
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	writePads(tr, pads-1, "z-match.bin")
+	commit(tr)
+	notVerified(tr, "z-match.bin", grep...)
+
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	writePads(tr, pads, "a-match.bin")
+	commit(tr)
+	notVerified(tr, "a-match.bin", grep...)
+
+	// Pads that were already hidden, and did not change, do not block a deletion.
+	tr = start()
+	for i := range pads {
+		b := []byte(blank(hideScan))
+		b[0], b[1] = byte(i), byte(i>>8)
+		tr.write(fmt.Sprintf("p%02d.bin", i), string(b))
+	}
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "pads")
+	tr.git("rm", "-q", "a.js")
+	commit(tr)
+	verified(tr, grep...)
+
+	// A small new file that was scanned and does not hold the text does not block either.
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	tr.write("b.js", "dayjs\n")
+	commit(tr)
+	verified(tr, grep...)
+}
+
+// The hidden-file scan looks for the exact text the check matched, on a path the
+// check does not read. It does not prove the pattern cannot match some other string.
+func TestReplayExactTextIsNotTheRegex(t *testing.T) {
+	verified := func(tr *testRepo, args ...string) {
+		t.Helper()
+		s, e := tr.hs(0, args...)
+		got := s + e
+		if !strings.Contains(got, "verified ·") || strings.Contains(got, "Not verified") {
+			t.Fatalf("want a pass of the exact text only:\n%s", got)
+		}
+	}
+	notVerified := func(tr *testRepo, path string, args ...string) {
+		t.Helper()
+		s, e := tr.hs(1, args...)
+		got := s + e
+		if strings.Contains(got, "verified ·") || !strings.Contains(got, path+" was not read") {
+			t.Fatalf("%s:\n%s", path, got)
+		}
+	}
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.git("rm", "-q", "a.js")
+	tr.write("CLAUDE.md", "mooment\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "after")
+	verified(tr, "learn", "--from-commit", "HEAD", "--check", "grep:mo+ment", "--rule", "No moment", "--yes")
+
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "\"moment\"\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.git("rm", "-q", "a.js")
+	tr.write("CLAUDE.md", "\"moment\"\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "same")
+	notVerified(tr, "CLAUDE.md", "learn", "--from-commit", "HEAD", "--check", "grep:[\"']moment[\"']", "--rule", "No moment", "--yes")
+
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "\"moment\"\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.git("rm", "-q", "a.js")
+	tr.write("CLAUDE.md", "'moment'\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "after")
+	verified(tr, "learn", "--from-commit", "HEAD", "--check", "grep:[\"']moment[\"']", "--rule", "No moment", "--yes")
 }
 
 // A guard is the command the hook recorded. It is not a replay of files, and a code check

@@ -895,7 +895,8 @@ func allowedAt(path string, src []string, start []qstate, i int, id string) (rea
 // qstate is how far a waiver scan has read. It is not a language parser.
 // bt/d3/s3 are a backtick or triple-quoted string, blk a /* */ comment, dq/sq an
 // ordinary string continued with a trailing backslash. interp is an open ${ inside bt.
-// unsure sticks: a nested backtick, or a YAML | or > block, and every later waiver stays checked.
+// unsure sticks: a nested backtick, a YAML block scalar, or an ordinary string
+// left open by an even run of trailing backslashes. Every later waiver stays checked.
 type qstate struct {
 	bt, d3, s3, blk, dq, sq, unsure, interp bool
 }
@@ -933,7 +934,7 @@ func buriedAllow(path string, src []string, start []qstate, i int, id string) st
 			continue
 		}
 		if st.unsure || end.unsure {
-			return "hs:allow " + id + " was not applied because an earlier line is a YAML block or a nested template this check does not parse, so this line was still checked"
+			return "hs:allow " + id + " was not applied because an earlier line is a YAML block, a nested template, or an unclosed string this check does not parse, so this line was still checked"
 		}
 		return "hs:allow " + id + " is inside a string, so it was not a comment and this line was still checked"
 	}
@@ -967,7 +968,8 @@ func waiverBody(line string, at int) string {
 
 // scanWaiverLine reads one line from st. A comment in code returns its byte index.
 // Delimiters inside a comment or a string do not open another string.
-// shortcut: `${` closed by a backtick, or a YAML key: |/> block, sticks unsure for the rest of the file. A real comment after that stays checked.
+// shortcut: `${` closed by a backtick, a YAML block header, or an even run of trailing
+// backslashes on an open quote, sticks unsure for the rest of the file. A real comment after that stays checked.
 func scanWaiverLine(line, mark string, st qstate) (qstate, int) {
 	if st.unsure {
 		return st, -1
@@ -987,6 +989,13 @@ func scanWaiverLine(line, mark string, st qstate) (qstate, int) {
 			}
 			i++
 		case st.bt:
+			if line[i] == '\\' {
+				if i+1 >= len(line) {
+					return st, comment // a trailing backslash continues the template
+				}
+				i += 2 // \` and \${ are not a closer or an interpolation
+				continue
+			}
 			if line[i] == '`' {
 				if st.interp {
 					st.unsure = true
@@ -1063,13 +1072,23 @@ func scanWaiverLine(line, mark string, st qstate) (qstate, int) {
 		}
 	}
 	if st.dq || st.sq {
+		n := 0
+		for n < len(line) && line[len(line)-1-n] == '\\' {
+			n++
+		}
+		// An even run does not continue the string and did not close it. Fail closed.
+		if n > 0 && n%2 == 0 {
+			st.unsure = true
+			return st, -1
+		}
 		st.dq, st.sq = false, false
 	}
 	return st, comment
 }
 
-// yamlBlock is a YAML block scalar header (key: | or key: >). The following lines are
-// not comments, and this check does not find where the block ends.
+// yamlBlock is a YAML block scalar header: | or >, then an optional chomp (+ or -)
+// and an optional indent digit 1-9, in either order. The following lines are not
+// comments, and this check does not find where the block ends.
 func yamlBlock(line string) bool {
 	s := strings.TrimSpace(line)
 	if s == "" || s[0] == '#' {
@@ -1086,11 +1105,29 @@ func yamlBlock(line string) bool {
 	if rest == "" || (rest[0] != '|' && rest[0] != '>') {
 		return false
 	}
-	rest = strings.TrimSpace(rest[1:])
-	if len(rest) > 0 && (rest[0] == '+' || rest[0] == '-') {
-		rest = strings.TrimSpace(rest[1:])
+	return yamlIndicators(rest[1:])
+}
+
+func yamlIndicators(rest string) bool {
+	chomp, indent := false, false
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		switch {
+		case c == '+' || c == '-':
+			if chomp {
+				return false
+			}
+			chomp = true
+		case c >= '1' && c <= '9':
+			if indent {
+				return false
+			}
+			indent = true
+		default:
+			return false
+		}
 	}
-	return rest == ""
+	return true
 }
 
 // errCantRun marks a command that could not run at all, as opposed to one that failed.

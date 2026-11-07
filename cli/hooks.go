@@ -599,10 +599,10 @@ func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
 const huskyLine = "hs check --staged"
 
-// runsStagedCheck is true when a hook script runs hs check --staged. Flags may sit
-// before or after check (hs --offline check --staged). A comment, an echo, or a no-op
-// such as ": hs check --staged" does not count. A line with quotes, substitution, or a
-// flag this scan does not know is not established, so install does not treat it as done.
+// runsStagedCheck is true when a hook script runs hs check --staged on its own, not only
+// after && or ||. Flags may sit before or after check (hs --offline check --staged).
+// A comment, an echo, or a no-op such as ": hs check --staged" does not count. A line
+// with quotes, substitution, or a flag this scan does not know is not established.
 func runsStagedCheck(script string) bool {
 	for _, ln := range strings.Split(script, "\n") {
 		if stagedCheckLine(strings.TrimSpace(ln)) {
@@ -622,38 +622,39 @@ func stagedCheckLine(ln string) bool {
 	if i := strings.Index(ln, " #"); i >= 0 {
 		ln = strings.TrimSpace(ln[:i])
 	}
-	for _, cmd := range splitSimple(ln) {
-		if simpleStaged(cmd) {
-			return true
-		}
-	}
-	return false
-}
-
-func splitSimple(ln string) [][]string {
-	var cmds [][]string
+	// Only a command that runs unconditionally counts. && and || make the next one conditional.
+	unconditional := true
 	var cur []string
-	flush := func() {
-		if len(cur) > 0 {
-			cmds = append(cmds, cur)
-			cur = nil
-		}
+	flush := func() bool {
+		ok := unconditional && simpleStaged(cur)
+		cur = nil
+		return ok
 	}
 	for _, f := range strings.Fields(ln) {
-		switch f {
-		case "&&", "||", "|", "&", ";":
-			flush()
-		default:
-			if strings.HasSuffix(f, ";") {
-				cur = append(cur, strings.TrimSuffix(f, ";"))
-				flush()
-				continue
+		if strings.HasSuffix(f, ";") && f != ";" {
+			cur = append(cur, strings.TrimSuffix(f, ";"))
+			if flush() {
+				return true
 			}
+			unconditional = true
+			continue
+		}
+		switch f {
+		case "&&", "||":
+			if flush() {
+				return true
+			}
+			unconditional = false
+		case "|", "&", ";":
+			if flush() {
+				return true
+			}
+			unconditional = true
+		default:
 			cur = append(cur, f)
 		}
 	}
-	flush()
-	return cmds
+	return flush()
 }
 
 func simpleStaged(toks []string) bool {

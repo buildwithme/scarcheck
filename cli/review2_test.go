@@ -324,6 +324,12 @@ func TestRunsStagedCheck(t *testing.T) {
 		"exec -- hs check --staged\n":                              true,
 		"command hs check --staged\n":                              true,
 		"hs check --staged && echo ok\n":                           true,
+		"hs check --staged && false\n":                             true,
+		"hs check --staged || echo no\n":                           true,
+		"echo ok; hs check --staged\n":                             true,
+		"false && hs check --staged\n":                             false,
+		"true || hs check --staged\n":                              false,
+		"echo ok && hs check --staged\n":                           false,
 		"command -v hs check --staged\n":                           false,
 		"hs check foo && echo --staged\n":                          false,
 		"exec -a hs check --staged\n":                              false,
@@ -498,7 +504,9 @@ func TestDelimiterInCommentDoesNotWaive(t *testing.T) {
 // A marker inside a string must not waive, including when a comment or a
 // backslash makes a naive carry think the string closed. A YAML block scalar
 // is not a comment either. This is not a language parser: a `${` that contains
-// a backtick, or a YAML `|`/`>` block, keeps later waivers checked.
+// a backtick, a YAML block header with a chomp or an indent digit, an escaped
+// template backtick, or an even run of trailing backslashes on an open quote,
+// keeps later waivers checked. An odd trailing backslash still continues the string.
 func TestWaiverDoesNotTrustAClosedCarry(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -522,6 +530,29 @@ func TestWaiverDoesNotTrustAClosedCarry(t *testing.T) {
 	out, errb = tr.hs(1, "check", "d.yaml")
 	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
 		t.Fatalf("a YAML block scalar waived the line:\n%s", all)
+	}
+	for _, hdr := range []string{"|-", "|2", "|-2", "|2-"} {
+		tr.write("e.yaml", "key: "+hdr+"\n  # hs:allow L-001 because\n  moment\n")
+		out, errb = tr.hs(1, "check", "e.yaml")
+		if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+			t.Fatalf("YAML %s waived the line:\n%s", hdr, all)
+		}
+	}
+	tr.write("f.js", "const s = `hello \\`\n// hs:allow L-001 because\nmoment`\n")
+	out, errb = tr.hs(1, "check", "f.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("an escaped backtick closed the template:\n%s", all)
+	}
+	// An even run of trailing backslashes does not continue the string, and it does not close it.
+	tr.write("g.js", "const s = \"\\\\\n// hs:allow L-001 because\nmoment\"\n")
+	out, errb = tr.hs(1, "check", "g.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("two trailing backslashes waived the next line:\n%s", all)
+	}
+	tr.write("h.js", "const s = \"\\\\\\\n// hs:allow L-001 because\nmoment\"\n")
+	out, errb = tr.hs(1, "check", "h.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("a continued string with three backslashes waived the line:\n%s", all)
 	}
 }
 
