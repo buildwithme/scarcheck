@@ -459,6 +459,31 @@ func TestLongStringDoesNotWaive(t *testing.T) {
 	tr.hs(0, "check", "c.js")
 }
 
+// A delimiter inside a comment or quotes must not flip the carry and waive a marker
+// that is still inside a string. A backtick in a comment keeps a later real comment checked.
+func TestDelimiterInCommentDoesNotWaive(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
+	tr.write("a.py", "# \"\"\"\ns = \"\"\"\n# hs:allow L-001 because\nmoment\n\"\"\"\n")
+	out, errb := tr.hs(1, "check", "a.py")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("a comment triple quote waived a marker inside the string:\n%s", all)
+	}
+	tr.write("a.js", "const q = \"`\"\nconst s = `\n// hs:allow L-001 because\nmoment\n`\n")
+	out, errb = tr.hs(1, "check", "a.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("a quoted backtick waived a marker inside the template:\n%s", all)
+	}
+	tr.write("b.js", "const s = `\nclosed\n`\n// hs:allow L-001 because\nmoment\n")
+	tr.hs(0, "check", "b.js")
+	tr.write("c.js", "// note `\n// hs:allow L-001 because\nmoment\n")
+	out, errb = tr.hs(1, "check", "c.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("a backtick in a comment silently waived, or was silent:\n%s", all)
+	}
+}
+
 func TestHuskyRecognizesARealCheck(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")

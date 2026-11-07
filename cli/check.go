@@ -821,12 +821,13 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 // comment because its line starts inside a string, so the match is still reported.
 func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int, loc []int, note string), allow func(i int, reason string)) {
 	open := stringCarry(src)
+	unsure := unsureCarry(path, src)
 	for i, ln := range src {
 		locs := re.FindAllStringIndex(ln, -1)
 		if len(locs) == 0 {
 			continue
 		}
-		if reason, found := allowedAt(path, src, open, i, id); found {
+		if reason, found := allowedAt(path, src, open, unsure, i, id); found {
 			if reason != "" {
 				allow(i, reason)
 			} else {
@@ -834,7 +835,7 @@ func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int,
 			}
 			continue
 		}
-		note := buriedAllow(path, src, open, i, id)
+		note := buriedAllow(path, src, open, unsure, i, id)
 		for _, loc := range locs {
 			hit(i, loc, note)
 		}
@@ -870,13 +871,13 @@ func lineFinding(base Finding, id string, src []string, i int, loc []int, line f
 // backtick or triple-quoted string carried from the start of the file. A format with no
 // comments has no inline waiver. A // language also accepts a one-line /* */ comment.
 // A block that opened further up is not one.
-func allowedAt(path string, src []string, open []bool, i int, id string) (reason string, found bool) {
+func allowedAt(path string, src []string, open, unsure []bool, i int, id string) (reason string, found bool) {
 	marks := waiverMarks(path)
 	if len(marks) == 0 {
 		return "", false
 	}
 	for _, j := range []int{i, i - 1} {
-		if j < 0 || j >= len(src) || (j < len(open) && open[j]) {
+		if j < 0 || j >= len(src) || (j < len(open) && open[j]) || (j < len(unsure) && unsure[j]) {
 			continue
 		}
 		for _, mark := range marks {
@@ -922,7 +923,7 @@ func waiverMarks(path string) []string {
 
 // stringCarry[j] is true when line j begins inside a backtick or triple-quoted string
 // opened on an earlier line. The carry starts at the top of the file.
-// shortcut: a """ or ` inside some other string or comment can flip this; a flipped line is still checked.
+// This is not a language parser. unsureCarry refuses a waiver after a delimiter in a comment or quotes.
 func stringCarry(src []string) []bool {
 	open := make([]bool, len(src))
 	inB, inD, inS := false, false, false
@@ -933,21 +934,76 @@ func stringCarry(src []string) []bool {
 	return open
 }
 
-// buriedAllow is the note for a marker on this line or the line above that was not applied
-// because that line starts inside a string. The match stays a finding.
-func buriedAllow(path string, src []string, open []bool, i int, id string) string {
+// buriedAllow is the note for a marker on this line or the line above that was not applied.
+// The match stays a finding.
+func buriedAllow(path string, src []string, open, unsure []bool, i int, id string) string {
 	if allowMark(path) == "" {
 		return ""
 	}
 	for _, j := range []int{i, i - 1} {
-		if j < 0 || j >= len(src) || j >= len(open) || !open[j] {
+		if j < 0 || j >= len(src) || !strings.Contains(src[j], "hs:allow "+id) {
 			continue
 		}
-		if strings.Contains(src[j], "hs:allow "+id) {
+		if j < len(open) && open[j] {
 			return "hs:allow " + id + " is inside a string, so it was not a comment and this line was still checked"
+		}
+		if j < len(unsure) && unsure[j] {
+			return "hs:allow " + id + " was not applied because a ` or triple quote earlier in the file sits in a comment or quotes, so this line was still checked"
 		}
 	}
 	return ""
+}
+
+// unsureCarry[i] is true when an earlier line has a backtick or triple quote inside a
+// comment or inside single or double quotes. The carry cannot be trusted after that,
+// so a later waiver is not applied. A real comment in that tail stays checked.
+func unsureCarry(path string, src []string) []bool {
+	unsure := make([]bool, len(src))
+	mark := allowMark(path)
+	if mark == "" {
+		return unsure
+	}
+	seen := false
+	for i, line := range src {
+		unsure[i] = seen
+		if !seen && delimiterInCommentOrQuotes(line, mark) {
+			seen = true
+		}
+	}
+	return unsure
+}
+
+// delimiterInCommentOrQuotes reports a backtick or triple quote that this line's
+// comment, or its single or double quotes, would hide from the string carry.
+func delimiterInCommentOrQuotes(line, mark string) bool {
+	inS, inD, comment := false, false, false
+	for i := 0; i < len(line); {
+		if !inS && !inD && !comment && strings.HasPrefix(line[i:], mark) && !(mark == "//" && i > 0 && line[i-1] == ':') {
+			comment = true
+		}
+		if (comment || inS || inD) && (strings.HasPrefix(line[i:], `"""`) || strings.HasPrefix(line[i:], "'''") || line[i] == '`') {
+			return true
+		}
+		if !comment {
+			switch line[i] {
+			case '\\':
+				if (inS || inD) && i+1 < len(line) {
+					i += 2
+					continue
+				}
+			case '\'':
+				if !inD {
+					inS = !inS
+				}
+			case '"':
+				if !inS {
+					inD = !inD
+				}
+			}
+		}
+		i++
+	}
+	return false
 }
 
 // scanQuotes carries a backtick string and a triple-quoted string across one line.
