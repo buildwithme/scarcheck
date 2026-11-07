@@ -661,7 +661,7 @@ func runsStagedCheck(script string) bool {
 	return runs
 }
 
-// shortcut: straight-line commands only; if/while/for/case/{/(, eval, source, a shell, or a quoted command word ends the proof. Known status is only true, false, and :. The stock hook is the exact template. A shell parser when a hook needs a branch.
+// shortcut: allowlist is grammarWord, allowedLead, and one hookWrapper. Anything else is unknown. A shell parser when a hook needs a branch.
 // stagedHook reports that proof, whether a line added at the end would itself run,
 // whether the script is proven to exit non-zero (so a wrapper that runs it first
 // never reaches hs), and whether control flow this scan does not prove was seen.
@@ -701,18 +701,11 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 			first = rest
 		}
 		logical, unclosed, unfinished := joinLogical(first, lines, &i)
-		if unclosed {
-			dq, sq, bt = quoteCarry(logical, false, false, false)
-			if strings.Contains(logical, "<<") {
-				appendOK = false
-				return runs, false, false, false
-			}
-			continue
+		// An unclosed quote or a trailing \ we cannot join is outside the grammar.
+		if unclosed || unfinished {
+			return runs, false, false, true
 		}
-		if logical == "" || unfinished {
-			if unfinished {
-				appendOK = false
-			}
+		if logical == "" {
 			continue
 		}
 		if huskyPrelude(logical) {
@@ -726,11 +719,13 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 			return runs, false, false, true
 		}
 		if unknown || dIf < 0 || dLoop < 0 || dCase < 0 || dParen < 0 || dBrace < 0 {
-			appendOK = false
-			return runs, false, false, false
+			return runs, false, false, true
 		}
 		ifs, loops, cases, paren, brace = dIf, dLoop, dCase, dParen, dBrace
 		heredoc, heredocTabs = delim, tabs
+	}
+	if dq || sq || bt || heredoc != "" {
+		return runs, false, false, true
 	}
 	if open() || st.gate != gateRun || st.pipe != 0 || st.stopped {
 		appendOK = false
@@ -969,8 +964,8 @@ func readHookLine(line string, st *hookState, ifs, loops, cases, paren, brace in
 				neg = !neg
 				continue
 			}
-			// Unknown control flow ends the proof. A later check is not established.
-			if cmdStart && !isEnvAssign(word) && unprovenWord(word) {
+			// A word outside the grammar is not a command we can prove falls through.
+			if !grammarWord(word, delim != "") || (cmdStart && !isEnvAssign(word) && !knownLead(baseCmd(word))) {
 				st.unproven = true
 				return ran, ifs, loops, cases, paren, brace, delim, tabs, false, opaque
 			}
@@ -1049,28 +1044,53 @@ type hookState struct {
 	frames   []hookFrame
 }
 
-// unprovenWord is control flow this scan will not treat as fall-through.
-// A command word with a quote, a backtick, or $ can be exit. An assignment is not.
-func unprovenWord(word string) bool {
-	if strings.ContainsAny(word, "\"'`$") {
+// grammarWord is the allowlist of tokens. Operators are handled before this.
+// A heredoc marker is in the grammar only after this scan has accepted the << word.
+// shortcut: one wrapper and the names in allowedLead; a shell parser when a hook needs anything else.
+func grammarWord(word string, heredoc bool) bool {
+	if heredoc && strings.Contains(word, "<<") {
 		return true
 	}
-	switch baseCmd(word) {
-	case "if", "while", "until", "for", "case", "{", "(", "eval", "source", ".", "sh", "bash", "dash", "ksh", "zsh":
+	if word == "" {
+		return false
+	}
+	for i := 0; i < len(word); i++ {
+		switch word[i] {
+		case '&', '|', ';', '(', ')', '{', '}', '<', '>', '$', '`', '"', '\'', '\\', '*', '?', '[', ']', '#', '~', '!':
+			return false
+		}
+	}
+	return true
+}
+
+// allowedLead is the only command names trusted to run and return.
+// A path is trusted only when its base name is on this list (so /bin/sh is not).
+func allowedLead(name string) bool {
+	switch name {
+	case "hs", "echo", "cat", "npm", "test", "true", "false", ":", "set", "exit":
 		return true
 	}
 	return false
 }
 
-// unprovenLead catches `command eval` and `env sh`, where the shell word is not first.
-func unprovenLead(lead string, body []string) bool {
-	if unprovenWord(lead) {
+// knownLead is a command word this scan may start: a trusted name, or one wrapper.
+func knownLead(name string) bool {
+	return allowedLead(name) || hookWrapper(name)
+}
+
+// trustedForm is one plain command, or one known wrapper around one plain command.
+// Nested wrappers and unknown flags are not in the grammar.
+func trustedForm(lead string, body []string) bool {
+	if lead == "" {
 		return true
 	}
-	if len(body) == 0 || !hookWrapper(lead) {
+	if !hookWrapper(lead) {
+		return allowedLead(lead)
+	}
+	if len(body) == 0 || hookWrapper(baseCmd(body[0])) {
 		return false
 	}
-	return unprovenWord(body[0])
+	return allowedLead(baseCmd(body[0]))
 }
 
 func frameWord(word string) bool {
@@ -1158,7 +1178,7 @@ func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, next
 	}
 	lead, body := splitCmd(toks)
 	isCheck := simpleStaged(toks)
-	if !isCheck && unprovenLead(lead, body) {
+	if !trustedForm(lead, body) {
 		s.unproven = true
 		return false
 	}
