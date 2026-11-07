@@ -857,7 +857,20 @@ func readHookLine(line string, st *hookState) (ran bool, delim string, tabs, unk
 		case "|":
 			take("|")
 			cmdStart = true
-		case "&", ";":
+		case "&":
+			// A line that is only & is a syntax error when the shell must still be here.
+			if len(cur) == 0 {
+				if must, _ := st.reach(); must {
+					st.dropIfReached()
+					st.unproven = true
+					return false, delim, tabs, false, opaque
+				}
+			}
+			take(word)
+			st.gate = gateRun
+			st.pipe = 0
+			cmdStart = true
+		case ";":
 			take(word)
 			st.gate = gateRun
 			st.pipe = 0

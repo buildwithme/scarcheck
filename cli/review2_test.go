@@ -393,6 +393,8 @@ func TestRunsStagedCheck(t *testing.T) {
 		"hs check --staged; exit 0\n":                                                false,
 		"hs check --staged;\n":                                                       true,
 		"hs check --staged &\n":                                                      false,
+		"hs check --staged\n&\n":                                                     false,
+		"hs check --staged && exit 0\n&\n":                                           true,
 		"exec false\nhs check --staged\n":                                            false,
 		"{ exit 0; }\nhs check --staged\n":                                           false,
 		"( exit 0 )\nhs check --staged\n":                                            false,
@@ -512,6 +514,9 @@ func TestRunsStagedCheck(t *testing.T) {
 	}
 	if runs, _, _, un := stagedHook("hs check --staged && {\ntrue\n"); runs || !un {
 		t.Fatalf("an unknown group after && counted as the check: runs %v unproven %v", runs, un)
+	}
+	if runs, _, _, un := stagedHook("hs check --staged\n&\n"); runs || !un {
+		t.Fatalf("a lone & after the check counted: runs %v unproven %v", runs, un)
 	}
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -709,6 +714,31 @@ func TestCommitLandsWhenTheHookDoesNotEnforce(t *testing.T) {
 		if err == nil || !strings.Contains(string(out), "HS001") {
 			t.Fatalf("broken argv did not fail closed: %v\n%s", err, out)
 		}
+	}
+
+	bare := hsBin + " check --staged\n&\n"
+	writeHook(bare)
+	if statusOn() {
+		t.Fatal("status said on for a lone &")
+	}
+	_, se := tr.hs(0, "hooks", "install", "pre-commit")
+	script := "#!/bin/sh\n" + bare
+	if got := tr.read(".git/hooks/pre-commit"); got != script || !strings.Contains(se, "not changed") || strings.Contains(se, "already") {
+		t.Fatalf("install accepted a lone &: %q\n%s", got, se)
+	}
+	tr.git("reset", "-q", "--mixed", "HEAD")
+	tr.git("add", "--", "ok.js")
+	clean := exec.Command("git", "commit", "-qm", "clean")
+	clean.Dir = tr.root
+	if out, err := clean.CombinedOutput(); err == nil || strings.Contains(string(out), "L-001") {
+		t.Fatalf("a clean commit was not a syntax failure: %v\n%s", err, out)
+	}
+	writeHook(hsBin + " check --staged && exit 0\n&\n")
+	if !statusOn() {
+		t.Fatal("status dropped & after && exit 0, which success never reaches")
+	}
+	if code, out := commit(); code == 0 {
+		t.Fatalf("&& exit 0 then & let the failing check land:\n%s", out)
 	}
 }
 
