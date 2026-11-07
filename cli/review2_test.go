@@ -322,6 +322,16 @@ func TestRunsStagedCheck(t *testing.T) {
 		"true hs check --staged\n":                                 false,
 		"npx --yes hs check --staged\n":                            true,
 		"exec -- hs check --staged\n":                              true,
+		"command hs check --staged\n":                              true,
+		"hs check --staged && echo ok\n":                           true,
+		"command -v hs check --staged\n":                           false,
+		"hs check foo && echo --staged\n":                          false,
+		"exec -a hs check --staged\n":                              false,
+		"npx --no-install hs check --staged\n":                     false,
+		"FOO=1 hs check --staged\n":                                true,
+		"hs check foo --staged\n":                                  true,
+		"hs check --staged # note\n":                               true,
+		"\"hs check --staged\"\n":                                  false,
 	} {
 		if got := runsStagedCheck(s); got != want {
 			t.Errorf("runsStagedCheck(%q) = %v", s, got)
@@ -460,7 +470,8 @@ func TestLongStringDoesNotWaive(t *testing.T) {
 }
 
 // A delimiter inside a comment or quotes must not flip the carry and waive a marker
-// that is still inside a string. A backtick in a comment keeps a later real comment checked.
+// that is still inside a string. A backtick in a comment is not a string, so a later
+// real comment still waives.
 func TestDelimiterInCommentDoesNotWaive(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -477,10 +488,78 @@ func TestDelimiterInCommentDoesNotWaive(t *testing.T) {
 	}
 	tr.write("b.js", "const s = `\nclosed\n`\n// hs:allow L-001 because\nmoment\n")
 	tr.hs(0, "check", "b.js")
+	// A backtick inside a comment is not a string. A later real comment still waives.
 	tr.write("c.js", "// note `\n// hs:allow L-001 because\nmoment\n")
+	tr.hs(0, "check", "c.js")
+	tr.write("d.js", "/* ` */\nconst s = `closed`\n// hs:allow L-001 because\nmoment\n")
+	tr.hs(0, "check", "d.js")
+}
+
+// A marker inside a string must not waive, including when a comment or a
+// backslash makes a naive carry think the string closed. A YAML block scalar
+// is not a comment either. This is not a language parser: a `${` that contains
+// a backtick, or a YAML `|`/`>` block, keeps later waivers checked.
+func TestWaiverDoesNotTrustAClosedCarry(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
+	tr.write("a.js", "/* ` */\nconst s = `\n// hs:allow L-001 because\nmoment\n`\n")
+	out, errb := tr.hs(1, "check", "a.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("a block-comment backtick closed the template:\n%s", all)
+	}
+	tr.write("b.js", "const s = \"\\\n// hs:allow L-001 because\nmoment\"\n")
+	out, errb = tr.hs(1, "check", "b.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("a continued string waived the next line:\n%s", all)
+	}
+	tr.write("c.js", "const s = `${`// hs:allow L-001 because\nmoment`}`\n")
 	out, errb = tr.hs(1, "check", "c.js")
 	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
-		t.Fatalf("a backtick in a comment silently waived, or was silent:\n%s", all)
+		t.Fatalf("a nested template waived the line:\n%s", all)
+	}
+	tr.write("d.yaml", "key: |\n  # hs:allow L-001 because\n  moment\n")
+	out, errb = tr.hs(1, "check", "d.yaml")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "still checked") {
+		t.Fatalf("a YAML block scalar waived the line:\n%s", all)
+	}
+}
+
+// A path the user named that this check did not read is not a clean run.
+// Naming nothing still warns and exits 0. --ci already fails the skip.
+func TestNamedUnreadIsNotClean(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
+	if err := os.Symlink("/etc/hostname", filepath.Join(tr.root, "a.js")); err != nil {
+		t.Fatal(err)
+	}
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "link")
+	out, errb := tr.hs(1, "check", "a.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "HS016") || !strings.Contains(all, "a.js") {
+		t.Fatalf("a named absolute link looked clean:\n%s", all)
+	}
+	out, errb = tr.hs(0, "check", "--allow-skip", "a.js")
+	if all := out + errb; !strings.Contains(all, "No repeats") || !strings.Contains(all, "skipped") || strings.Contains(all, "HS016") {
+		t.Fatalf("--allow-skip should warn and pass:\n%s", all)
+	}
+	out, errb = tr.hs(0, "check", "--all")
+	if all := out + errb; !strings.Contains(all, "No repeats") || !strings.Contains(all, "skipped") {
+		t.Fatalf("an unnamed skip should stay a warning:\n%s", all)
+	}
+	if os.Geteuid() == 0 {
+		return
+	}
+	tr.write("b.js", "ok\n")
+	tr.git("add", "b.js")
+	tr.git("commit", "-qm", "b")
+	if err := os.Chmod(filepath.Join(tr.root, "b.js"), 0); err != nil {
+		t.Fatal(err)
+	}
+	out, errb = tr.hs(1, "check", "b.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "HS016") || !strings.Contains(all, "b.js") {
+		t.Fatalf("a named unreadable file looked clean:\n%s", all)
 	}
 }
 

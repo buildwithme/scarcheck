@@ -3650,6 +3650,87 @@ func TestReplayDoesNotTrustUnreadBytes(t *testing.T) {
 	notVerified(tr, ".hindsight/x.js", grepJS...)
 }
 
+// Coverage is every path that can hold the bytes, including a file the check
+// does not read. The same blob under .hindsight or in a managed file is not a
+// deletion. A new unread file that contains the matched text is not one either.
+// A preexisting unread file with different bytes still is not.
+func TestReplaySeesHiddenCopies(t *testing.T) {
+	notVerified := func(tr *testRepo, path string, args ...string) {
+		t.Helper()
+		s, e := tr.hs(1, args...)
+		got := s + e
+		if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, path+" was not read") {
+			t.Fatalf("%s:\n%s", path, got)
+		}
+	}
+	verified := func(tr *testRepo, args ...string) {
+		t.Helper()
+		s, e := tr.hs(0, args...)
+		got := s + e
+		if !strings.Contains(got, "verified ·") || strings.Contains(got, "Not verified") {
+			t.Fatalf("want a pass:\n%s", got)
+		}
+	}
+	commit := func(tr *testRepo) {
+		t.Helper()
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "after")
+	}
+	start := func() *testRepo {
+		t.Helper()
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.write("a.js", "moment\n")
+		tr.git("add", "a.js")
+		tr.git("commit", "-qm", "add")
+		return tr
+	}
+	grep := []string{"learn", "--from-commit", "HEAD", "--check", "grep:moment", "--rule", "No moment", "--yes"}
+	grepJS := []string{"learn", "--from-commit", "HEAD", "--check", "grep:moment@*.js", "--rule", "No moment", "--yes"}
+
+	tr := start()
+	tr.git("rm", "-q", "a.js")
+	tr.write(".hindsight/keep.js", "moment\n")
+	commit(tr)
+	notVerified(tr, ".hindsight/keep.js", grep...)
+
+	tr = start()
+	tr.write(".hindsight/keep.js", "moment\n")
+	tr.git("add", ".hindsight/keep.js")
+	tr.git("commit", "-qm", "copy")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	notVerified(tr, ".hindsight/keep.js", grep...)
+
+	tr = start()
+	tr.write(".hindsight/keep.js", "other\n")
+	tr.git("add", ".hindsight/keep.js")
+	tr.git("commit", "-qm", "other")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	verified(tr, grep...)
+
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	tr.write("CLAUDE.md", "moment\n")
+	commit(tr)
+	notVerified(tr, "CLAUDE.md", grepJS...)
+
+	tr = start()
+	tr.git("rm", "-q", "a.js")
+	tr.write("b.js", "moment\n\x00")
+	commit(tr)
+	notVerified(tr, "b.js", grep...)
+
+	tr = start()
+	tr.write("run.sh", "moment\x00\n")
+	tr.git("add", "run.sh")
+	tr.git("commit", "-qm", "binary")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	verified(tr, grep...)
+}
+
 // A guard is the command the hook recorded. It is not a replay of files, and a code check
 // from the same session is not verified from HEAD movement.
 func TestGuardIsNotAFileReplay(t *testing.T) {

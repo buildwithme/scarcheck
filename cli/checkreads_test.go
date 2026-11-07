@@ -454,7 +454,8 @@ func TestCheckReadsAllowedLinks(t *testing.T) {
 
 // The cap set to 5: 3 grep lessons and 3 links out of the repo make 9 skipped entries; the run
 // keeps 5 in today's order (lesson, then file) and counts 4, while skipped_files still counts each
-// file once and fails --ci. The parts' skips name each file once, in the first part that skipped it.
+// file once. Naming the paths is HS016, as --ci is. The parts' skips name each file once, in the
+// first part that skipped it.
 func TestCheckReadsSkippedCap(t *testing.T) {
 	limitSeam(t, &checkKeepCap, 5)
 	tr := readsRepo(t, `moment\(`)
@@ -464,7 +465,10 @@ func TestCheckReadsSkippedCap(t *testing.T) {
 	for _, f := range files {
 		symlink(t, "/etc/hosts", filepath.Join(tr.root, f))
 	}
-	c := readsCheck(t, tr, 0, tr.paths(files...)...)
+	c := readsCheck(t, tr, 1, tr.paths(files...)...)
+	if c.Error == nil || c.Error.Code != "HS016" {
+		t.Fatalf("a named unread file: error %+v, want HS016", c.Error)
+	}
 	var got []string
 	for _, s := range c.Data.Skipped {
 		got = append(got, s.Lesson+" "+strings.Fields(s.Reason)[0])

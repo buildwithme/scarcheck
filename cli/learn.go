@@ -29,9 +29,16 @@ type evalled struct {
 	fill     []skippedFile // what a command check's fill left out
 	files    []string
 	unread   map[string]bool
-	blob     map[string]string // path -> content id, for a file this check covers
+	blob     map[string]string // path -> content id, for every file in the tree
 	readID   map[string]bool   // content ids read as text
 	hideAt   map[string]string // content id -> one path that holds it and was not read
+	held     []heldBytes       // a hidden file small enough to scan for a moved match
+}
+
+// heldBytes is one hidden file's content, when it is small enough to scan.
+type heldBytes struct {
+	path, id string
+	body     []byte
 }
 
 // evalAt runs code checks against a commit: blobs from the object database, each command in a
@@ -107,37 +114,70 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) (evalled, error) {
 	unreadLinks(tree, cr)
 	fillSkipped := skippedOf(skips)
 	unread := proofUnread(tree, cr, fillSkipped, command)
-	blob, readID, hideAt := contentCoverage(tree, cr, unread, command)
-	return evalled{findings: out, check: cr.skips, fill: fillSkipped, files: files, unread: unread, blob: blob, readID: readID, hideAt: hideAt}, nil
+	blob, readID, hideAt, held := contentCoverage(tree, cr, unread, command)
+	return evalled{findings: out, check: cr.skips, fill: fillSkipped, files: files, unread: unread, blob: blob, readID: readID, hideAt: hideAt, held: held}, nil
 }
 
-// contentCoverage is the content id of each file this check covers. A grep covers the paths it
-// selects. A command check has no path list, so it covers every file. An unread file's id is
-// hidden; a file that was read keeps its id in readID too, so a copy that is still read is not hidden.
-func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, command bool) (blob map[string]string, readID map[string]bool, hideAt map[string]string) {
+// hideScan is how much of a hidden file a replay will read to see if the matched text moved.
+// shortcut: a hidden file over 64KB, or past 1MB of them, is not scanned for a moved match. The same blob id still blocks.
+const hideScan = 64 << 10
+
+// contentCoverage records every file's content id. A file the check read is in readID.
+// A file it did not read, including one needs() skips (.hindsight, a managed file), is hidden.
+// held keeps a small hidden file's bytes so a different blob can still be the same match.
+func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, command bool) (blob map[string]string, readID map[string]bool, hideAt map[string]string, held []heldBytes) {
 	blob, readID, hideAt = map[string]string{}, map[string]bool{}, map[string]string{}
 	if tree == nil || tree.ents == nil {
 		return
 	}
-	var need []int
 	for _, f := range cr.files {
-		if !command && len(cr.needs(f, need[:0])) == 0 {
-			continue
-		}
 		id, ok := blobID(tree, f)
 		if !ok {
 			continue
 		}
 		blob[f] = id
-		if unread[f] {
-			if _, seen := hideAt[id]; !seen {
-				hideAt[id] = f
-			}
+		if (command || len(cr.needs(f, nil)) > 0) && !unread[f] {
+			readID[id] = true
 			continue
 		}
-		readID[id] = true
+		if cur, seen := hideAt[id]; !seen || f < cur {
+			hideAt[id] = f
+		}
+	}
+	budget := 1 << 20
+	seen := map[string]bool{}
+	for _, f := range cr.files {
+		id := blob[f]
+		if id == "" || readID[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		h := heldBytes{path: f, id: id}
+		if n, ok := blobLen(tree, f); ok && n <= hideScan && int(n) <= budget {
+			if b, err := tree.Read(f); err == nil && len(b) <= hideScan {
+				h.body = b
+				budget -= len(b)
+			}
+		}
+		held = append(held, h)
 	}
 	return
+}
+
+func blobLen(tree *objTree, p string) (int64, bool) {
+	i, ok := tree.find(p)
+	if !ok || tree.ents[i].mode == modeSubmodule {
+		return 0, false
+	}
+	if tree.ents[i].mode == modeLink {
+		e, err := tree.resolve(p)
+		if err != nil {
+			return 0, false
+		}
+		i = e
+	}
+	n, err := tree.size(tree.ents[i].id)
+	return n, err == nil
 }
 
 // blobID is the content id of p. A link uses the file it lands on. A path this tree will not
@@ -292,7 +332,43 @@ func lostRead(before, after evalled, command bool) string {
 			path = p
 		}
 	}
+	if path != "" {
+		return path
+	}
+	// The same text in a new blob (a NUL added on a new path) is still that match.
+	// A file that was already hidden, and does not hold the old blob, is not.
+	for _, fd := range before.findings {
+		if fd.Check != "grep" || fd.Match == "" {
+			continue
+		}
+		needle := []byte(fd.Match)
+		for _, h := range after.held {
+			if len(h.body) == 0 || hiddenBefore(before, h.path) || !bytes.Contains(h.body, needle) {
+				continue
+			}
+			if path == "" || h.path < path {
+				path = h.path
+			}
+		}
+	}
 	return path
+}
+
+func hiddenBefore(before evalled, path string) bool {
+	if before.unread[path] {
+		return true
+	}
+	for _, p := range before.hideAt {
+		if p == path {
+			return true
+		}
+	}
+	for _, h := range before.held {
+		if h.path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // skippedFile is one entry a replay's fills left out; the path is raw, escaped where a line is built.

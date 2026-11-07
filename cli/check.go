@@ -820,14 +820,13 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 // allow for each line an "hs:allow <id> <reason>" allows. note is set when a marker was not a
 // comment because its line starts inside a string, so the match is still reported.
 func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int, loc []int, note string), allow func(i int, reason string)) {
-	open := stringCarry(src)
-	unsure := unsureCarry(path, src)
+	start := waiverCarry(path, src)
 	for i, ln := range src {
 		locs := re.FindAllStringIndex(ln, -1)
 		if len(locs) == 0 {
 			continue
 		}
-		if reason, found := allowedAt(path, src, open, unsure, i, id); found {
+		if reason, found := allowedAt(path, src, start, i, id); found {
 			if reason != "" {
 				allow(i, reason)
 			} else {
@@ -835,7 +834,7 @@ func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int,
 			}
 			continue
 		}
-		note := buriedAllow(path, src, open, unsure, i, id)
+		note := buriedAllow(path, src, start, i, id)
 		for _, loc := range locs {
 			hit(i, loc, note)
 		}
@@ -867,199 +866,231 @@ func lineFinding(base Finding, id string, src []string, i int, loc []int, line f
 }
 
 // allowedAt finds "hs:allow <id> <reason>" in a comment on line i or the line above.
-// A marker inside a string is not a comment. open[j] is true when line j begins inside a
-// backtick or triple-quoted string carried from the start of the file. A format with no
-// comments has no inline waiver. A // language also accepts a one-line /* */ comment.
-// A block that opened further up is not one.
-func allowedAt(path string, src []string, open, unsure []bool, i int, id string) (reason string, found bool) {
-	marks := waiverMarks(path)
-	if len(marks) == 0 {
+// A marker inside a string or a block comment is not one. A // language also accepts
+// a one-line /* */ comment. A format with no comments has no inline waiver.
+func allowedAt(path string, src []string, start []qstate, i int, id string) (reason string, found bool) {
+	mark := allowMark(path)
+	if mark == "" {
 		return "", false
 	}
 	for _, j := range []int{i, i - 1} {
-		if j < 0 || j >= len(src) || (j < len(open) && open[j]) || (j < len(unsure) && unsure[j]) {
+		if j < 0 || j >= len(src) {
 			continue
 		}
-		for _, mark := range marks {
-			at := commentAt(src[j], mark)
-			if at < 0 {
-				continue
-			}
-			body := src[j][at+len(mark):]
-			closer := ""
-			switch mark {
-			case "/*":
-				closer = "*/"
-			case "<!--":
-				closer = "-->"
-			}
-			if closer != "" {
-				if end := strings.Index(body, closer); end >= 0 {
-					body = body[:end]
-				}
-			}
-			for _, m := range allowRe.FindAllStringSubmatch(body, -1) {
-				if m[1] == id {
-					r := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(m[2]), "*/->#"))
-					return r, true
-				}
+		_, at := scanWaiverLine(src[j], mark, start[j])
+		if at < 0 {
+			continue
+		}
+		body := waiverBody(src[j], at)
+		for _, m := range allowRe.FindAllStringSubmatch(body, -1) {
+			if m[1] == id {
+				r := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(m[2]), "*/->#"))
+				return r, true
 			}
 		}
 	}
 	return "", false
 }
 
-// waiverMarks is the comment syntaxes a waiver may use. // languages also use one-line block comments.
-func waiverMarks(path string) []string {
-	switch mark := allowMark(path); mark {
-	case "":
-		return nil
-	case "//":
-		return []string{"//", "/*"}
-	default:
-		return []string{mark}
-	}
+// qstate is how far a waiver scan has read. It is not a language parser.
+// bt/d3/s3 are a backtick or triple-quoted string, blk a /* */ comment, dq/sq an
+// ordinary string continued with a trailing backslash. interp is an open ${ inside bt.
+// unsure sticks: a nested backtick, or a YAML | or > block, and every later waiver stays checked.
+type qstate struct {
+	bt, d3, s3, blk, dq, sq, unsure, interp bool
 }
 
-// stringCarry[j] is true when line j begins inside a backtick or triple-quoted string
-// opened on an earlier line. The carry starts at the top of the file.
-// This is not a language parser. unsureCarry refuses a waiver after a delimiter in a comment or quotes.
-func stringCarry(src []string) []bool {
-	open := make([]bool, len(src))
-	inB, inD, inS := false, false, false
+func (s qstate) blocked() bool {
+	return s.unsure || s.bt || s.d3 || s.s3 || s.blk || s.dq || s.sq
+}
+
+// waiverCarry[i] is the scan state at the start of line i.
+func waiverCarry(path string, src []string) []qstate {
+	start := make([]qstate, len(src))
+	mark := allowMark(path)
+	var st qstate
 	for i, line := range src {
-		open[i] = inB || inD || inS
-		inB, inD, inS = scanQuotes(line, inB, inD, inS)
+		start[i] = st
+		st, _ = scanWaiverLine(line, mark, st)
 	}
-	return open
+	return start
 }
 
 // buriedAllow is the note for a marker on this line or the line above that was not applied.
 // The match stays a finding.
-func buriedAllow(path string, src []string, open, unsure []bool, i int, id string) string {
-	if allowMark(path) == "" {
+func buriedAllow(path string, src []string, start []qstate, i int, id string) string {
+	mark := allowMark(path)
+	if mark == "" {
 		return ""
 	}
 	for _, j := range []int{i, i - 1} {
 		if j < 0 || j >= len(src) || !strings.Contains(src[j], "hs:allow "+id) {
 			continue
 		}
-		if j < len(open) && open[j] {
-			return "hs:allow " + id + " is inside a string, so it was not a comment and this line was still checked"
+		st := start[j]
+		end, at := scanWaiverLine(src[j], mark, st)
+		if at >= 0 {
+			continue
 		}
-		if j < len(unsure) && unsure[j] {
-			return "hs:allow " + id + " was not applied because a ` or triple quote earlier in the file sits in a comment or quotes, so this line was still checked"
+		if st.unsure || end.unsure {
+			return "hs:allow " + id + " was not applied because an earlier line is a YAML block or a nested template this check does not parse, so this line was still checked"
 		}
+		return "hs:allow " + id + " is inside a string, so it was not a comment and this line was still checked"
 	}
 	return ""
 }
 
-// unsureCarry[i] is true when an earlier line has a backtick or triple quote inside a
-// comment or inside single or double quotes. The carry cannot be trusted after that,
-// so a later waiver is not applied. A real comment in that tail stays checked.
-func unsureCarry(path string, src []string) []bool {
-	unsure := make([]bool, len(src))
-	mark := allowMark(path)
-	if mark == "" {
-		return unsure
+// waiverBody is the comment text after the mark at, with a one-line closer removed.
+func waiverBody(line string, at int) string {
+	used := line[at:]
+	n := 2
+	closer := ""
+	switch {
+	case strings.HasPrefix(used, "/*"):
+		closer = "*/"
+	case strings.HasPrefix(used, "<!--"):
+		n = 4
+		closer = "-->"
+	case strings.HasPrefix(used, "--"):
+		n = 2
+	case strings.HasPrefix(used, "#"):
+		n = 1
 	}
-	seen := false
-	for i, line := range src {
-		unsure[i] = seen
-		if !seen && delimiterInCommentOrQuotes(line, mark) {
-			seen = true
+	body := used[n:]
+	if closer != "" {
+		if end := strings.Index(body, closer); end >= 0 {
+			body = body[:end]
 		}
 	}
-	return unsure
+	return body
 }
 
-// delimiterInCommentOrQuotes reports a backtick or triple quote that this line's
-// comment, or its single or double quotes, would hide from the string carry.
-func delimiterInCommentOrQuotes(line, mark string) bool {
-	inS, inD, comment := false, false, false
+// scanWaiverLine reads one line from st. A comment in code returns its byte index.
+// Delimiters inside a comment or a string do not open another string.
+// shortcut: `${` closed by a backtick, or a YAML key: |/> block, sticks unsure for the rest of the file. A real comment after that stays checked.
+func scanWaiverLine(line, mark string, st qstate) (qstate, int) {
+	if st.unsure {
+		return st, -1
+	}
+	if mark == "#" && !st.blocked() && yamlBlock(line) {
+		st.unsure = true
+		return st, -1
+	}
+	comment := -1
 	for i := 0; i < len(line); {
-		if !inS && !inD && !comment && strings.HasPrefix(line[i:], mark) && !(mark == "//" && i > 0 && line[i-1] == ':') {
-			comment = true
-		}
-		if (comment || inS || inD) && (strings.HasPrefix(line[i:], `"""`) || strings.HasPrefix(line[i:], "'''") || line[i] == '`') {
-			return true
-		}
-		if !comment {
-			switch line[i] {
-			case '\\':
-				if (inS || inD) && i+1 < len(line) {
-					i += 2
-					continue
-				}
-			case '\'':
-				if !inD {
-					inS = !inS
-				}
-			case '"':
-				if !inS {
-					inD = !inD
-				}
-			}
-		}
-		i++
-	}
-	return false
-}
-
-// scanQuotes carries a backtick string and a triple-quoted string across one line.
-func scanQuotes(line string, inB, inD, inS bool) (bool, bool, bool) {
-	for k := 0; k < len(line); {
 		switch {
-		case !inB && !inS && strings.HasPrefix(line[k:], `"""`):
-			inD = !inD
-			k += 3
-		case !inB && !inD && strings.HasPrefix(line[k:], "'''"):
-			inS = !inS
-			k += 3
-		case !inD && !inS && line[k] == '`':
-			inB = !inB
-			k++
-		default:
-			k++
-		}
-	}
-	return inB, inD, inS
-}
-
-// commentAt is the byte index of mark starting a comment, or -1. A mark inside quotes or
-// backticks, and "//" in "://", is not one.
-func commentAt(line, mark string) int {
-	inS, inD, inB := false, false, false
-	for i := 0; i < len(line); {
-		if !inS && !inD && !inB && strings.HasPrefix(line[i:], mark) {
-			if mark == "//" && i > 0 && line[i-1] == ':' {
-				i++
-				continue
-			}
-			return i
-		}
-		switch line[i] {
-		case '\\':
-			if (inS || inD) && !inB && i+1 < len(line) {
+		case st.blk:
+			if strings.HasPrefix(line[i:], "*/") {
+				st.blk = false
 				i += 2
 				continue
 			}
-		case '\'':
-			if !inD && !inB {
-				inS = !inS
+			i++
+		case st.bt:
+			if line[i] == '`' {
+				if st.interp {
+					st.unsure = true
+					return st, -1
+				}
+				st.bt = false
+				i++
+				continue
 			}
-		case '"':
-			if !inS && !inB {
-				inD = !inD
+			if strings.HasPrefix(line[i:], "${") {
+				st.interp = true
+				i += 2
+				continue
 			}
-		case '`':
-			if !inS && !inD {
-				inB = !inB
+			if st.interp && line[i] == '}' {
+				st.interp = false
 			}
+			i++
+		case st.d3:
+			if strings.HasPrefix(line[i:], `"""`) {
+				st.d3 = false
+				i += 3
+				continue
+			}
+			i++
+		case st.s3:
+			if strings.HasPrefix(line[i:], "'''") {
+				st.s3 = false
+				i += 3
+				continue
+			}
+			i++
+		case st.dq || st.sq:
+			if line[i] == '\\' {
+				if i+1 >= len(line) {
+					return st, comment
+				}
+				i += 2
+				continue
+			}
+			if (st.dq && line[i] == '"') || (st.sq && line[i] == '\'') {
+				st.dq, st.sq = false, false
+			}
+			i++
+		case mark != "" && mark != "/*" && strings.HasPrefix(line[i:], mark) && !(mark == "//" && i > 0 && line[i-1] == ':'):
+			return st, i
+		case (mark == "//" || mark == "/*") && strings.HasPrefix(line[i:], "/*"):
+			if end := strings.Index(line[i+2:], "*/"); end >= 0 {
+				if comment < 0 {
+					comment = i
+				}
+				i += 2 + end + 2
+				continue
+			}
+			st.blk = true
+			i += 2
+		case strings.HasPrefix(line[i:], `"""`):
+			st.d3 = true
+			i += 3
+		case strings.HasPrefix(line[i:], "'''"):
+			st.s3 = true
+			i += 3
+		case line[i] == '`':
+			st.bt = true
+			i++
+		case line[i] == '"':
+			st.dq = true
+			i++
+		case line[i] == '\'':
+			st.sq = true
+			i++
+		default:
+			i++
 		}
-		i++
 	}
-	return -1
+	if st.dq || st.sq {
+		st.dq, st.sq = false, false
+	}
+	return st, comment
+}
+
+// yamlBlock is a YAML block scalar header (key: | or key: >). The following lines are
+// not comments, and this check does not find where the block ends.
+func yamlBlock(line string) bool {
+	s := strings.TrimSpace(line)
+	if s == "" || s[0] == '#' {
+		return false
+	}
+	if i := strings.Index(s, " #"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	i := strings.Index(s, ":")
+	if i < 0 {
+		return false
+	}
+	rest := strings.TrimSpace(s[i+1:])
+	if rest == "" || (rest[0] != '|' && rest[0] != '>') {
+		return false
+	}
+	rest = strings.TrimSpace(rest[1:])
+	if len(rest) > 0 && (rest[0] == '+' || rest[0] == '-') {
+		rest = strings.TrimSpace(rest[1:])
+	}
+	return rest == ""
 }
 
 // errCantRun marks a command that could not run at all, as opposed to one that failed.
@@ -1620,12 +1651,13 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		}
 		return nil, internalErr(cr.readErr)
 	}
-	// In CI a counted skip fails the check, unless --allow-skip: a file nobody read must not pass.
+	// In CI, or when the user named the path, a skip is not a clean run.
+	// Naming nothing still warns. --allow-skip keeps the warning.
 	var skipErr *HSError
 	var summaryNotes []string
 	if len(cr.skips) > 0 {
 		line := skipLine(cr.skips)
-		if ci && !f.has("allow-skip") {
+		if (ci || len(pos) > 0) && !f.has("allow-skip") {
 			skipErr = &HSError{Code: "HS016", Exit: 1, Message: plural(len(cr.skips), "file", "files") + " could not be checked", Why: line,
 				Fix: skipFix(cr.skips)}
 			summaryNotes = append(summaryNotes, "Failed: "+line)

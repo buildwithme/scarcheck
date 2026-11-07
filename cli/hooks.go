@@ -601,7 +601,8 @@ const huskyLine = "hs check --staged"
 
 // runsStagedCheck is true when a hook script runs hs check --staged. Flags may sit
 // before or after check (hs --offline check --staged). A comment, an echo, or a no-op
-// such as ": hs check --staged" does not count. Wrappers that do run it (exec, npx) do.
+// such as ": hs check --staged" does not count. A line with quotes, substitution, or a
+// flag this scan does not know is not established, so install does not treat it as done.
 func runsStagedCheck(script string) bool {
 	for _, ln := range strings.Split(script, "\n") {
 		if stagedCheckLine(strings.TrimSpace(ln)) {
@@ -612,34 +613,120 @@ func runsStagedCheck(script string) bool {
 }
 
 func stagedCheckLine(ln string) bool {
-	if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "echo ") {
+	if ln == "" || strings.HasPrefix(ln, "#") {
 		return false
 	}
-	seenHS, seenCheck := false, false
+	if strings.ContainsAny(ln, "\"'`$<>(){}\\") {
+		return false
+	}
+	if i := strings.Index(ln, " #"); i >= 0 {
+		ln = strings.TrimSpace(ln[:i])
+	}
+	for _, cmd := range splitSimple(ln) {
+		if simpleStaged(cmd) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitSimple(ln string) [][]string {
+	var cmds [][]string
+	var cur []string
+	flush := func() {
+		if len(cur) > 0 {
+			cmds = append(cmds, cur)
+			cur = nil
+		}
+	}
 	for _, f := range strings.Fields(ln) {
-		if !seenHS {
-			base := f
-			if i := strings.LastIndex(base, "/"); i >= 0 {
-				base = base[i+1:]
-			}
-			if base == "hs" {
-				seenHS = true
+		switch f {
+		case "&&", "||", "|", "&", ";":
+			flush()
+		default:
+			if strings.HasSuffix(f, ";") {
+				cur = append(cur, strings.TrimSuffix(f, ";"))
+				flush()
 				continue
 			}
-			if hookWrapper(f) || strings.HasPrefix(f, "-") {
-				continue // npx --yes, exec --
-			}
+			cur = append(cur, f)
+		}
+	}
+	flush()
+	return cmds
+}
+
+func simpleStaged(toks []string) bool {
+	i := 0
+	for i < len(toks) && isEnvAssign(toks[i]) {
+		i++
+	}
+	for i < len(toks) && hookWrapper(baseCmd(toks[i])) {
+		name := baseCmd(toks[i])
+		i++
+		var ok bool
+		i, ok = wrapperFlags(name, toks, i)
+		if !ok {
 			return false
 		}
-		if f == "check" {
+		for i < len(toks) && isEnvAssign(toks[i]) {
+			i++
+		}
+	}
+	if i >= len(toks) || baseCmd(toks[i]) != "hs" {
+		return false
+	}
+	i++
+	seenCheck := false
+	for ; i < len(toks); i++ {
+		f := toks[i]
+		if !seenCheck && f == "check" {
 			seenCheck = true
 			continue
 		}
 		if seenCheck && f == "--staged" {
 			return true
 		}
+		if strings.HasPrefix(f, "-") || seenCheck {
+			continue
+		}
+		return false
 	}
 	return false
+}
+
+func baseCmd(f string) string {
+	if i := strings.LastIndex(f, "/"); i >= 0 {
+		return f[i+1:]
+	}
+	return f
+}
+
+func isEnvAssign(t string) bool {
+	return strings.Contains(t, "=") && !strings.HasPrefix(t, "-")
+}
+
+// wrapperFlags skips flags that still run the next command. Any other flag is not established.
+func wrapperFlags(name string, toks []string, i int) (int, bool) {
+	allow := map[string]bool{}
+	switch name {
+	case "exec":
+		if i < len(toks) && toks[i] == "--" {
+			return i + 1, true
+		}
+	case "npx", "pnpm", "yarn", "bunx":
+		allow["--yes"], allow["-y"] = true, true
+	case "command", "env", "nice", "time", "sudo":
+	default:
+		return i, false
+	}
+	for i < len(toks) && strings.HasPrefix(toks[i], "-") {
+		if name == "exec" || !allow[toks[i]] {
+			return i, false
+		}
+		i++
+	}
+	return i, true
 }
 
 // hookWrapper is a word that can precede hs and still run it. ":" and "true" do not.
@@ -648,7 +735,7 @@ func hookWrapper(f string) bool {
 	case "exec", "command", "npx", "pnpm", "yarn", "bunx", "env", "nice", "time", "sudo":
 		return true
 	}
-	return strings.Contains(f, "=") && !strings.HasPrefix(f, "-")
+	return false
 }
 
 func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {

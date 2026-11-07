@@ -138,7 +138,9 @@ Flags
   --ci                Strict: no prompts, every check kind, a check
                       that cannot run or a file that could not be
                       checked fails, annotations on GitHub
-  --allow-skip        In CI, warn about those two instead of failing
+  --allow-skip        Warn instead of failing when a file was not
+                      checked (a path you named, or any file in
+                      CI) or, in CI, when a check cannot run
   --format <fmt>      text, json, github, sarif, junit
   --timeout <ms>      Per check (default 3000)
 
