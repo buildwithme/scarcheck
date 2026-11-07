@@ -671,13 +671,10 @@ func runsStagedCheck(script string) bool {
 func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 	appendOK = true
 	var (
-		st                              hookState
-		heredoc                         string
-		heredocTabs                     bool
-		dq, sq, bt                      bool
-		ifs, loops, cases, paren, brace int
+		st          hookState
+		heredoc     string
+		heredocTabs bool
 	)
-	open := func() bool { return ifs+loops+cases+paren+brace > 0 || dq || sq || bt || heredoc != "" }
 	lines := strings.Split(script, "\n")
 	for i := 0; i < len(lines); i++ {
 		raw := strings.TrimRight(lines[i], "\r")
@@ -691,16 +688,7 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 			}
 			continue
 		}
-		first := ""
-		if dq || sq || bt {
-			var rest string
-			rest, dq, sq, bt = quoteRest(raw, dq, sq, bt)
-			if dq || sq || bt || strings.TrimSpace(rest) == "" {
-				continue
-			}
-			first = rest
-		}
-		logical, unclosed, unfinished := joinLogical(first, lines, &i)
+		logical, unclosed, unfinished := joinLogical("", lines, &i)
 		// An unclosed quote or a trailing \ we cannot join is outside the grammar.
 		if unclosed || unfinished {
 			return runs, false, false, true
@@ -711,23 +699,19 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 		if huskyPrelude(logical) {
 			continue
 		}
-		lineRuns, dIf, dLoop, dCase, dParen, dBrace, delim, tabs, unknown, opaque := readHookLine(logical, &st, ifs, loops, cases, paren, brace)
+		lineRuns, delim, tabs, unknown, opaque := readHookLine(logical, &st)
 		if lineRuns && !opaque {
 			runs = true
 		}
-		if st.unproven {
+		if st.unproven || unknown {
 			return runs, false, false, true
 		}
-		if unknown || dIf < 0 || dLoop < 0 || dCase < 0 || dParen < 0 || dBrace < 0 {
-			return runs, false, false, true
-		}
-		ifs, loops, cases, paren, brace = dIf, dLoop, dCase, dParen, dBrace
 		heredoc, heredocTabs = delim, tabs
 	}
-	if dq || sq || bt || heredoc != "" {
+	if heredoc != "" {
 		return runs, false, false, true
 	}
-	if open() || st.gate != gateRun || st.pipe != 0 || st.stopped {
+	if st.gate != gateRun || st.pipe != 0 || st.stopped {
 		appendOK = false
 	}
 	return runs, appendOK, st.script == stFail, false
@@ -807,14 +791,12 @@ func joinLogical(first string, lines []string, i *int) (logical string, unclosed
 	if phys == "" {
 		phys = lines[*i]
 	}
-	var dq, sq, bt bool
 	for {
 		phys = strings.TrimRight(phys, " \t\r")
 		code, cont, open := shellCode(phys)
 		b.WriteString(code)
 		if open {
-			dq, sq, bt = quoteCarry(phys, false, false, false)
-			unclosed = dq || sq || bt
+			unclosed = true
 			break
 		}
 		if !cont {
@@ -830,105 +812,20 @@ func joinLogical(first string, lines []string, i *int) (logical string, unclosed
 	return strings.TrimSpace(b.String()), unclosed, unfinished
 }
 
-// quoteRest scans a line that is already inside a quote. When the quote closes, rest
-// is the code after the closer, still on this line (`" <<EOF` is a heredoc).
-func quoteRest(s string, dq, sq, bt bool) (rest string, dq2, sq2, bt2 bool) {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case dq:
-			if c == '\\' && i+1 < len(s) {
-				i++
-				continue
-			}
-			if c == '"' {
-				dq = false
-			}
-		case sq:
-			if c == '\'' {
-				sq = false
-			}
-		case bt:
-			if c == '\\' && i+1 < len(s) {
-				i++
-				continue
-			}
-			if c == '`' {
-				bt = false
-			}
-		default:
-			return s[i:], false, false, false
-		}
-	}
-	return "", dq, sq, bt
-}
-
-func quoteCarry(s string, dq, sq, bt bool) (bool, bool, bool) {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case dq:
-			if c == '\\' && i+1 < len(s) {
-				i++
-				continue
-			}
-			if c == '"' {
-				dq = false
-			}
-		case sq:
-			if c == '\'' {
-				sq = false
-			}
-		case bt:
-			if c == '\\' && i+1 < len(s) {
-				i++
-				continue
-			}
-			if c == '`' {
-				bt = false
-			}
-		default:
-			if c == '\\' && i+1 < len(s) {
-				i++
-				continue
-			}
-			switch c {
-			case '"':
-				dq = true
-			case '\'':
-				sq = true
-			case '`':
-				bt = true
-			}
-		}
-	}
-	return dq, sq, bt
-}
-
 // readHookLine reads one logical line. st carries whether the next command runs.
-// Depths are if, loop, case, paren, and brace after the line.
-func readHookLine(line string, st *hookState, ifs, loops, cases, paren, brace int) (ran bool, dIf, dLoop, dCase, dParen, dBrace int, delim string, tabs, unknown, opaque bool) {
+func readHookLine(line string, st *hookState) (ran bool, delim string, tabs, unknown, opaque bool) {
 	delim, tabs, unknown, opaque = heredocOf(line)
 	if unknown {
-		return false, -1, -1, -1, -1, -1, "", false, true, true
-	}
-	// A $( this line does not close can hide the next line. Only that mark is counted,
-	// so a quoted ) in an ordinary word is not a closer.
-	if n := strings.Count(line, "$("); n > 0 {
-		paren += n - strings.Count(line, ")")
-		if paren < 0 {
-			paren = 0
-		}
+		return false, "", false, true, true
 	}
 	var cur []string
 	cmdStart := true
 	neg := false
-	depth := func() int { return ifs + loops + cases + paren + brace }
 	take := func(nextOp string) {
 		if len(cur) == 0 {
 			return
 		}
-		if st.finish(cur, neg, depth(), opaque, nextOp) {
+		if st.finish(cur, neg, opaque, nextOp) {
 			ran = true
 		}
 		cur = nil
@@ -967,38 +864,7 @@ func readHookLine(line string, st *hookState, ifs, loops, cases, paren, brace in
 			// A word outside the grammar is not a command we can prove falls through.
 			if !grammarWord(word, delim != "") || (cmdStart && !isEnvAssign(word) && !knownLead(baseCmd(word))) {
 				st.unproven = true
-				return ran, ifs, loops, cases, paren, brace, delim, tabs, false, opaque
-			}
-			if isCloser(word) {
-				take("")
-				if !closeWord(word, &ifs, &loops, &cases, &paren, &brace) {
-					return false, -1, -1, -1, -1, -1, "", false, true, true
-				}
-				if len(st.frames) > 0 {
-					st.frames = st.frames[:len(st.frames)-1]
-				}
-				cmdStart = true
-				if depth() == 0 {
-					st.gate = gateRun
-					st.pipe = 0
-				}
-				if semi {
-					st.gate = gateRun
-				}
-				continue
-			}
-			if cmdStart && openWord(word, &ifs, &loops, &cases, &paren, &brace) {
-				if frameWord(word) {
-					must, _ := st.reach(depth() - 1)
-					proven := word == "{" && must && st.shellProven(depth()-1)
-					st.frames = append(st.frames, hookFrame{proven: proven, brace: word == "{"})
-				}
-				cmdStart = word == "{" || word == "("
-				if semi {
-					take("")
-					st.gate = gateRun
-				}
-				continue
+				return ran, delim, tabs, false, opaque
 			}
 			cur = append(cur, word)
 			cmdStart = false
@@ -1012,12 +878,11 @@ func readHookLine(line string, st *hookState, ifs, loops, cases, paren, brace in
 	if len(cur) > 0 {
 		take("")
 	}
-	return ran, ifs, loops, cases, paren, brace, delim, tabs, false, opaque
+	return ran, delim, tabs, false, opaque
 }
 
 // A reached exit or exec ends the shell. Only true, :, and false have a known status.
-// set -e counts only when this command is proven to run. if/while/for/case/{/(, eval,
-// source, a shell, and a quoted command word set unproven and end the proof.
+// set counts as success only for a form both dash and bash accept. Anything else is unknown.
 const (
 	stUnknown = -1
 	stZero    = 0
@@ -1026,11 +891,6 @@ const (
 	gateAnd   = 1
 	gateOr    = 2
 )
-
-type hookFrame struct {
-	proven bool
-	brace  bool
-}
 
 type hookState struct {
 	gate     int
@@ -1041,7 +901,6 @@ type hookState struct {
 	errexit  bool
 	unproven bool
 	script   int
-	frames   []hookFrame
 }
 
 // grammarWord is the allowlist of tokens. Operators are handled before this.
@@ -1093,30 +952,7 @@ func trustedForm(lead string, body []string) bool {
 	return allowedLead(baseCmd(body[0]))
 }
 
-func frameWord(word string) bool {
-	switch word {
-	case "if", "while", "until", "for", "case", "{", "(":
-		return true
-	}
-	return false
-}
-
-func (s *hookState) provenBraceDepth() int {
-	n := 0
-	for _, f := range s.frames {
-		if !f.proven || !f.brace {
-			return -1
-		}
-		n++
-	}
-	return n
-}
-
-func (s *hookState) shellProven(depth int) bool {
-	return depth == s.provenBraceDepth()
-}
-
-func (s *hookState) reach(depth int) (must, might bool) {
+func (s *hookState) reach() (must, might bool) {
 	if s.stopped {
 		return false, false
 	}
@@ -1151,17 +987,14 @@ func (s *hookState) reach(depth int) (must, might bool) {
 			must, might = true, true
 		}
 	}
-	if might && !s.shellProven(depth) {
-		must = false
-	}
 	return must, might
 }
 
-func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, nextOp string) (ran bool) {
+func (s *hookState) finish(toks []string, neg bool, opaque bool, nextOp string) (ran bool) {
 	if len(toks) == 0 || s.unproven {
 		return false
 	}
-	must, might := s.reach(depth)
+	must, might := s.reach()
 	if nextOp == "|" && s.pipe == 0 {
 		switch {
 		case !might:
@@ -1182,15 +1015,20 @@ func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, next
 		s.unproven = true
 		return false
 	}
-	if must && depth == 0 && !opaque && isCheck {
+	if must && !opaque && isCheck {
 		ran = true
 	}
-	if might && s.exitsShell(lead, body, isCheck, inPipe, depth) {
+	if might && s.exitsShell(lead, body, isCheck, inPipe) {
 		s.stopped = true
 	}
-	if must && lead == "set" {
-		if saw, on := setErrexit(body); saw {
-			s.errexit = on
+	if setWords := setCommand(lead, body); setWords != nil {
+		on, ok := portableSet(setWords)
+		if !ok {
+			s.unproven = true
+			return false
+		}
+		if must && on != nil {
+			s.errexit = *on
 		}
 	}
 	if (lead == "exec" || wrappedName(lead, body, "exec")) && might && !inPipe {
@@ -1238,8 +1076,8 @@ func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, next
 	return ran
 }
 
-func (s *hookState) exitsShell(lead string, body []string, isCheck, inPipe bool, depth int) bool {
-	if inPipe || !s.shellProven(depth) {
+func (s *hookState) exitsShell(lead string, body []string, isCheck, inPipe bool) bool {
+	if inPipe {
 		return false
 	}
 	if lead == "exit" || wrappedName(lead, body, "exit") {
@@ -1273,7 +1111,10 @@ func statusWords(words []string, prev int) int {
 	case "true", ":":
 		return stZero
 	case "set":
-		return stZero
+		if _, ok := portableSet(words); ok {
+			return stZero
+		}
+		return stUnknown
 	case "exit":
 		if len(words) == 1 {
 			if prev == stUnknown {
@@ -1290,27 +1131,75 @@ func statusWords(words []string, prev int) int {
 	}
 }
 
-func setErrexit(args []string) (saw, on bool) {
-	for i := 1; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-o" && i+1 < len(args):
-			if args[i+1] == "errexit" {
-				saw, on = true, true
+// setCommand is the words of a set builtin, including the leading set.
+func setCommand(lead string, body []string) []string {
+	if lead == "set" {
+		return body
+	}
+	if hookWrapper(lead) && len(body) > 0 && baseCmd(body[0]) == "set" {
+		return body
+	}
+	return nil
+}
+
+// portableSet is a set both dash (/bin/sh here) and bash accept, and that still runs
+// the next command. -n does not. pipefail, a bare -o, and any other name are not on
+// the list: dash exits 2 before the next command. The last -e or errexit wins.
+func portableSet(words []string) (errexit *bool, ok bool) {
+	if len(words) == 0 || baseCmd(words[0]) != "set" {
+		return nil, false
+	}
+	var er *bool
+	note := func(on bool) {
+		v := on
+		er = &v
+	}
+	for i := 1; i < len(words); i++ {
+		a := words[i]
+		if a == "--" {
+			return er, true
+		}
+		if len(a) < 2 || (a[0] != '-' && a[0] != '+') || a[1] == '-' {
+			return nil, false
+		}
+		on := a[0] == '-'
+		for j := 1; j < len(a); j++ {
+			c := a[j]
+			if c == 'o' {
+				i++
+				if i >= len(words) || !portableOpt(words[i]) {
+					return nil, false
+				}
+				if words[i] == "errexit" {
+					note(on)
+				}
+				continue
 			}
-			i++
-		case a == "+o" && i+1 < len(args):
-			if args[i+1] == "errexit" {
-				saw, on = true, false
+			if !portableLetter(c) {
+				return nil, false
 			}
-			i++
-		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "e"):
-			saw, on = true, true
-		case strings.HasPrefix(a, "+") && strings.Contains(a, "e"):
-			saw, on = true, false
+			if c == 'e' {
+				note(on)
+			}
 		}
 	}
-	return saw, on
+	return er, true
+}
+
+func portableLetter(c byte) bool {
+	switch c {
+	case 'a', 'b', 'e', 'f', 'm', 'p', 'u', 'v', 'x', 'C':
+		return true
+	}
+	return false
+}
+
+func portableOpt(name string) bool {
+	switch name {
+	case "errexit", "nounset", "noclobber", "noglob", "xtrace", "verbose", "notify", "ignoreeof", "allexport", "monitor":
+		return true
+	}
+	return false
 }
 
 func splitCmd(toks []string) (lead string, body []string) {
@@ -1339,54 +1228,6 @@ func splitCmd(toks []string) (lead string, body []string) {
 		return name, nil
 	}
 	return name, toks[i:]
-}
-
-func openWord(word string, ifs, loops, cases, paren, brace *int) bool {
-	switch word {
-	case "if":
-		*ifs++
-	case "while", "until", "for":
-		*loops++
-	case "case":
-		*cases++
-	case "{":
-		*brace++
-	case "(":
-		*paren++
-	case "then", "do", "else", "elif":
-	default:
-		return false
-	}
-	return true
-}
-
-func isCloser(word string) bool {
-	switch word {
-	case "fi", "done", "esac", "}", ")":
-		return true
-	}
-	return false
-}
-
-func closeWord(word string, ifs, loops, cases, paren, brace *int) bool {
-	switch word {
-	case "fi":
-		*ifs--
-		return *ifs >= 0
-	case "done":
-		*loops--
-		return *loops >= 0
-	case "esac":
-		*cases--
-		return *cases >= 0
-	case "}":
-		*brace--
-		return *brace >= 0
-	case ")":
-		*paren--
-		return *paren >= 0
-	}
-	return true
 }
 
 // heredocOf is the one heredoc a line starts, read outside quotes. unknown means the
@@ -2313,7 +2154,11 @@ func hooksStatus(g *Global) (any, *HSError) {
 	default:
 		u.Result("%-12s %s off  not installed · hs hooks install pre-commit", "pre-commit", u.sym("!"))
 	}
-	data["pre-commit"] = map[string]any{"on": pc != "", "file": pc}
+	pcRow := map[string]any{"on": pc != "", "file": pc}
+	if note == " · after pre-commit.local exits 0" {
+		pcRow["when"] = "pre-commit.local exits 0"
+	}
+	data["pre-commit"] = pcRow
 	ci := false
 	wf, _ := d.listIn(".github/workflows", inRepoLinks)
 	for _, w := range wf {

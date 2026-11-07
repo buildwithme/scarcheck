@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -420,6 +421,14 @@ func TestRunsStagedCheck(t *testing.T) {
 		"set -e\ntrue || hs check --staged\n":                                 false,
 		"false && set -e\nhs check --staged\n":                                true,
 		"set -euo pipefail\nfalse\nhs check --staged\n":                       false,
+		"set -euo pipefail\nhs check --staged\n":                              false,
+		"set -o pipefail\nhs check --staged\n":                                false,
+		"set -eo pipefail\nhs check --staged\n":                               false,
+		"#!/bin/sh\nset -euo pipefail\nhs check --staged\n":                   false,
+		"#!/bin/bash\nset -o pipefail\nhs check --staged\n":                   false,
+		"set -n\nhs check --staged\n":                                         false,
+		"set -eu\nfalse\nhs check --staged\n":                                 false,
+		"set +o errexit\nfalse\nhs check --staged\n":                          true,
 		"set -o errexit\nfalse\nhs check --staged\n":                          false,
 		"hs check\\\n--staged\n":                                              false,
 		"hs check \\\n--staged\n":                                             true,
@@ -800,6 +809,12 @@ func TestHookAppendStaysOutsideTheScript(t *testing.T) {
 	if got := tr.read(".husky/pre-commit"); got != pipe+"hs check --staged\n" {
 		t.Fatalf("install left a conditional pipeline as the only check:\n%q", got)
 	}
+	badSet := "set -euo pipefail\n"
+	tr.write(".husky/pre-commit", badSet)
+	_, se = tr.hs(0, "hooks", "install", "pre-commit")
+	if got := tr.read(".husky/pre-commit"); got != badSet || !strings.Contains(se, "not changed") {
+		t.Fatalf("install appended after a set dash rejects:\n%q\n%s", got, se)
+	}
 	dead := "exit 0\n"
 	tr.write(".husky/pre-commit", dead)
 	_, se = tr.hs(0, "hooks", "install", "pre-commit")
@@ -867,6 +882,9 @@ func TestGitHookRefusesAScriptThatBlocksTheCheck(t *testing.T) {
 		"enable exit 0\nhs check --staged\n",
 		"false&&exit 0\nhs check --staged\n",
 		"make test\nhs check --staged\n",
+		"set -euo pipefail\nhs check --staged\n",
+		"set -o pipefail\nhs check --staged\n",
+		"set -eo pipefail\nhs check --staged\n",
 	} {
 		if err := os.WriteFile(hook, []byte(unknown), 0o755); err != nil {
 			t.Fatal(err)
@@ -902,6 +920,55 @@ func TestGitHookRefusesAScriptThatBlocksTheCheck(t *testing.T) {
 	out, _ = tr.hs(0, "hooks", "status")
 	if !strings.Contains(out, "on   .git/hooks/pre-commit") || !strings.Contains(out, "after pre-commit.local exits 0") {
 		t.Fatalf("stock hook with a local hook was not labeled:\n%s", out)
+	}
+	js, _ := tr.hs(0, "hooks", "status", "--json")
+	var doc struct {
+		Data struct {
+			PreCommit struct {
+				On   bool   `json:"on"`
+				When string `json:"when"`
+			} `json:"pre-commit"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(js), &doc); err != nil {
+		t.Fatalf("hooks status --json: %v\n%s", err, js)
+	}
+	if !doc.Data.PreCommit.On || doc.Data.PreCommit.When != "pre-commit.local exits 0" {
+		t.Fatalf("json dropped the local-hook condition: on %v when %q\n%s", doc.Data.PreCommit.On, doc.Data.PreCommit.When, js)
+	}
+}
+
+// A set dash rejects must not be a reached check. The script is executed, so the shebang picks the interpreter.
+func TestSetOptionFollowsTheShebang(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		name, body string
+		reached    bool
+		runs       bool
+	}{
+		{"sh-pipefail", "#!/bin/sh\nset -euo pipefail\necho REACHED\n", false, false},
+		{"sh-o-pipefail", "#!/bin/sh\nset -o pipefail\necho REACHED\n", false, false},
+		{"sh-eo-pipefail", "#!/bin/sh\nset -eo pipefail\necho REACHED\n", false, false},
+		{"sh-e", "#!/bin/sh\nset -e\necho REACHED\n", true, true},
+		{"sh-errexit", "#!/bin/sh\nset -o errexit\necho REACHED\n", true, true},
+		{"bash-pipefail", "#!/bin/bash\nset -euo pipefail\necho REACHED\n", true, false},
+		{"sh-n", "#!/bin/sh\nset -n\necho REACHED\n", false, false},
+	} {
+		p := filepath.Join(dir, c.name)
+		if err := os.WriteFile(p, []byte(c.body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := exec.Command(p).CombinedOutput()
+		if got := strings.Contains(string(out), "REACHED"); got != c.reached {
+			t.Errorf("%s reached %v, want %v\n%s", c.name, got, c.reached, out)
+		}
+		script := strings.Replace(c.body, "echo REACHED", "hs check --staged", 1)
+		if runsStagedCheck(script) != c.runs {
+			t.Errorf("%s runsStagedCheck = %v, want %v", c.name, runsStagedCheck(script), c.runs)
+		}
+		if _, add, _, un := stagedHook(script); c.runs == false && (add || !un) {
+			t.Errorf("%s append %v unproven %v, want no append and unknown", c.name, add, un)
+		}
 	}
 }
 
