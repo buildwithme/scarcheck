@@ -693,7 +693,7 @@ func (cr *checkRun) grepKey(p *part, f string, src []string, lines map[int]strin
 	g := &keyGrep{}
 	base := Finding{Lesson: p.l.ID, Rule: p.l.Rule, Check: p.c.Kind(), Fix: p.l.Fix()}
 	line := func(j int) string { return lines[j] }
-	grepLines(p.re, p.l.ID, src, func(i int, loc []int) {
+	grepLines(p.re, p.l.ID, f, src, func(i int, loc []int) {
 		if g.n++; g.n == 1 {
 			g.first = base // its place only: firstPlace names the line
 			g.first.Line = i + 1
@@ -781,7 +781,7 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 	src := srcLines(data)
 	base.File = f
 	line := func(j int) string { return src[j] }
-	grepLines(re, l.ID, src, func(i int, loc []int) {
+	grepLines(re, l.ID, f, src, func(i int, loc []int) {
 		out = append(out, lineFinding(base, l.ID, src, i, loc, line))
 	}, func(i int, reason string) {
 		if cr.allowedCap.room(len(reason)) {
@@ -794,13 +794,13 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 // grepLines runs re over src as a check reports it: hit for each match on a line (loc, its byte
 // range there), hit with loc nil for a line an "hs:allow <id>" with no reason is on or above, and
 // allow for each line an "hs:allow <id> <reason>" allows.
-func grepLines(re *regexp.Regexp, id string, src []string, hit func(i int, loc []int), allow func(i int, reason string)) {
+func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int, loc []int), allow func(i int, reason string)) {
 	for i, ln := range src {
 		locs := re.FindAllStringIndex(ln, -1)
 		if len(locs) == 0 {
 			continue
 		}
-		if reason, found := allowedAt(src, i, id); found {
+		if reason, found := allowedAt(path, src, i, id); found {
 			if reason != "" {
 				allow(i, reason)
 			} else {
@@ -838,13 +838,35 @@ func lineFinding(base Finding, id string, src []string, i int, loc []int, line f
 	return fd
 }
 
-// allowedAt finds "hs:allow <id> <reason>" on line i or the line above.
-func allowedAt(src []string, i int, id string) (reason string, found bool) {
+// allowedAt finds "hs:allow <id> <reason>" in a comment on line i or the line above.
+// A marker inside a string is not a comment. A format with no comments has no inline waiver.
+func allowedAt(path string, src []string, i int, id string) (reason string, found bool) {
+	mark := allowMark(path)
+	if mark == "" {
+		return "", false
+	}
+	closer := ""
+	switch mark {
+	case "/*":
+		closer = "*/"
+	case "<!--":
+		closer = "-->"
+	}
 	for _, j := range []int{i, i - 1} {
-		if j < 0 {
+		if j < 0 || j >= len(src) {
 			continue
 		}
-		for _, m := range allowRe.FindAllStringSubmatch(src[j], -1) {
+		at := commentAt(src[j], mark)
+		if at < 0 {
+			continue
+		}
+		body := src[j][at+len(mark):]
+		if closer != "" {
+			if end := strings.Index(body, closer); end >= 0 {
+				body = body[:end]
+			}
+		}
+		for _, m := range allowRe.FindAllStringSubmatch(body, -1) {
 			if m[1] == id {
 				r := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(m[2]), "*/->#"))
 				return r, true
@@ -852,6 +874,38 @@ func allowedAt(src []string, i int, id string) (reason string, found bool) {
 		}
 	}
 	return "", false
+}
+
+// commentAt is the byte index of mark starting a comment, or -1. A mark inside quotes,
+// and "//" in "://", is not one.
+func commentAt(line, mark string) int {
+	inS, inD := false, false
+	for i := 0; i < len(line); {
+		if !inS && !inD && strings.HasPrefix(line[i:], mark) {
+			if mark == "//" && i > 0 && line[i-1] == ':' {
+				i++
+				continue
+			}
+			return i
+		}
+		switch line[i] {
+		case '\\':
+			if (inS || inD) && i+1 < len(line) {
+				i += 2
+				continue
+			}
+		case '\'':
+			if !inD {
+				inS = !inS
+			}
+		case '"':
+			if !inS {
+				inD = !inD
+			}
+		}
+		i++
+	}
+	return -1
 }
 
 // errCantRun marks a command that could not run at all, as opposed to one that failed.
@@ -1488,6 +1542,13 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 	if cr.notShown > 0 {
 		summaryNotes = append(summaryNotes, notShownLine(cr.notShown))
 	}
+	missed := uncheckedInputs(r.Root, g.dir, files, pos)
+	if missed != nil {
+		summaryNotes = append(summaryNotes, missed.Message)
+		if missed.Why != "" {
+			summaryNotes = append(summaryNotes, missed.Why)
+		}
+	}
 	if ci {
 		writeStepSummary(cr.findings, stats0(cr, files, scopeWord, start), summaryNotes...)
 	}
@@ -1522,14 +1583,14 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 	if skipErr != nil {
 		return data, skipErr
 	}
+	if missed != nil && repeats > 0 {
+		g.ui.Warn(missed.Message, missed.Why)
+	}
 	if repeats > 0 {
 		return data, &HSError{Exit: 1, Code: "", Message: ""}
 	}
-	if missed := missedPaths(r.Root, g.dir, files, pos); len(missed) > 0 {
-		g.ui.Warn("ignored by git, not checked: "+visible(strings.Join(missed, ", ")), "")
-		if len(files) == 0 {
-			return data, nil
-		}
+	if missed != nil {
+		return data, missed
 	}
 	if !g.ui.quiet {
 		g.ui.Out("%s No repeats · %s", g.ui.sym("✓"), stats)
@@ -1755,9 +1816,19 @@ func firstGrep(fs []Finding) (id, file string) {
 	return "", ""
 }
 
-// allowMark is the comment syntax of the file's language. // is not a YAML comment.
+// allowMark is the comment syntax of the file's language, or "" when the format has
+// no comments and a line cannot waive a finding. // is not a YAML, JSON, CSS or Dockerfile comment.
 // ext is taken from the last path part so this stays out of path/filepath (the file scan).
 func allowMark(path string) string {
+	base := path
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		base = path[i+1:]
+	}
+	low := strings.ToLower(base)
+	switch {
+	case low == "dockerfile" || low == "containerfile" || strings.HasPrefix(low, "dockerfile."):
+		return "#"
+	}
 	switch strings.ToLower(fileExt(path)) {
 	case ".py", ".yaml", ".yml", ".toml", ".sh", ".rb", ".pl", ".r":
 		return "#"
@@ -1765,6 +1836,10 @@ func allowMark(path string) string {
 		return "--"
 	case ".html", ".xml", ".md", ".svg":
 		return "<!--"
+	case ".css":
+		return "/*"
+	case ".json":
+		return ""
 	default:
 		return "//"
 	}
@@ -1784,16 +1859,24 @@ func fileExt(path string) string {
 
 func allowHintText(id, file string) string {
 	mark := allowMark(file)
+	if mark == "" {
+		return "no inline waiver: " + file + " has no comments"
+	}
 	s := mark + " hs:allow " + id + " <reason>"
-	if mark == "<!--" {
+	switch mark {
+	case "<!--":
 		s += " -->"
+	case "/*":
+		s += " */"
 	}
 	return s
 }
 
-// missedPaths are typed paths that matched no file git would check.
-func missedPaths(root, cwd string, files, paths []string) []string {
-	var missed []string
+// uncheckedInputs fails when a path the user named was not checked. An empty
+// selection (no paths named) is not one of these. The reason is specific:
+// ignored by git, does not exist, outside this repo, or not in this check.
+func uncheckedInputs(root, cwd string, files, paths []string) *HSError {
+	var ignored, missing, outside, other []string
 	for _, p := range paths {
 		abs := p
 		if !filepath.IsAbs(p) {
@@ -1807,11 +1890,56 @@ func missedPaths(root, cwd string, files, paths []string) []string {
 				break
 			}
 		}
-		if !hit {
-			missed = append(missed, p)
+		if hit {
+			continue
+		}
+		switch {
+		case pathOutside(root, abs):
+			outside = append(outside, p)
+		case gitIgnored(root, rel):
+			ignored = append(ignored, p)
+		default:
+			if _, err := statOutside(abs); errors.Is(err, os.ErrNotExist) {
+				missing = append(missing, p)
+			} else {
+				other = append(other, p)
+			}
 		}
 	}
-	return missed
+	var notes []string
+	add := func(why string, ps []string) {
+		if len(ps) > 0 {
+			notes = append(notes, why+", not checked: "+visible(strings.Join(ps, ", ")))
+		}
+	}
+	add("ignored by git", ignored)
+	add("does not exist", missing)
+	add("outside this repo", outside)
+	add("not in this check", other)
+	if len(notes) == 0 {
+		return nil
+	}
+	why := ""
+	if len(notes) > 1 {
+		why = strings.Join(notes[1:], "\n")
+	}
+	return &HSError{Exit: 1, Message: notes[0], Why: why}
+}
+
+func pathOutside(root, abs string) bool {
+	rel, err := filepath.Rel(root, abs)
+	if err != nil {
+		return true
+	}
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func gitIgnored(root, rel string) bool {
+	if rel == "" || rel == "." {
+		return false
+	}
+	_, err := git(root, "check-ignore", "-q", "--", rel)
+	return err == nil
 }
 
 func anyMatch(globs, files []string) bool {

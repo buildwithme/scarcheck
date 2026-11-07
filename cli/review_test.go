@@ -378,7 +378,7 @@ func TestStopIgnoresUnrelatedCommit(t *testing.T) {
 	}
 	tr.write("src/util.js", "log(1)\n")
 	tr.git("commit", "-qam", "use the logger")
-	if so := hook("stop", stop); !strings.Contains(so, "hs learn --from-session") {
+	if so := hook("stop", stop); !strings.Contains(so, "hs learn --from-commit") || !strings.Contains(so, "did not record") {
 		t.Fatalf("no suggestion after the fix: %q", so)
 	}
 	cs := tr.repo().loadCandidates()

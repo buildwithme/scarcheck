@@ -364,12 +364,12 @@ func TestWorkspaceCheckCandidatesPerWorktree(t *testing.T) {
 		t.Errorf("the worktree's candidate in the main checkout: exit %d, %v", code, env["error"])
 	}
 	out, code := wsRun(t, m, learn...)
-	if code != 0 || !strings.Contains(out, "mainsess, turn 1") || !strings.Contains(out, "L-001 verified") {
-		t.Errorf("no id in the main checkout takes its own candidate, though the worktree's is newer: exit %d\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "mainsess, turn 1") || !strings.Contains(out, "did not record") || strings.Contains(out, "L-001 verified") {
+		t.Errorf("no id in the main checkout does not verify from HEAD movement: exit %d\n%s", code, out)
 	}
 	out, code = wsRun(t, wt, learn...)
-	if code != 0 || !strings.Contains(out, "wtsessio, turn 1") || !strings.Contains(out, "L-002 verified") || !slices.Contains(lessonEntries(t, m), "L-002.md") {
-		t.Errorf("no id in the worktree takes the worktree's candidate, saved in the main checkout: exit %d\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "wtsessio, turn 1") || !strings.Contains(out, "did not record") || slices.Contains(lessonEntries(t, m), "L-002.md") {
+		t.Errorf("no id in the worktree does not verify from HEAD movement: exit %d\n%s", code, out)
 	}
 
 	// A Fix line quotes what a candidate holds, so pasting it runs nothing in it; text visible

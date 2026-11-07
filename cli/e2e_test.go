@@ -148,19 +148,28 @@ func TestEndToEnd(t *testing.T) {
 	if code, so, _ := hook("claude-code", "stop", stop); code != 0 || so != "" {
 		t.Fatalf("stop before the fix: %d %q", code, so)
 	}
+	preIn := `{"session_id":"7f3c0000","cwd":"` + repo + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git commit -qm fix"}}`
+	if code, _, se := hook("claude-code", "pre-tool-use", preIn); code != 0 {
+		t.Fatalf("pre: %d %s", code, se)
+	}
 	sh("git", "rm", "-q", "package-lock.json")
 	sh("git", "commit", "-qm", "fix: use pnpm, drop package-lock.json")
+	if code, _, se := hook("claude-code", "post-tool-use", strings.Replace(preIn, "PreToolUse", "PostToolUse", 1)); code != 0 {
+		t.Fatalf("post: %d %s", code, se)
+	}
 	code, so, _ := hook("claude-code", "stop", stop)
-	if code != 0 || !strings.Contains(so, `"systemMessage"`) || !strings.Contains(so, "hs learn --from-session") {
-		t.Fatalf("stop after the fix: %d %q", code, so)
+	if code != 0 || strings.Contains(so, "fixed it") || strings.Contains(so, "recorded") || !strings.Contains(so, "did not record") || !strings.Contains(so, "hs learn --from-commit") {
+		t.Fatalf("stop after the commit: %d %q", code, so)
 	}
 	if _, so, _ := hook("claude-code", "stop", stop); so != "" {
 		t.Fatalf("suggested twice: %q", so)
 	}
-	out = hs(0, "learn", "--from-session", "--yes")
-	if !strings.Contains(out, `blocks "npm install zod" · allows "pnpm add zod"`) || !strings.Contains(out, "L-004 verified") {
-		t.Fatalf("learn --from-session:\n%s", out)
+	out = hs(1, "learn", "--from-session", "--yes")
+	if strings.Contains(out, "verified ·") || !strings.Contains(out, "did not record") {
+		t.Fatalf("learn --from-session verified from HEAD movement:\n%s", out)
 	}
+	// The guard under test is a lesson the person wrote. The hook did not verify one.
+	write(".hindsight/lessons/L-004.md", "---\nid: L-004\nrule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [package-lock.json]\n  - block-command: '^npm install\\b'\n    instead: \"pnpm add {args}\"\n---\nUse pnpm.\n")
 
 	// The guard blocks the bad command (exit 2), lets the good one run, and honors a user allow once.
 	pre := func(session, c string) (int, string) {

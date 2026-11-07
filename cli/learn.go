@@ -86,7 +86,32 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippe
 			cr.skip(s.Path, s.Reason)
 		}
 	}
+	// A link whose target is not a file is absent to the check (ErrNotExist), which is how a
+	// deletion looks. It is still in the tree, so a clean result is not proof the rule holds.
+	unreadLinks(tree, cr)
 	return out, cr.skips, skippedOf(skips), nil
+}
+
+// unreadLinks counts a symlink a grep check needed when following it does not land on a file.
+// The check already counts a link it refuses. A missing target is not that, and not a deletion.
+func unreadLinks(tree *objTree, cr *checkRun) {
+	if tree == nil || tree.ents == nil {
+		return
+	}
+	var need []int
+	for _, f := range cr.files {
+		if need = cr.needs(f, need[:0]); len(need) == 0 {
+			continue
+		}
+		e, ok := tree.find(f)
+		if !ok || tree.ents[e].mode != modeLink {
+			continue
+		}
+		_, err := tree.resolve(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			cr.skip(f, reasonBadLink)
+		}
+	}
 }
 
 // listErr is commitTree's failure, sorted like listTree's: it comes before any check reads the commit, so no check kind is a way out.
@@ -112,6 +137,17 @@ func replayErr(err error) *HSError {
 	e := fillMachine("git failed: "+visible(err.Error()), "Run it again; if git fails the same way, re-clone the repo from a source you trust")
 	e.Why = "git failed while reading this commit from the clone."
 	return e
+}
+
+// unreadLink is a skip whose target was not read, so an empty result is not proof.
+func unreadLink(files []skippedFile) bool {
+	for _, f := range files {
+		switch f.Reason {
+		case reasonAbsLink, reasonLeaves, reasonBadLink, reasonGit, reasonLink, reasonHSLink, "link that was refused":
+			return true
+		}
+	}
+	return false
 }
 
 // skippedFile is one entry a replay's fills left out; the path is raw, escaped where a line is built.
@@ -215,6 +251,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 	before, after := commitLabel(r.Root, rp.before), commitLabel(r.Root, rp.after)
 	proof := &Proof{Before: ProofStep{Commit: before}, After: ProofStep{Commit: after},
 		VerifiedAt: time.Now().UTC().Format(time.RFC3339), HS: version}
+	var unreadAfter bool // the after commit skipped a file the check needed
 	if len(code) > 0 {
 		bf, big, skipped, err := evalAt(r, &tmp, code, rp.before)
 		if err != nil {
@@ -241,9 +278,17 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 				Why: fmt.Sprintf("It matches %s the fix kept, like %s.\nA check that fails on good code would block your team for nothing.",
 					plural(len(af), "place", "places"), visible(firstPlace(af)))}
 		}
-		u.Line("  %s %-9s check passes", u.sym("✓"), short(rp.after))
+		// A link the check did not follow is not a pass: its target may still match.
+		// A file gone from the tree is not a skip. A big file, a binary, or a file the
+		// check is not allowed to read is still a pass when what was read is clean.
+		unreadAfter = unreadLink(big) || unreadLink(skipped)
+		if unreadAfter {
+			u.Line("  %s %-9s not a pass: a file was not read", u.sym("!"), short(rp.after))
+		} else {
+			u.Line("  %s %-9s check passes", u.sym("✓"), short(rp.after))
+			proof.Before.Result, proof.After.Result = "fail", "pass"
+		}
 		noted(after, skipped)
-		proof.Before.Result, proof.After.Result = "fail", "pass"
 	}
 	for _, gd := range guards {
 		re := regexp.MustCompile(gd.BlockCommand) // validated on parse
@@ -286,6 +331,11 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 				plural(len(hf), "existing violation", "existing violations"), visible(firstPlace(hf)))
 		}
 		noted(commitLabel(r.Root, head), skipped)
+	}
+	if unreadAfter {
+		return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check did not read every file in " + short(rp.after),
+			Why: "A file the check needed was skipped, so finding nothing is not proof the rule holds.",
+			Fix: []string{"Make that file a regular file inside the repo, or delete it, and run this again"}}
 	}
 	return proof, replays, nil
 }
@@ -545,7 +595,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 				Fix: []string{sessionFix("cd to that work tree, then ", cand.ID, "")}}
 		}
 		u.Line("%s Correction  %s %s, turn %d: %q", u.sym("●"), agentName(cand.Agent), shortSession(cand.Session), cand.Turn, cand.Text)
-		sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session), r.claimedByOthers(cand.Session))
+		sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session))
 		if sha == "" {
 			dirty, _ := git(r.Root, "status", "--porcelain")
 			why := "Verification compares the commit before the fix with the fix,\nand no commit was made after the correction."
@@ -559,25 +609,18 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		if full, herr = resolveCommit(r.Root, sha); herr != nil {
 			return nil, herr
 		}
-		rp = replay{after: full, label: short(full) + "^", bad: cand.Bad, good: cand.Good}
-		l.Evidence = []Evidence{{Commit: short(full), Correction: correctionRef(cand)}}
+		// The correction is not written into a lesson here. A hidden character in it is still refused.
 		if rule == "" {
-			rule = tidyRule(redact(stripRuleLabels(cand.Text)))
-		}
-		if len(checks) == 0 {
-			if gd := draftGuard(cand.Bad, cand.Good); gd != nil {
-				checks = append(checks, *gd)
-			}
-			checks = append(draftFromCommit(r, full), checks...)
-		}
-		// The fix text goes into a committed lesson, so it never copies the session's command
-		// as is: the guard's suggestion or the commit subject, and secrets masked either way.
-		for _, c := range checks {
-			if c.Kind() == "block-command" && c.Instead != "" {
-				fix = "Use " + c.Instead
-				break
+			if at := hiddenAt(tidyRule(redact(stripRuleLabels(cand.Text))), false, true); at != "" {
+				return nil, usageErr("The rule has a hidden character, "+at,
+					"The rule comes from the correction or the commit subject: pass --rule \"<text>\"")
 			}
 		}
+		// HEAD moving is not a record of who committed. Replay of trees is hs learn --from-commit.
+		return nil, &HSError{Code: "HS014", Exit: 1, Message: "This session did not record " + short(full),
+			Why:  "Commit " + short(full) + " is on this branch after the correction.\nHindsight does not treat a commit as this session's because HEAD moved.\nA terminal commit and another session's commit look the same, so this command will not mark a lesson verified from it.",
+			Fix:  []string{"If that commit is the one you mean: hs learn --from-commit " + short(full) + " --rule \"<text>\""},
+			Note: "The candidate is kept"}
 	} else {
 		ref := f.str("from-commit", "HEAD")
 		if full, herr = resolveCommit(r.Root, ref); herr != nil {

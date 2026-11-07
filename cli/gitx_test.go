@@ -2237,22 +2237,18 @@ func TestFixCommitAfterMatchesTheEmailExactly(t *testing.T) {
 	if out := f.git(dir, "log", "--format=%H", "--author=a.b@x.com"); !strings.Contains(out, other) {
 		t.Fatal("positive control: plain git log --author=a.b@x.com did not match a+b@x.com")
 	}
-	if got := fixCommitAfter(dir, since, nil, nil); got != "" {
-		t.Fatalf("the look-alike author's commit %s was taken for the fix", got)
+	if got := fixCommitAfter(dir, since, nil); got != "" {
+		t.Fatalf("the look-alike author's commit %s was named", got)
 	}
 	mine := commitAs("a.b@x.com", "c")
-	if got := fixCommitAfter(dir, since, nil, nil); got != short(mine) {
+	if got := fixCommitAfter(dir, since, nil); got != short(mine) {
 		t.Fatalf("got %q, want %s", got, short(mine))
-	}
-	if got := fixCommitAfter(dir, since, nil, map[string]bool{mine: true}); got != "" {
-		t.Fatalf("a commit another session recorded was taken: %s", got)
 	}
 }
 
-// Two sessions share a checkout. A shell commit session B recorded is not session A's fix.
-// A commit on another worktree's branch is not on this HEAD. A commit nobody recorded
-// (the person's terminal) still is. The record stays under .hindsight/state and is not a sync field.
-func TestOtherSessionCommitIsNotTheFix(t *testing.T) {
+// HEAD movement is not ownership. Two shell calls, a checkout onto an existing tip,
+// and a commit made in a terminal write no commits log. Sync does not grow a session field.
+func TestHeadMovementIsNotAFix(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
 	f.repo(dir, map[string]string{"a.js": "a\n"})
@@ -2279,90 +2275,125 @@ func TestOtherSessionCommitIsNotTheFix(t *testing.T) {
 		var so, se bytes.Buffer
 		return run([]string{"hook", "claude-code", event}, &so, &se)
 	}
-	time.Sleep(1100 * time.Millisecond) // git log --since is whole seconds
-	since := time.Now()
-	if code := hookCall("pre-tool-use", "session-b"); code != 0 {
-		t.Fatalf("pre B: %d", code)
+	// Two pres, then C1 and its post, then C2 and its post. The first post used to clear
+	// the one Head slot, so C2 was free for another session to claim.
+	if hookCall("pre-tool-use", "session-a") != 0 || hookCall("pre-tool-use", "session-a") != 0 {
+		t.Fatal("pre")
 	}
-	putFile(t, filepath.Join(dir, "b.js"), "b\n")
-	f.git(dir, "add", "b.js")
-	f.git(dir, "commit", "-qm", "B")
-	bsha := f.git(dir, "rev-parse", "HEAD")
-	if code := hookCall("post-tool-use", "session-b"); code != 0 {
-		t.Fatalf("post B: %d", code)
+	putFile(t, filepath.Join(dir, "c1.js"), "c1\n")
+	f.git(dir, "add", "c1.js")
+	f.git(dir, "commit", "-qm", "C1")
+	c1 := f.git(dir, "rev-parse", "HEAD")
+	if hookCall("post-tool-use", "session-a") != 0 {
+		t.Fatal("post C1")
 	}
-	rel := filepath.Join(dir, ".hindsight", "state", "sessions", "session-b.commits.jsonl")
-	gotb, err := os.ReadFile(rel)
-	if err != nil {
-		t.Fatal(err)
+	putFile(t, filepath.Join(dir, "c2.js"), "c2\n")
+	f.git(dir, "add", "c2.js")
+	f.git(dir, "commit", "-qm", "C2")
+	c2 := f.git(dir, "rev-parse", "HEAD")
+	if hookCall("post-tool-use", "session-a") != 0 {
+		t.Fatal("post C2")
 	}
-	if got := strings.TrimSpace(string(gotb)); got != `"`+bsha+`"` {
-		t.Fatalf("session B's record: %q, want the commit and nothing outside state", got)
+	// Checkout onto a tip that already existed. That tip is not this session's commit.
+	f.git(dir, "checkout", "-q", "HEAD~1")
+	if hookCall("pre-tool-use", "session-a") != 0 || hookCall("post-tool-use", "session-a") != 0 {
+		t.Fatal("checkout shell")
 	}
-	r := &Repo{Root: dir}
-	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != "" {
-		t.Fatalf("session A was given session B's commit %s", got)
-	}
-	if got := fixCommitAfter(dir, since, []string{"b.js"}, r.claimedByOthers("session-a")); got != "" {
-		t.Fatalf("session A was given session B's commit via the edited path %s", got)
-	}
-	// Overlapping shell calls: the session that records second does not take the sha already written.
-	if code := hookCall("pre-tool-use", "session-c"); code != 0 || hookCall("pre-tool-use", "session-d") != 0 {
-		t.Fatal("pre C/D")
-	}
-	putFile(t, filepath.Join(dir, "d.js"), "d\n")
-	f.git(dir, "add", "d.js")
-	f.git(dir, "commit", "-qm", "D")
-	if hookCall("post-tool-use", "session-d") != 0 {
-		t.Fatal("post D")
-	}
-	dsha := f.git(dir, "rev-parse", "HEAD")
-	putFile(t, filepath.Join(dir, "e.js"), "e\n")
-	f.git(dir, "add", "e.js")
-	f.git(dir, "commit", "-qm", "C")
-	if hookCall("post-tool-use", "session-c") != 0 {
-		t.Fatal("post C")
-	}
-	csha := f.git(dir, "rev-parse", "HEAD")
-	cb, err := os.ReadFile(filepath.Join(dir, ".hindsight", "state", "sessions", "session-c.commits.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(cb), dsha) || !strings.Contains(string(cb), csha) {
-		t.Fatalf("session C recorded %s", cb)
-	}
-	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-c")); got != short(csha) {
-		t.Fatalf("session C's fix: got %q, want %s", got, short(csha))
-	}
-	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-d")); got != short(dsha) {
-		t.Fatalf("session D's fix: got %q, want %s", got, short(dsha))
-	}
-	// The person's own terminal commit, recorded by no session, is still the fix.
-	putFile(t, filepath.Join(dir, "c.js"), "c\n")
-	f.git(dir, "add", "c.js")
-	f.git(dir, "commit", "-qm", "person")
-	mine := f.git(dir, "rev-parse", "HEAD")
-	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != short(mine) {
-		t.Fatalf("an unrecorded commit: got %q, want %s", got, short(mine))
-	}
-	// Another worktree's branch is not this checkout's HEAD.
-	wt := filepath.Join(t.TempDir(), "wt")
-	f.git(dir, "worktree", "add", "-q", "-b", "other", wt)
-	putFile(t, filepath.Join(wt, "w.js"), "w\n")
-	f.git(wt, "add", "w.js")
-	f.git(wt, "commit", "-qm", "other worktree")
-	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != short(mine) {
-		t.Fatalf("after another worktree committed: got %q, want %s", got, short(mine))
-	}
-	// A second repo's commit is not this one's.
-	other := filepath.Join(t.TempDir(), "other-repo")
-	f.repo(other, map[string]string{"z.js": "z\n"})
-	if got := fixCommitAfter(dir, since, nil, r.claimedByOthers("session-a")); got != short(mine) {
-		t.Fatalf("after another repo committed: got %q, want %s", got, short(mine))
+	tip := f.git(dir, "rev-parse", "HEAD")
+	matches, _ := filepath.Glob(filepath.Join(dir, ".hindsight", "state", "sessions", "*.commits.jsonl"))
+	for _, m := range matches {
+		b, _ := os.ReadFile(m)
+		for _, sha := range []string{c1, c2, tip} {
+			if strings.Contains(string(b), sha) {
+				t.Fatalf("%s recorded %s", m, sha)
+			}
+		}
 	}
 	wire, _ := json.Marshal(toWire(&Lesson{Rule: "r", Status: "verified", Checks: []Check{}}, "acme/web"))
-	if bytes.Contains(wire, []byte("session")) || bytes.Contains(wire, []byte("commits")) || bytes.Contains(wire, []byte(bsha)) {
+	if bytes.Contains(wire, []byte("session")) || bytes.Contains(wire, []byte("commits")) || bytes.Contains(wire, []byte(c1)) {
 		t.Fatalf("sync payload grew session data: %s", wire)
+	}
+}
+
+func TestSessionNameIsOneSegment(t *testing.T) {
+	for _, id := range []string{"../x", `a/../../etc`, "..", ".", "sess/ion", "a\x00b", `..\windows`} {
+		name := sessionName(id)
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+			t.Fatalf("%q -> %q", id, name)
+		}
+	}
+}
+
+// A commit made outside the hook is not verified as this session's fix, and the stop
+// message does not say the commit fixed it. The commits file is not created for it.
+func TestUnrecordedCommitIsNotVerified(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"a.js": "a\n"})
+	var out, errb bytes.Buffer
+	if code := run([]string{"-C", dir, "--no-input", "init", "--yes"}, &out, &errb); code != 0 {
+		t.Fatalf("init: %d\n%s%s", code, out.String(), errb.String())
+	}
+	tr := filepath.Join(t.TempDir(), "session.jsonl")
+	time.Sleep(1100 * time.Millisecond) // the start commit is an earlier second than the correction
+	now := time.Now().UTC().Format(time.RFC3339)
+	os.WriteFile(tr, []byte(strings.ReplaceAll(`{"type":"user","timestamp":"NOW","message":{"role":"user","content":"add zod"}}
+{"type":"assistant","timestamp":"NOW","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm install zod"}}]}}
+{"type":"user","timestamp":"NOW","message":{"role":"user","content":"no. use pnpm"}}
+`, "NOW", now)), 0o644)
+	stop := `{"session_id":"sess/../x","transcript_path":"` + tr + `","cwd":"` + dir + `","hook_event_name":"Stop"}`
+	hook := func(event, input string) (int, string, string) {
+		t.Helper()
+		var so, se bytes.Buffer
+		code := runHook("claude-code", event, strings.NewReader(input), &so, &se, true)
+		return code, so.String(), se.String()
+	}
+	if code, so, se := hook("stop", stop); code != 0 || so != "" {
+		t.Fatalf("stop before the commit: %d %q %q", code, so, se)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	putFile(t, filepath.Join(dir, "b.js"), "b\n")
+	f.git(dir, "add", "b.js")
+	f.git(dir, "commit", "-qm", "terminal")
+	code, so, _ := hook("stop", stop)
+	if code != 0 || strings.Contains(so, "fixed it") || !strings.Contains(so, "did not record") || !strings.Contains(so, "hs learn --from-commit") {
+		t.Fatalf("stop after an unrecorded commit: %d %q", code, so)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".hindsight", "state", "sessions", sessionName("sess/../x")+".commits.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("unrecorded commit wrote a record: %v", err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"-C", dir, "--no-input", "learn", "--from-session", "--yes"}, &out, &errb); code == 0 || !strings.Contains(out.String()+errb.String(), "did not record") {
+		t.Fatalf("learn --from-session: %d\n%s%s", code, out.String(), errb.String())
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, ".hindsight", "lessons", "L-*.md"))
+	if len(matches) != 0 {
+		t.Fatalf("a lesson was written: %v", matches)
+	}
+}
+
+func TestSessionCommitRecordPrunes(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "r")
+	f.repo(dir, map[string]string{"a.js": "a\n"})
+	var out, errb bytes.Buffer
+	if code := run([]string{"-C", dir, "--no-input", "init", "--yes"}, &out, &errb); code != 0 {
+		t.Fatalf("init: %d\n%s%s", code, out.String(), errb.String())
+	}
+	old := filepath.Join(dir, ".hindsight", "state", "sessions", "old.commits.jsonl")
+	os.MkdirAll(filepath.Dir(old), 0o700)
+	os.WriteFile(old, []byte("\"abc\"\n"), 0o600)
+	past := time.Now().Add(-15 * 24 * time.Hour)
+	os.Chtimes(old, past, past)
+	fresh := filepath.Join(dir, ".hindsight", "state", "sessions", "fresh.commits.jsonl")
+	os.WriteFile(fresh, []byte("\"def\"\n"), 0o600)
+	(&hookCtx{r: &Repo{Root: dir}}).pruneStateSessions()
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old record still there: %v", err)
+	}
+	if b, err := os.ReadFile(fresh); err != nil || string(b) != "\"def\"\n" {
+		t.Fatalf("fresh record: %v %s", err, b)
 	}
 }
 
@@ -3252,6 +3283,120 @@ func TestLearnNamesSkippedBigFiles(t *testing.T) {
 		if n := strings.Count(s, f+" was not checked: it is over 1 MB"); n != 1 {
 			t.Errorf("hs learn named %s %d times, want once:\n%s", f, n, s)
 		}
+	}
+}
+
+// A skipped file in the after commit is not proof. Deleting the file is a separate pass.
+func TestIncompleteReplayIsNotProof(t *testing.T) {
+	learn := func(tr *testRepo, want int) string {
+		t.Helper()
+		out, errb := tr.hs(want, "learn", "--from-commit", "HEAD", "--check", "grep:moment", "--rule", "No moment", "--yes")
+		return out + errb
+	}
+	passed := func(s string) bool {
+		return strings.Contains(s, "verified ·") && !strings.Contains(s, "Not verified")
+	}
+	// The file is gone. The check read the tree and found nothing.
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.git("rm", "-q", "a.js")
+	tr.git("commit", "-qm", "delete")
+	if s := learn(tr, 0); !passed(s) {
+		t.Fatalf("a real deletion:\n%s", s)
+	}
+	// The same text, left only in an ignored work-tree file, is not in the commit.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.write(".gitignore", "secret.js\n")
+	tr.write("secret.js", "moment\n")
+	tr.git("rm", "-q", "a.js")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "drop a.js")
+	if s := learn(tr, 0); !passed(s) {
+		t.Fatalf("deleted from the commit, ignored beside it:\n%s", s)
+	}
+	// Force-added and still matching: the commit holds the text, so this is not a pass.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.write(".gitignore", "a.js\n")
+	tr.write("a.js", "moment still\n")
+	tr.git("add", "-f", "a.js")
+	tr.git("commit", "-qm", "still there")
+	if s := learn(tr, 1); passed(s) || !strings.Contains(s, "Not verified") {
+		t.Fatalf("an ignored file that is still in the commit:\n%s", s)
+	}
+	link := func(target string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(tr.root, "a.js")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(tr.root, "a.js")); err != nil {
+			t.Fatal(err)
+		}
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "link")
+	}
+	// Absolute link to a file that still matches.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("keep.js", "moment\n")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "-A")
+	tr.git("commit", "-qm", "add")
+	link(filepath.Join(tr.root, "keep.js"))
+	if s := learn(tr, 1); passed(s) || !strings.Contains(s, "absolute link") || !strings.Contains(s, "Not verified") {
+		t.Fatalf("absolute link:\n%s", s)
+	}
+	// A link that leaves the repo.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	away := filepath.Join(t.TempDir(), "away.js")
+	os.WriteFile(away, []byte("moment\n"), 0o644)
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	rel, err := filepath.Rel(tr.root, away)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link(rel)
+	if s := learn(tr, 1); passed(s) || !strings.Contains(s, "Not verified") {
+		t.Fatalf("link outside:\n%s", s)
+	}
+	// A relative link whose target is not there.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	link("missing.js")
+	if s := learn(tr, 1); passed(s) || !strings.Contains(s, "Not verified") {
+		t.Fatalf("unreadable link:\n%s", s)
+	}
+	// The after blob is not in this clone. That is an error, not a pass.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.write("a.js", "moment still\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "edit")
+	blob := tr.git("rev-parse", "HEAD:a.js")
+	if err := os.Remove(filepath.Join(tr.root, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if s := learn(tr, 2); passed(s) || strings.Contains(s, "verified ·") {
+		t.Fatalf("partial object:\n%s", s)
 	}
 }
 

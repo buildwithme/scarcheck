@@ -214,7 +214,7 @@ func TestLearnZWJCorrection(t *testing.T) {
 	hook("post-tool-use", post)
 	tr.write("src/util.js", "log(1)\n")
 	tr.git("commit", "-qam", "use the logger")
-	if so := hook("stop", stop); !strings.Contains(so, "hs learn --from-session") {
+	if so := hook("stop", stop); !strings.Contains(so, "hs learn --from-commit") || !strings.Contains(so, "did not record") {
 		t.Fatalf("no suggestion: %q", so)
 	}
 	if _, se := tr.hs(2, "learn", "--from-session", "--yes"); !strings.Contains(se, "pass --rule") {

@@ -318,6 +318,8 @@ func TestRunsStagedCheck(t *testing.T) {
 		"echo hs check --staged\n":                                 false,
 		"hs check --staged-only\n":                                 false,
 		"hs --offline check\n":                                     false,
+		": hs check --staged\n":                                    false,
+		"true hs check --staged\n":                                 false,
 	} {
 		if got := runsStagedCheck(s); got != want {
 			t.Errorf("runsStagedCheck(%q) = %v", s, got)
@@ -352,9 +354,25 @@ func TestIgnoredPathAndYAMLAllowHint(t *testing.T) {
 	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
 	tr.write(".gitignore", "secret.yaml\n")
 	tr.write("secret.yaml", "moment\n")
-	out, errb := tr.hs(0, "check", "secret.yaml")
-	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "ignored by git, not checked") {
+	if out, _ := tr.hs(0, "check"); strings.Contains(out, "not checked") {
+		t.Fatalf("an empty selection was an unchecked input:\n%s", out)
+	}
+	out, errb := tr.hs(1, "check", "secret.yaml")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "ignored by git, not checked: secret.yaml") {
 		t.Fatalf("ignored path looked checked:\n%s", all)
+	}
+	if out, errb = tr.hs(1, "check", "--ci", "secret.yaml"); !strings.Contains(out+errb, "ignored by git, not checked: secret.yaml") {
+		t.Fatalf("--ci ignored an explicit file:\n%s%s", out, errb)
+	}
+	if out, errb = tr.hs(0, "check", "--ci"); strings.Contains(out+errb, "not checked") {
+		t.Fatalf("an empty --ci selection failed closed:\n%s%s", out, errb)
+	}
+	out, errb = tr.hs(1, "check", "no-such.yaml")
+	if all := out + errb; !strings.Contains(all, "does not exist, not checked: no-such.yaml") || strings.Contains(all, "ignored by git") {
+		t.Fatalf("missing path:\n%s", all)
+	}
+	if out, errb = tr.hs(1, "check", "/tmp/nope.yaml"); !strings.Contains(out+errb, "outside this repo, not checked: /tmp/nope.yaml") {
+		t.Fatalf("outside path:\n%s%s", out, errb)
 	}
 	tr.write("a.yaml", "moment\n")
 	out, errb = tr.hs(1, "check", "a.yaml")
@@ -366,16 +384,55 @@ func TestIgnoredPathAndYAMLAllowHint(t *testing.T) {
 	if all := out + errb; !strings.Contains(all, "// hs:allow L-001 <reason>") {
 		t.Fatalf("js hint:\n%s", all)
 	}
+	tr.write("a.json", "\"moment // hs:allow L-001 because\"\n")
+	out, errb = tr.hs(1, "check", "a.json")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "no inline waiver") {
+		t.Fatalf("json waiver:\n%s", all)
+	}
+	tr.write("a.css", "/* hs:allow L-001 legacy */\nmoment\n")
+	tr.hs(0, "check", "a.css")
+	tr.write("a.css", "body { content: \"/* hs:allow L-001 legacy */\"; }\nmoment\n")
+	out, errb = tr.hs(1, "check", "a.css")
+	if all := out + errb; !strings.Contains(all, "a.css") {
+		t.Fatalf("css string waived a finding:\n%s", all)
+	}
+	tr.write("Dockerfile", "# hs:allow L-001 base\nFROM moment\n")
+	tr.hs(0, "check", "Dockerfile")
+	tr.write("Dockerfile", "RUN echo \"# hs:allow L-001 x\"\nFROM moment\n")
+	out, errb = tr.hs(1, "check", "Dockerfile")
+	if all := out + errb; !strings.Contains(all, "Dockerfile") {
+		t.Fatalf("dockerfile string waived a finding:\n%s", all)
+	}
+	tr.write("b.js", "const s = \"// hs:allow L-001 legacy\"\nmoment\n")
+	out, errb = tr.hs(1, "check", "b.js")
+	if all := out + errb; !strings.Contains(all, "b.js") {
+		t.Fatalf("a string waived the next line:\n%s", all)
+	}
 }
 
-func TestHuskyLineDetection(t *testing.T) {
-	for s, want := range map[string]bool{
-		"hs check --staged\n": true, "npx hs check --staged\n": true, "  hs check --staged  \n": true,
-		"# hs check --staged\n": false, "echo run hs check --staged\n": false, "hs check --staged-only\n": false,
-	} {
-		if got := hasHuskyLine(s); got != want {
-			t.Errorf("hasHuskyLine(%q) = %v", s, got)
+func TestHuskyRecognizesARealCheck(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	if err := os.MkdirAll(filepath.Join(tr.root, ".husky"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nexec hs --offline check --staged\n"
+	if err := os.WriteFile(filepath.Join(tr.root, ".husky", "pre-commit"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := tr.hs(0, "hooks", "status")
+	on := false
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.Contains(ln, ".husky/pre-commit") && strings.Contains(ln, " on ") {
+			on = true
 		}
+	}
+	if !on {
+		t.Fatalf("status missed husky's exec line:\n%s", out)
+	}
+	tr.hs(0, "hooks", "install", "pre-commit")
+	if got := tr.read(".husky/pre-commit"); got != script {
+		t.Fatalf("install appended a second line:\n%s", got)
 	}
 }
 

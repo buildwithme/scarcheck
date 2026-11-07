@@ -489,7 +489,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return refusalErr("HS020", ".husky/pre-commit", err)
 		}
-		if hasHuskyLine(string(old)) {
+		if runsStagedCheck(string(old)) {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
 			return nil
 		}
@@ -600,47 +600,55 @@ func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
 const huskyLine = "hs check --staged"
 
 // runsStagedCheck is true when a hook script runs hs check --staged. Flags may sit
-// before or after check (hs --offline check --staged). A comment or an echo does not count.
+// before or after check (hs --offline check --staged). A comment, an echo, or a no-op
+// such as ": hs check --staged" does not count. Wrappers that do run it (exec, npx) do.
 func runsStagedCheck(script string) bool {
 	for _, ln := range strings.Split(script, "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "echo ") {
-			continue
-		}
-		seenHS, seenCheck := false, false
-		for _, f := range strings.Fields(ln) {
-			base := f
-			if i := strings.LastIndex(base, "/"); i >= 0 {
-				base = base[i+1:]
-			}
-			if !seenHS {
-				if base == "hs" {
-					seenHS = true
-				}
-				continue
-			}
-			if f == "check" {
-				seenCheck = true
-				continue
-			}
-			if seenCheck && f == "--staged" {
-				return true
-			}
+		if stagedCheckLine(strings.TrimSpace(ln)) {
+			return true
 		}
 	}
 	return false
 }
 
-// hasHuskyLine is true when a line (not a comment) runs hs check --staged, like
-// "npx hs check --staged"; a mention in a comment or an echo does not count.
-func hasHuskyLine(s string) bool {
-	for _, ln := range strings.Split(s, "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln == huskyLine || (strings.HasSuffix(ln, " "+huskyLine) && !strings.HasPrefix(ln, "#") && !strings.HasPrefix(ln, "echo ")) {
+func stagedCheckLine(ln string) bool {
+	if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "echo ") {
+		return false
+	}
+	seenHS, seenCheck := false, false
+	for _, f := range strings.Fields(ln) {
+		if !seenHS {
+			base := f
+			if i := strings.LastIndex(base, "/"); i >= 0 {
+				base = base[i+1:]
+			}
+			if base == "hs" {
+				seenHS = true
+				continue
+			}
+			if hookWrapper(f) {
+				continue
+			}
+			return false
+		}
+		if f == "check" {
+			seenCheck = true
+			continue
+		}
+		if seenCheck && f == "--staged" {
 			return true
 		}
 	}
 	return false
+}
+
+// hookWrapper is a word that can precede hs and still run it. ":" and "true" do not.
+func hookWrapper(f string) bool {
+	switch f {
+	case "exec", "command", "npx", "pnpm", "yarn", "bunx", "env", "nice", "time", "sudo":
+		return true
+	}
+	return strings.Contains(f, "=") && !strings.HasPrefix(f, "-")
 }
 
 func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
@@ -1313,7 +1321,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 		b, err := d.readIn(".husky/pre-commit", maxHookFile, inRepoLinks)
 		var fr *fileRefused
 		switch {
-		case err == nil && hasHuskyLine(string(b)):
+		case err == nil && runsStagedCheck(string(b)):
 			return ".husky/pre-commit", ""
 		case errors.As(err, &fr):
 			return "", cannotRead(".husky/pre-commit", err)
@@ -1476,8 +1484,8 @@ type sessionState struct {
 	Turns     int      `json:"turns"`
 	LastCmd   string   `json:"last_cmd,omitempty"`
 	Suggested bool     `json:"suggested,omitempty"`
+	Warned    bool     `json:"warned,omitempty"` // the notice that a later commit is not this session's was shown once
 	Blocked   []string `json:"blocked,omitempty"`
-	Head      string   `json:"head,omitempty"` // sha at the start of this session's in-flight shell call; local state only
 }
 
 // allowance is one line of .hindsight/state/allowances.jsonl: either a grant from the human's
@@ -2742,7 +2750,6 @@ func (j *hookJob) preToolUse() int {
 		if code := c.shellGuards(cmd); code != 0 {
 			return code
 		}
-		c.noteHead()
 		return j.closed
 	}
 	paths := h.toolPaths()
@@ -2928,10 +2935,8 @@ func (h *hookCtx) fileAbsent() int {
 
 func (j *hookJob) postToolUse() int {
 	if j.isShell() {
-		if c := j.cwdCtx(true); c != nil { // a shell tool names no file: the cwd's repo, as pre-tool-use takes it
-			c.noteCommits()
-		}
-		return 0
+		j.cwdCtx(true) // open the cwd's repo, as pre-tool-use does. A shell names no file.
+		return 0       // HEAD moving during it is not this session's commit.
 	}
 	cs := j.pathCtxs(j.ctx(nil).toolPaths())
 	for _, c := range cs {
@@ -3220,6 +3225,7 @@ const digestBudget = 400
 func (j *hookJob) sessionStart() int {
 	pruneRecords()
 	if c := j.cwdCtx(true); c != nil {
+		c.pruneStateSessions()
 		return c.sessionStart()
 	}
 	if h, err := j.home(j.in.Cwd); j.cwdHome || err != nil || h.tree == "" {
@@ -3334,6 +3340,7 @@ func (j *hookJob) stop() int {
 }
 
 func (h *hookCtx) stop() int {
+	h.pruneStateSessions()
 	s := h.loadSession()
 	ch, err := parseTranscript(h.in.TranscriptPath, s.Offset, s.Turns)
 	if err != nil {
@@ -3379,29 +3386,30 @@ func (h *hookCtx) stop() int {
 		return 0
 	}
 	c := open[len(open)-1]
-	sha := fixCommitAfter(h.r.Root, c.At, h.r.touched(c.Session), h.r.claimedByOthers(c.Session))
-	if sha == "" {
+	sha := fixCommitAfter(h.r.Root, c.At, h.r.touched(c.Session))
+	if sha == "" || s.Warned {
 		return 0
 	}
-	s.Suggested = true
 	quote := c.Text
 	if r := []rune(quote); len(r) > 80 {
 		quote = string(r[:79]) + "…"
 	}
 	quote = strings.Join(strings.Fields(quote), " ")
-	msg := fmt.Sprintf("Hindsight: %s. At turn %d you said %q and %s fixed it. Verify it with hs learn --from-session, or drop it with hs learn --dismiss.",
-		plural(len(open), "lesson candidate", "lesson candidates"), c.Turn, quote, sha)
+	s.Warned = true
+	// Naming the sha is not a claim that this session made it. A terminal commit and
+	// another session's commit move HEAD the same way, so neither is verified from here.
+	msg := fmt.Sprintf("Hindsight: %s. At turn %d you said %q. Commit %s is on this branch after the correction, and this session did not record making it. Moving HEAD is not this session's fix. Hindsight will not mark a lesson verified from it. If that commit is the one you mean, run hs learn --from-commit %s.",
+		plural(len(open), "lesson candidate", "lesson candidates"), c.Turn, quote, sha, sha)
 	b, _ := json.Marshal(map[string]any{"systemMessage": msg, "suppressOutput": true})
 	fmt.Fprintln(h.stdout, string(b))
 	return 0
 }
 
-// fixCommitAfter is the first non-merge commit after t that touches files, the files the
-// session edited. Without them (the agent edited through the shell) it is the first commit by
-// this git user, so a teammate's pull is not taken for the fix. skip holds full shas another
-// session of this checkout recorded while its own shell ran; those are not this session's fix.
-// A commit no session recorded (the person's terminal) stays eligible. Returns "" when there is none.
-func fixCommitAfter(root string, t time.Time, files []string, skip map[string]bool) string {
+// fixCommitAfter names one non-merge commit after t, for a message. With files, only a
+// commit that touches them. Without files, only a commit by this git user, so a teammate's
+// pull is not the one named. The name is not ownership: a terminal commit and another
+// session's commit look the same, and nothing here is recorded.
+func fixCommitAfter(root string, t time.Time, files []string) string {
 	if t.IsZero() || !hasHead(root) {
 		return ""
 	}
@@ -3416,81 +3424,37 @@ func fixCommitAfter(root string, t time.Time, files []string, skip map[string]bo
 		return ""
 	}
 	for _, sha := range lines(out) {
-		if !skip[sha] {
+		if sha != "" {
 			return short(sha)
 		}
 	}
 	return ""
 }
 
-// noteHead remembers HEAD before this session's shell call runs. Local session state only.
-func (h *hookCtx) noteHead() {
-	if h.in.SessionID == "" || h.r == nil {
+// pruneStateSessions removes this work tree's session files once they are older than the
+// session-record window, including a commits log left by an older build. Those logs are
+// not read. Links are not followed.
+func (h *hookCtx) pruneStateSessions() {
+	if h.r == nil {
 		return
 	}
-	sha, err := git(h.r.Root, "rev-parse", "HEAD")
-	if err != nil || sha == "" {
-		return
-	}
-	s := h.loadSession()
-	s.Head = sha
-	h.saveSession(s)
-}
-
-// noteCommits records shas HEAD gained during this session's shell call, in
-// .hindsight/state/sessions/<session>.commits.jsonl. Nothing here is synced.
-func (h *hookCtx) noteCommits() {
-	if h.in.SessionID == "" || h.r == nil {
-		return
-	}
-	s := h.loadSession()
-	old := s.Head
-	if old == "" {
-		return
-	}
-	s.Head = ""
-	h.saveSession(s)
-	now, err := git(h.r.Root, "rev-parse", "HEAD")
-	if err != nil || now == "" || now == old {
-		return
-	}
-	out, err := git(h.r.Root, "log", "--reverse", "--format=%H", old+".."+now)
-	if err != nil || out == "" {
-		return
-	}
-	rel := sessionsDir(h.tree) + "/" + sessionName(h.in.SessionID) + ".commits.jsonl"
-	taken := h.r.claimedByOthers(h.in.SessionID) // a sha another session already recorded stays theirs
-	for _, sha := range lines(out) {
-		if sha != "" && !taken[sha] {
-			appendJSONL(h.r, rel, sha)
-		}
-	}
-}
-
-// claimedByOthers are full shas other sessions of this work tree recorded. This session's
-// own file is not included, and neither is a session in another work tree.
-func (r *Repo) claimedByOthers(session string) map[string]bool {
-	out := map[string]bool{}
-	d, err := r.homeFiles()
+	d, err := h.r.homeFiles()
 	if err != nil {
-		return out
+		return
 	}
-	dir := sessionsDir(worktreeOf(r))
+	dir := sessionsDir(h.tree)
 	ents, err := d.listIn(dir, noLinks)
 	if err != nil {
-		return out
+		return
 	}
-	mine := sessionName(session) + ".commits.jsonl"
 	for _, e := range ents {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".commits.jsonl") || name == mine || e.IsDir() {
+		if e.IsDir() {
 			continue
 		}
-		readJSONL(r, dir+"/"+name, func(sha string) {
-			if sha != "" {
-				out[sha] = true
-			}
-		})
+		fi, err := e.Info()
+		if err != nil || time.Since(fi.ModTime()) <= recordMaxAge {
+			continue
+		}
+		_ = d.removeIn(dir+"/"+e.Name(), noLinks)
 	}
-	return out
 }
