@@ -692,9 +692,10 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 		}
 		logical, unclosed, unfinished := joinLogical("", lines, &i)
 		// An unclosed quote or a trailing \ we cannot join is outside the grammar.
+		// An unknown suffix is not protection, even when a check already ran.
 		if unclosed || unfinished || strings.Contains(logical, "\r") {
 			st.dropIfReached()
-			return st.guard == 1, false, false, true
+			return false, false, false, true
 		}
 		if logical == "" {
 			continue
@@ -704,7 +705,7 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 		}
 		_, delim, tabs, unknown, _ := readHookLine(logical, &st)
 		if st.unproven || unknown {
-			return st.guard == 1, false, false, true
+			return false, false, false, true
 		}
 		heredoc, heredocTabs = delim, tabs
 	}
@@ -899,15 +900,16 @@ const (
 )
 
 type hookState struct {
-	gate     int
-	prev     int
-	pipe     int // 0 none, 1 runs, 2 skipped, 3 unknown
-	pipeN    int
-	stopped  bool
-	errexit  bool
-	unproven bool
-	script   int
-	guard    int // 1: the check's exit is the hook exit. 2: a later command can replace it.
+	gate         int
+	prev         int
+	pipe         int // 0 none, 1 runs, 2 skipped, 3 unknown
+	pipeN        int
+	stopped      bool
+	maybeStopped bool // exit or a failure might have ended the shell; a later command is not proven
+	errexit      bool
+	unproven     bool
+	script       int
+	guard        int // 1: the check's exit is the hook exit. 2: a later command can replace it.
 }
 
 // failureReaches reports that this command still runs when the previous one failed.
@@ -1015,6 +1017,9 @@ func (s *hookState) reach() (must, might bool) {
 			must, might = true, true
 		}
 	}
+	if s.maybeStopped && must {
+		must, might = false, true
+	}
 	return must, might
 }
 
@@ -1052,8 +1057,14 @@ func (s *hookState) finish(toks []string, neg bool, opaque bool, nextOp string) 
 	} else {
 		s.dropIfReached()
 	}
-	if might && s.exitsShell(lead, body, isCheck, inPipe) {
-		s.stopped = true
+	// exit and exec end this shell only when they must run. One after && might not,
+	// and & backgrounds the whole list, so a later command can still replace the exit.
+	if nextOp != "&" && s.endsShell(lead, body, inPipe) {
+		if must {
+			s.stopped = true
+		} else if might {
+			s.maybeStopped = true
+		}
 	}
 	if setWords := setCommand(lead, body); setWords != nil {
 		on, ok := portableSet(setWords)
@@ -1064,9 +1075,6 @@ func (s *hookState) finish(toks []string, neg bool, opaque bool, nextOp string) 
 		if must && on != nil {
 			s.errexit = *on
 		}
-	}
-	if (lead == "exec" || wrappedName(lead, body, "exec")) && might && !inPipe {
-		s.stopped = true
 	}
 	st := stUnknown
 	if body != nil {
@@ -1088,11 +1096,15 @@ func (s *hookState) finish(toks []string, neg bool, opaque bool, nextOp string) 
 	} else if might {
 		s.script = stUnknown
 	}
-	exempt := nextOp == "&&" || nextOp == "||" || neg
-	if s.errexit && might && !exempt && st != stZero {
-		s.stopped = true
-		if must && st == stFail {
-			s.script = stFail
+	exempt := nextOp == "&&" || nextOp == "||" || nextOp == "&" || neg
+	if s.errexit && !exempt && st != stZero {
+		if must {
+			s.stopped = true
+			if st == stFail {
+				s.script = stFail
+			}
+		} else if might {
+			s.maybeStopped = true
 		}
 	}
 	s.pipe = 0
@@ -1107,17 +1119,17 @@ func (s *hookState) finish(toks []string, neg bool, opaque bool, nextOp string) 
 	default:
 		s.gate = gateRun
 	}
+	if nextOp == "&" && s.guard == 1 {
+		s.guard = 2
+	}
 	return ran
 }
 
-func (s *hookState) exitsShell(lead string, body []string, isCheck, inPipe bool) bool {
+func (s *hookState) endsShell(lead string, body []string, inPipe bool) bool {
 	if inPipe {
 		return false
 	}
-	if lead == "exit" || wrappedName(lead, body, "exit") {
-		return true
-	}
-	return (lead == "exec" || wrappedName(lead, body, "exec")) && !isCheck
+	return lead == "exit" || lead == "exec" || wrappedName(lead, body, "exit") || wrappedName(lead, body, "exec")
 }
 
 func wrappedName(lead string, body []string, name string) bool {
