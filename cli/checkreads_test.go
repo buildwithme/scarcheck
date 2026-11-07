@@ -212,7 +212,8 @@ func TestCheckReadsLessonsShareReads(t *testing.T) {
 	}
 	once("markFailing", reads)
 	clear(reads)
-	fs, _, _, err := evalAt(r, &Lesson{ID: "L-009", Rule: "All marks."}, checks, "HEAD")
+	got, err := evalAt(r, &Lesson{ID: "L-009", Rule: "All marks."}, checks, "HEAD")
+	fs := got.findings
 	if err != nil || len(fs) != 10 {
 		t.Fatalf("the replay: %d findings, %v; want 10", len(fs), err)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,17 +21,30 @@ const version = "0.1.0-dev"
 
 // --- verification replay ---
 
+// evalled is one commit's replay: what the checks found, what they skipped, the tree's paths,
+// the paths that were not read as text, and the content ids of the files this check covers.
+type evalled struct {
+	findings []Finding
+	check    []skippedFile // the check's own skips, which the replay names
+	fill     []skippedFile // what a command check's fill left out
+	files    []string
+	unread   map[string]bool
+	blob     map[string]string // path -> content id, for a file this check covers
+	readID   map[string]bool   // content ids read as text
+	hideAt   map[string]string // content id -> one path that holds it and was not read
+}
+
 // evalAt runs code checks against a commit: blobs from the object database, each command in a
 // fill of the commit's files (fill.go), never in the person's working tree. It also returns the
 // files its checks skipped (a link the tree's rules refuse, an object over the batch reader's cap),
 // and what the fills left out.
-func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippedFile, []skippedFile, error) {
+func evalAt(r *Repo, l *Lesson, checks []Check, rev string) (evalled, error) {
 	sigs := watchSignals()
 	defer signal.Stop(sigs)
 	// failed returns shown unless raw is a cancel: Ctrl-C can kill the list's or the reader's git before the handler sets the flag, and the caller would save a draft
-	failed := func(raw, shown error) ([]Finding, []skippedFile, []skippedFile, error) {
+	failed := func(raw, shown error) (evalled, error) {
 		stopIfSignalled(&fill{}, raw, sigs)
-		return nil, nil, nil, shown
+		return evalled{}, shown
 	}
 	tree, err := commitTree(r.Root, rev)
 	if err != nil {
@@ -48,26 +62,28 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippe
 	// One pass reads each blob once for every grep check; the checks' results and errors then come
 	// in their order, as each command runs in its own fill.
 	if herr := cr.pass(); herr != nil {
-		return nil, nil, nil, herr
+		return evalled{}, herr
 	}
 	var out []Finding
 	var skips []fillSkips
+	command := false
 	for i, c := range checks {
 		p := parts[i]
 		switch {
 		case p == nil:
 			continue
 		case c.Kind() == "command":
+			command = true
 			f, err := fillTree(r.Root, rev)
 			if err != nil {
-				return nil, nil, nil, replayErr(err)
+				return evalled{}, replayErr(err)
 			}
 			defer f.done() // a panic in the check still removes the fill
 			cr.dir, cr.fill = f.dir, f
 			fs, err := evalCheck(c, l, cr)
 			f.done()
 			if err != nil {
-				return nil, nil, nil, err
+				return evalled{}, err
 			}
 			skips = append(skips, f.skips)
 			cr.keep(p, fs)
@@ -75,11 +91,11 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippe
 			var fe *fileReadErr
 			switch {
 			case errors.As(p.err, &fe) && errors.Is(fe.err, errObjectMissing):
-				return nil, nil, nil, fillMissing(visible(fe.path))
+				return evalled{}, fillMissing(visible(fe.path))
 			case errors.Is(p.err, errTreeRead):
 				return failed(p.err, replayErr(p.err)) // git failed reading the commit, not the check's tool
 			}
-			return nil, nil, nil, p.err
+			return evalled{}, p.err
 		}
 		out = append(out, p.findings...)
 		for _, s := range p.skips {
@@ -89,7 +105,56 @@ func evalAt(r *Repo, l *Lesson, checks []Check, rev string) ([]Finding, []skippe
 	// A link whose target is not a file is absent to the check (ErrNotExist), which is how a
 	// deletion looks. It is still in the tree, so a clean result is not proof the rule holds.
 	unreadLinks(tree, cr)
-	return out, cr.skips, skippedOf(skips), nil
+	fillSkipped := skippedOf(skips)
+	unread := proofUnread(tree, cr, fillSkipped, command)
+	blob, readID, hideAt := contentCoverage(tree, cr, unread, command)
+	return evalled{findings: out, check: cr.skips, fill: fillSkipped, files: files, unread: unread, blob: blob, readID: readID, hideAt: hideAt}, nil
+}
+
+// contentCoverage is the content id of each file this check covers. A grep covers the paths it
+// selects. A command check has no path list, so it covers every file. An unread file's id is
+// hidden; a file that was read keeps its id in readID too, so a copy that is still read is not hidden.
+func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, command bool) (blob map[string]string, readID map[string]bool, hideAt map[string]string) {
+	blob, readID, hideAt = map[string]string{}, map[string]bool{}, map[string]string{}
+	if tree == nil || tree.ents == nil {
+		return
+	}
+	var need []int
+	for _, f := range cr.files {
+		if !command && len(cr.needs(f, need[:0])) == 0 {
+			continue
+		}
+		id, ok := blobID(tree, f)
+		if !ok {
+			continue
+		}
+		blob[f] = id
+		if unread[f] {
+			if _, seen := hideAt[id]; !seen {
+				hideAt[id] = f
+			}
+			continue
+		}
+		readID[id] = true
+	}
+	return
+}
+
+// blobID is the content id of p. A link uses the file it lands on. A path this tree will not
+// follow (.hindsight) still has its own blob, which is the content a move would hide.
+func blobID(tree *objTree, p string) (string, bool) {
+	i, ok := tree.find(p)
+	if !ok || tree.ents[i].mode == modeSubmodule {
+		return "", false
+	}
+	if tree.ents[i].mode == modeLink {
+		e, err := tree.resolve(p)
+		if err != nil {
+			return "", false
+		}
+		return tree.hexID(tree.ents[e].id), true
+	}
+	return tree.hexID(tree.ents[i].id), true
 }
 
 // unreadLinks counts a symlink a grep check needed when following it does not land on a file.
@@ -139,15 +204,95 @@ func replayErr(err error) *HSError {
 	return e
 }
 
-// unreadLink is a skip whose target was not read, so an empty result is not proof.
-func unreadLink(files []skippedFile) bool {
-	for _, f := range files {
-		switch f.Reason {
-		case reasonAbsLink, reasonLeaves, reasonBadLink, reasonGit, reasonLink, reasonHSLink, "link that was refused":
-			return true
+// proofUnread is every path this replay did not read as text: a counted skip, a binary, a link
+// that does not land on a file, and, for a command check, a file the fill wrote but whose bytes
+// are not text. A path that is not in the tree is not here: that is a deletion.
+func proofUnread(tree *objTree, cr *checkRun, fill []skippedFile, command bool) map[string]bool {
+	out := map[string]bool{}
+	add := func(p string) {
+		if p != "" {
+			out[p] = true
 		}
 	}
-	return false
+	for _, s := range cr.skips {
+		add(s.Path)
+	}
+	for _, s := range fill {
+		add(s.Path)
+	}
+	for _, p := range cr.bin {
+		add(p)
+	}
+	if tree == nil || tree.ents == nil {
+		return out
+	}
+	for _, f := range cr.files {
+		if out[f] {
+			continue
+		}
+		e, ok := tree.find(f)
+		if !ok {
+			continue
+		}
+		if tree.ents[e].mode == modeLink {
+			if _, err := tree.resolve(f); err != nil {
+				add(f)
+				continue
+			}
+		}
+		if !command {
+			continue
+		}
+		b, err := tree.Read(f)
+		if err != nil || bytes.IndexByte(b, 0) >= 0 {
+			add(f)
+		}
+	}
+	return out
+}
+
+// lostRead is a path the check matched, or a file a command check could read, that the after
+// commit did not read, or a path that now holds those bytes and was not read. A path missing
+// from the after tree is a deletion. A path unread in both commits blocks only when it still
+// holds the bytes the check could read before.
+// shortcut: a command check has no path list, so hiding an unrelated file in the same commit blocks; narrow this when a command names the paths it reads.
+func lostRead(before, after evalled, command bool) string {
+	for _, fd := range before.findings {
+		if fd.File != "" && after.unread[fd.File] {
+			return fd.File
+		}
+	}
+	if command {
+		for _, f := range before.files {
+			if !before.unread[f] && after.unread[f] {
+				return f
+			}
+		}
+	}
+	ids := map[string]bool{}
+	if command {
+		for _, f := range before.files {
+			if !before.unread[f] && before.blob[f] != "" {
+				ids[before.blob[f]] = true
+			}
+		}
+	} else {
+		for _, fd := range before.findings {
+			if before.blob[fd.File] != "" {
+				ids[before.blob[fd.File]] = true
+			}
+		}
+	}
+	path := ""
+	for id := range ids {
+		if after.readID[id] {
+			continue
+		}
+		if p := after.hideAt[id]; p != "" && (path == "" || p < path) {
+			path = p
+		}
+	}
+	return path
 }
 
 // skippedFile is one entry a replay's fills left out; the path is raw, escaped where a line is built.
@@ -251,45 +396,54 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 	before, after := commitLabel(r.Root, rp.before), commitLabel(r.Root, rp.after)
 	proof := &Proof{Before: ProofStep{Commit: before}, After: ProofStep{Commit: after},
 		VerifiedAt: time.Now().UTC().Format(time.RFC3339), HS: version}
-	var unreadAfter bool // the after commit skipped a file the check needed
+	var unreadPath string // a file the check read before the fix and did not read after it
+	var beforeEval evalled
+	command := false
+	for _, c := range code {
+		if c.Kind() == "command" {
+			command = true
+		}
+	}
 	if len(code) > 0 {
-		bf, big, skipped, err := evalAt(r, &tmp, code, rp.before)
+		bf, err := evalAt(r, &tmp, code, rp.before)
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
 		}
-		tooBig(big)
-		if len(bf) == 0 {
+		beforeEval = bf
+		tooBig(bf.check)
+		if len(bf.findings) == 0 {
 			u.Line("  %s %-9s check passes, but it must fail here", u.sym("✗"), rp.label)
-			noted(before, skipped)
+			noted(before, bf.fill)
 			return nil, replays, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the check does not catch the mistake",
 				Why: "Before the fix it finds nothing, so it would miss a repeat too."}
 		}
-		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, visible(firstPlace(bf)))
-		noted(before, skipped)
-		af, big, skipped, err := evalAt(r, &tmp, code, rp.after)
+		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, visible(firstPlace(bf.findings)))
+		noted(before, bf.fill)
+		af, err := evalAt(r, &tmp, code, rp.after)
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
 		}
-		tooBig(big)
-		if len(af) > 0 {
+		tooBig(af.check)
+		if len(af.findings) > 0 {
 			u.Line("  %s %-9s check fails, but it must pass here", u.sym("✗"), short(rp.after))
-			noted(after, skipped)
+			noted(after, af.fill)
 			return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
 				Why: fmt.Sprintf("It matches %s the fix kept, like %s.\nA check that fails on good code would block your team for nothing.",
-					plural(len(af), "place", "places"), visible(firstPlace(af)))}
+					plural(len(af.findings), "place", "places"), visible(firstPlace(af.findings)))}
 		}
-		// A link the check did not follow is not a pass: its target may still match.
-		// A file gone from the tree is not a skip. A big file, a binary, or a file the
-		// check is not allowed to read is still a pass when what was read is clean.
-		unreadAfter = unreadLink(big) || unreadLink(skipped)
-		if unreadAfter {
-			u.Line("  %s %-9s not a pass: a file was not read", u.sym("!"), short(rp.after))
+		// The file the check matched has to be gone, or read and clean. A file that was already
+		// unread can stay unread. Replacing the matched file, or moving its bytes onto a path
+		// this replay does not read, is not a pass.
+		unreadPath = lostRead(bf, af, command)
+		if unreadPath != "" {
+			u.Line("  %s %-9s not a pass: %s was not read", u.sym("!"), short(rp.after), visible(unreadPath))
 		} else {
 			u.Line("  %s %-9s check passes", u.sym("✓"), short(rp.after))
 			proof.Before.Result, proof.After.Result = "fail", "pass"
 		}
-		noted(after, skipped)
+		noted(after, af.fill)
 	}
+	guardOK := false
 	for _, gd := range guards {
 		re := regexp.MustCompile(gd.BlockCommand) // validated on parse
 		if rp.bad == "" || !re.MatchString(rp.bad) {
@@ -311,6 +465,13 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 			allows = fmt.Sprintf(" · allows %q", rp.good)
 		}
 		u.Line("  %s %-9s blocks %q%s", u.sym("✓"), "guard", rp.bad, allows)
+		guardOK = true
+	}
+	if len(code) == 0 {
+		if guardOK {
+			u.Line("  %s %-9s recorded command only, not a file replay", u.sym("✓"), "guard")
+		}
+		return nil, replays, nil // a guard match is not a before/after proof
 	}
 	if len(code) > 0 && hasHead(r.Root) {
 		// once: a commit landing during the replay changes neither the files its checks see nor its label
@@ -318,23 +479,31 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		if err != nil {
 			return nil, replays, replayErr(err)
 		}
-		hf, big, skipped, err := evalAt(r, &tmp, code, head)
+		hf, err := evalAt(r, &tmp, code, head)
 		if err != nil {
 			return nil, replays, cantRunErr(l, err)
 		}
-		tooBig(big)
-		if len(hf) == 0 {
-			u.Line("  %s %-9s check passes · 0 existing violations", u.sym("✓"), "HEAD")
+		tooBig(hf.check)
+		if len(hf.findings) == 0 {
+			if path := lostRead(beforeEval, hf, command); path != "" {
+				u.Line("  %s %-9s not a pass: %s was not read", u.sym("!"), "HEAD", visible(path))
+			} else {
+				u.Line("  %s %-9s check passes · 0 existing violations", u.sym("✓"), "HEAD")
+			}
 		} else {
 			// shortcut: no baseline.json yet; the lesson is held back as failing until HEAD is clean.
 			u.Line("  %s %-9s %s, like %s · held back from rules files until fixed", u.sym("!"), "HEAD",
-				plural(len(hf), "existing violation", "existing violations"), visible(firstPlace(hf)))
+				plural(len(hf.findings), "existing violation", "existing violations"), visible(firstPlace(hf.findings)))
 		}
-		noted(commitLabel(r.Root, head), skipped)
+		noted(commitLabel(r.Root, head), hf.fill)
 	}
-	if unreadAfter {
-		return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check did not read every file in " + short(rp.after),
-			Why: "A file the check needed was skipped, so finding nothing is not proof the rule holds.",
+	if unreadPath != "" {
+		why := visible(unreadPath) + " was not read after the fix, so finding nothing is not proof the rule holds.\nDeleting the matched file is a pass. A file that was already unread does not block this, unless it still holds the bytes the check could read before."
+		if guardOK {
+			why += "\nThe guard matched the recorded command. That is not a replay of this file."
+		}
+		return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check did not read " + visible(unreadPath) + " in " + short(rp.after),
+			Why: why,
 			Fix: []string{"Make that file a regular file inside the repo, or delete it, and run this again"}}
 	}
 	return proof, replays, nil
@@ -574,6 +743,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		rule = tidyRule(finding)
 	}
 
+	guardOnly := false // a guard from the recorded command, with no commit claimed
 	if learnsFromSession(f) {
 		var herr *HSError
 		cand, herr = pickCandidate(r, f.pos)
@@ -595,32 +765,49 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 				Fix: []string{sessionFix("cd to that work tree, then ", cand.ID, "")}}
 		}
 		u.Line("%s Correction  %s %s, turn %d: %q", u.sym("●"), agentName(cand.Agent), shortSession(cand.Session), cand.Turn, cand.Text)
-		sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session))
-		if sha == "" {
-			dirty, _ := git(r.Root, "status", "--porcelain")
-			why := "Verification compares the commit before the fix with the fix,\nand no commit was made after the correction."
-			if d := lines(dirty); len(d) > 0 {
-				why = "Verification compares the commit before the fix with the fix, and\n" + visible(strings.TrimSpace(d[0][2:])) + " still has uncommitted changes."
+		// A guard is the recorded command. It does not need a commit, and it does not prove files changed.
+		if len(checks) > 0 && onlyGuards(checks) {
+			guardOnly = true
+			if rule == "" {
+				if at := hiddenAt(tidyRule(redact(stripRuleLabels(cand.Text))), false, true); at != "" {
+					return nil, usageErr("The rule has a hidden character, "+at,
+						"The rule comes from the correction: pass --rule \"<text>\"")
+				}
+				rule = tidyRule(redact(stripRuleLabels(cand.Text)))
 			}
-			return nil, &HSError{Code: "HS014", Exit: 1, Message: "The fix is not committed yet", Why: why,
-				Fix:  []string{sessionFix("Commit the fix, then run ", shortSession(cand.Session), " again")},
-				Note: "The candidate is kept for 14 days"}
-		}
-		if full, herr = resolveCommit(r.Root, sha); herr != nil {
-			return nil, herr
-		}
-		// The correction is not written into a lesson here. A hidden character in it is still refused.
-		if rule == "" {
-			if at := hiddenAt(tidyRule(redact(stripRuleLabels(cand.Text))), false, true); at != "" {
-				return nil, usageErr("The rule has a hidden character, "+at,
-					"The rule comes from the correction or the commit subject: pass --rule \"<text>\"")
+			rp.bad, rp.good = cand.Bad, cand.Good
+			l.Evidence = []Evidence{{Correction: correctionRef(cand)}}
+			if fix == "" {
+				fix = "the command the hook recorded"
 			}
+		} else {
+			sha := fixCommitAfter(r.Root, cand.At, r.touched(cand.Session))
+			if sha == "" {
+				dirty, _ := git(r.Root, "status", "--porcelain")
+				why := "A code check compares the commit before the fix with the fix,\nand no commit was made after the correction."
+				if d := lines(dirty); len(d) > 0 {
+					why = "A code check compares the commit before the fix with the fix, and\n" + visible(strings.TrimSpace(d[0][2:])) + " still has uncommitted changes."
+				}
+				return nil, &HSError{Code: "HS014", Exit: 1, Message: "The fix is not committed yet", Why: why,
+					Fix:  []string{"Commit the fix, then name it: hs learn --from-commit <sha> --rule \"<text>\""},
+					Note: "The candidate is kept for 14 days"}
+			}
+			if full, herr = resolveCommit(r.Root, sha); herr != nil {
+				return nil, herr
+			}
+			// The correction is not written into a lesson here. A hidden character in it is still refused.
+			if rule == "" {
+				if at := hiddenAt(tidyRule(redact(stripRuleLabels(cand.Text))), false, true); at != "" {
+					return nil, usageErr("The rule has a hidden character, "+at,
+						"The rule comes from the correction or the commit subject: pass --rule \"<text>\"")
+				}
+			}
+			// HEAD moving is not a record of who committed. Replay of trees is hs learn --from-commit.
+			return nil, &HSError{Code: "HS014", Exit: 1, Message: "This session did not record " + short(full),
+				Why:  "Commit " + short(full) + " is on this branch after the correction.\nHindsight does not treat a commit as this session's because HEAD moved.\nA terminal commit and another session's commit look the same, so this command will not mark a code check verified from it.",
+				Fix:  []string{"If that commit is the one you mean: hs learn --from-commit " + short(full) + " --rule \"<text>\""},
+				Note: "The candidate is kept. A guard is separate: hs learn --from-session --guard '<regex>' checks the recorded command and does not replay files."}
 		}
-		// HEAD moving is not a record of who committed. Replay of trees is hs learn --from-commit.
-		return nil, &HSError{Code: "HS014", Exit: 1, Message: "This session did not record " + short(full),
-			Why:  "Commit " + short(full) + " is on this branch after the correction.\nHindsight does not treat a commit as this session's because HEAD moved.\nA terminal commit and another session's commit look the same, so this command will not mark a lesson verified from it.",
-			Fix:  []string{"If that commit is the one you mean: hs learn --from-commit " + short(full) + " --rule \"<text>\""},
-			Note: "The candidate is kept"}
 	} else {
 		ref := f.str("from-commit", "HEAD")
 		if full, herr = resolveCommit(r.Root, ref); herr != nil {
@@ -632,18 +819,21 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			checks = draftFromCommit(r, full)
 		}
 	}
-	if rp.before, herr = parentOf(r.Root, full); herr != nil {
-		return nil, herr
-	}
-	subject, _ := git(r.Root, "log", "-1", "--format=%s", rp.after)
-	subject = strings.TrimSpace(subject) // git keeps trailing Unicode spaces; wireBody trims before it redacts
-	u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), visible(subject))
-	l.Evidence[0].Commit += " " + subject
-	if rule == "" {
-		rule = tidyRule(redact(stripRuleLabels(subject)))
-	}
-	if fix == "" {
-		fix = subject
+	var subject string
+	if !guardOnly {
+		if rp.before, herr = parentOf(r.Root, full); herr != nil {
+			return nil, herr
+		}
+		subject, _ = git(r.Root, "log", "-1", "--format=%s", rp.after)
+		subject = strings.TrimSpace(subject) // git keeps trailing Unicode spaces; wireBody trims before it redacts
+		u.Line("%s Fix         %s %s", u.sym("●"), short(rp.after), visible(subject))
+		l.Evidence[0].Commit += " " + subject
+		if rule == "" {
+			rule = tidyRule(redact(stripRuleLabels(subject)))
+		}
+		if fix == "" {
+			fix = subject
+		}
 	}
 	l.Rule = redact(rule)
 	if strings.TrimSpace(l.Rule) == "" { // a subject like "fix:" leaves nothing, and an empty rule fails every later load
@@ -654,7 +844,11 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		return nil, usageErr("The rule is empty", hint)
 	}
 	fix = stripFixLabel(redact(fix))
-	l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\n"
+	if guardOnly {
+		l.Body = "A guard from a command the hook recorded. This is not a replay of a commit or of repository files.\n\n"
+	} else {
+		l.Body = "Learned from " + short(rp.after) + ": " + subject + "\n\n"
+	}
 	if finding != "" || verifiedBy != "" {
 		if finding != "" {
 			l.Body += "Found in review: " + finding + "\n"
@@ -785,6 +979,16 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	u.Hint("hs compile to write it into %s", plural(len(r.Cfg.Compile.Targets), "rules file", "rules files"))
 	return replayData(l, replays), nil
+}
+
+// onlyGuards is a lesson whose checks are all command guards. That is the recorded command, not a tree.
+func onlyGuards(checks []Check) bool {
+	for _, c := range checks {
+		if c.Kind() != "block-command" {
+			return false
+		}
+	}
+	return true
 }
 
 // learnsFromSession: hs learn takes a session's candidate, not a named commit.

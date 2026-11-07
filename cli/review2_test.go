@@ -320,6 +320,8 @@ func TestRunsStagedCheck(t *testing.T) {
 		"hs --offline check\n":                                     false,
 		": hs check --staged\n":                                    false,
 		"true hs check --staged\n":                                 false,
+		"npx --yes hs check --staged\n":                            true,
+		"exec -- hs check --staged\n":                              true,
 	} {
 		if got := runsStagedCheck(s); got != want {
 			t.Errorf("runsStagedCheck(%q) = %v", s, got)
@@ -407,6 +409,23 @@ func TestIgnoredPathAndYAMLAllowHint(t *testing.T) {
 	out, errb = tr.hs(1, "check", "b.js")
 	if all := out + errb; !strings.Contains(all, "b.js") {
 		t.Fatalf("a string waived the next line:\n%s", all)
+	}
+	tr.write("c.js", "const s = `// hs:allow L-001 because`\nmoment\n")
+	out, errb = tr.hs(1, "check", "c.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "c.js") {
+		t.Fatalf("a template waived the next line:\n%s", all)
+	}
+	tr.write("d.js", "/* hs:allow L-001 legacy */\nmoment\n")
+	tr.hs(0, "check", "d.js")
+	tr.write("a.go", "var s = `// hs:allow L-001 because`\nmoment\n")
+	out, errb = tr.hs(1, "check", "a.go")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "a.go") {
+		t.Fatalf("a raw string waived the next line:\n%s", all)
+	}
+	tr.write("a.py", "s = \"\"\"\n# hs:allow L-001 because\nmoment\n\"\"\"\n")
+	out, errb = tr.hs(1, "check", "a.py")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "a.py") {
+		t.Fatalf("a triple-quoted line waived the next line:\n%s", all)
 	}
 }
 

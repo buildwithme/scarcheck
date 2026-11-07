@@ -470,7 +470,7 @@ func TestTreeEntriesCap(t *testing.T) {
 	}
 	m := len(zlist(tr, "ls-tree", "-r", "-z", "--full-tree", head))
 	listMaxEntries = m - 1
-	_, _, _, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
+	_, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
 	limitErr(t, "the replay past the entry cap", err, "HS002", fmt.Sprintf("Hindsight does not replay this commit: its list of files has more than %d entries", m-1))
 }
 
@@ -530,6 +530,6 @@ func TestTreeEntriesPathCap(t *testing.T) {
 		}
 	}
 	listMaxPaths = 10
-	_, _, _, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
+	_, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
 	limitErr(t, "the replay past the path cap", err, "HS002", "Hindsight does not replay this commit: its list of files has more than 10 bytes of paths")
 }

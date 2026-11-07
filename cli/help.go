@@ -245,12 +245,12 @@ Exit codes: 0 ok · 2 usage or no terminal · 4 not allowed
 Usage
   hs sync [status | pull | push] [flags]
 
-With no subcommand, pulls then pushes. Sends lesson text and
-metadata only: the rule, why, fix text and checks, and commits by
-sha only. The rule is sent as you approved it. Without --rule,
-hs learn --from-commit makes it from the commit subject. Never
-source code, diffs or transcripts. Needs an origin remote on a
-host like GitHub.
+With no subcommand, pulls then pushes. Sends approved lesson
+text and metadata: the rule, why, fix text and checks, and
+commits by sha only. That text can contain code. The rule is
+sent as you approved it. Without --rule, hs learn --from-commit
+makes it from the commit subject. It does not send transcripts
+or repository files. Needs an origin remote on a host like GitHub.
 
 Subcommands
   status                 Not built yet

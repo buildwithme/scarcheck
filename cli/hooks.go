@@ -626,8 +626,8 @@ func stagedCheckLine(ln string) bool {
 				seenHS = true
 				continue
 			}
-			if hookWrapper(f) {
-				continue
+			if hookWrapper(f) || strings.HasPrefix(f, "-") {
+				continue // npx --yes, exec --
 			}
 			return false
 		}

@@ -2005,14 +2005,14 @@ func TestReplayListErrorsAreSorted(t *testing.T) {
 	if _, err := runGit(dir, "ls-tree", "-r", "-z", "--full-tree", empty); err == nil {
 		t.Log("skipped the empty name: this git lists it, and the name rule refuses it in the fill")
 	} else {
-		_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, empty)
+		_, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, empty)
 		isHS(t, "a tree holding an empty name", err, "HS002", refused+"git cannot list its files: fatal: empty filename in tree entry")
 	}
 	// git's depth stop gets the list's Why and keeps its own Fix, which holds for every check kind
 	if gitAtLeast(t, f, 2, 46) {
 		deep := f.commitOf(dir, tfile{"d/d/d/d/d/x", "100644", "x"})
 		f.git(dir, "config", "core.maxTreeDepth", "3")
-		_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, deep)
+		_, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, deep)
 		isHS(t, "a tree past core.maxTreeDepth", err, "HS002", refused+"a path in this commit is deeper than git's core.maxTreeDepth allows")
 		var herr *HSError
 		if errors.As(err, &herr) && (herr.Why != "git cannot list this commit's files, so no check can read them." ||
@@ -2029,7 +2029,7 @@ func TestReplayListErrorsAreSorted(t *testing.T) {
 	}
 	rev := f.commitOf(dir, many...)
 	limitSeam(t, &listMaxEntries, 39)
-	_, _, _, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, rev)
+	_, err := evalAt(&Repo{Root: dir}, &Lesson{ID: "L-001"}, checks, rev)
 	isHS(t, "a list past the entry cap", err, "HS002", refused+"its list of files has more than 39 entries")
 }
 
@@ -3397,6 +3397,323 @@ func TestIncompleteReplayIsNotProof(t *testing.T) {
 	}
 	if s := learn(tr, 2); passed(s) || strings.Contains(s, "verified ·") {
 		t.Fatalf("partial object:\n%s", s)
+	}
+}
+
+// Replacing the file the check read is not a fix. A file that was already unread can stay unread.
+// A deletion of the matched file can pass. The same cases apply to a command check.
+func TestReplacedFileIsNotAFix(t *testing.T) {
+	passed := func(s string) bool {
+		return strings.Contains(s, "verified ·") && !strings.Contains(s, "Not verified")
+	}
+	grep := []string{"learn", "--from-commit", "HEAD", "--check", "grep:moment", "--rule", "No moment", "--yes"}
+	cmd := []string{"learn", "--from-commit", "HEAD", "--check", "command:! grep -q moment a.js", "--rule", "No moment", "--yes"}
+	start := func() *testRepo {
+		t.Helper()
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.write("a.js", "moment\n")
+		tr.git("add", "a.js")
+		tr.git("commit", "-qm", "add")
+		return tr
+	}
+	commit := func(tr *testRepo) {
+		t.Helper()
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "after")
+	}
+	// The matched file is gone. The command's false pass on a missing path is still a deletion.
+	tr := start()
+	tr.git("rm", "-q", "a.js")
+	tr.git("commit", "-qm", "delete")
+	if s, e := tr.hs(0, cmd...); !passed(s + e) {
+		t.Fatalf("command, deletion:\n%s%s", s, e)
+	}
+	// A sibling that was already a dangling link does not block the file that was fixed.
+	tr = start()
+	if err := os.Symlink("missing.js", filepath.Join(tr.root, "old.js")); err != nil {
+		t.Fatal(err)
+	}
+	tr.git("add", "old.js")
+	tr.git("commit", "-qm", "old link")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	if s, e := tr.hs(0, cmd...); !passed(s + e) {
+		t.Fatalf("command, preexisting link:\n%s%s", s, e)
+	}
+	// A sibling that was already binary does not block the grep that matched a different file.
+	tr = start()
+	tr.write("run.sh", "moment\x00\n")
+	tr.git("add", "run.sh")
+	tr.git("commit", "-qm", "binary sibling")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	if s, e := tr.hs(0, grep...); !passed(s + e) {
+		t.Fatalf("grep, preexisting binary:\n%s%s", s, e)
+	}
+	refuse := func(name string, args []string, after func(*testRepo)) {
+		t.Helper()
+		tr := start()
+		after(tr)
+		commit(tr)
+		s, e := tr.hs(1, args...)
+		if got := s + e; passed(got) || !strings.Contains(got, "Not verified") || !strings.Contains(got, "a.js was not read") {
+			t.Fatalf("%s:\n%s", name, got)
+		}
+	}
+	refuse("grep binary", grep, func(tr *testRepo) { tr.write("a.js", "\x00\n") })
+	refuse("command binary", cmd, func(tr *testRepo) { tr.write("a.js", "\x00\n") })
+	refuse("grep dangling link", grep, func(tr *testRepo) {
+		os.Remove(filepath.Join(tr.root, "a.js"))
+		if err := os.Symlink("missing.js", filepath.Join(tr.root, "a.js")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	refuse("command dangling link", cmd, func(tr *testRepo) {
+		os.Remove(filepath.Join(tr.root, "a.js"))
+		if err := os.Symlink("missing.js", filepath.Join(tr.root, "a.js")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	refuse("grep link into .hindsight", grep, func(tr *testRepo) {
+		os.MkdirAll(filepath.Join(tr.root, ".hindsight"), 0o755)
+		tr.write(".hindsight/keep.js", "moment\n")
+		os.Remove(filepath.Join(tr.root, "a.js"))
+		if err := os.Symlink(".hindsight/keep.js", filepath.Join(tr.root, "a.js")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	tr = start()
+	tr.write("a.js", strings.Repeat("x", (1<<20)+64))
+	commit(tr)
+	oldCap := gitOutCap
+	gitOutCap = 1 << 20
+	s, e := tr.hs(1, grep...)
+	gitOutCap = oldCap
+	if got := s + e; passed(got) || !strings.Contains(got, "Not verified") || !strings.Contains(got, "a.js was not read") {
+		t.Fatalf("grep oversized:\n%s", got)
+	}
+	limitSeam(t, &fillMaxFile, 32)
+	refuse("command oversized", cmd, func(tr *testRepo) { tr.write("a.js", strings.Repeat("x", 200)) })
+}
+
+// The bytes a check could read are not a fix when they sit only on a path the replay does not
+// read. A preexisting unread file blocks only when it still holds those bytes. A dangling link
+// outside the glob, or one that was already dangling, does not.
+func TestReplayDoesNotTrustUnreadBytes(t *testing.T) {
+	notVerified := func(tr *testRepo, path string, args ...string) {
+		t.Helper()
+		s, e := tr.hs(1, args...)
+		got := s + e
+		if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, path+" was not read") {
+			t.Fatalf("%s:\n%s", path, got)
+		}
+	}
+	verified := func(tr *testRepo, args ...string) {
+		t.Helper()
+		s, e := tr.hs(0, args...)
+		got := s + e
+		if !strings.Contains(got, "verified ·") || strings.Contains(got, "Not verified") {
+			t.Fatalf("want a pass:\n%s", got)
+		}
+	}
+	commit := func(tr *testRepo) {
+		t.Helper()
+		tr.git("add", "-A")
+		tr.git("commit", "-qm", "after")
+	}
+	start := func(name, body string) *testRepo {
+		t.Helper()
+		tr := newTestRepo(t)
+		tr.init("claude-code")
+		tr.write(name, body)
+		tr.git("add", name)
+		tr.git("commit", "-qm", "add")
+		return tr
+	}
+	sized := func(tr *testRepo, name string, n int) {
+		t.Helper()
+		b := bytes.Repeat([]byte("x"), n)
+		copy(b, []byte("moment\n"))
+		if err := os.WriteFile(filepath.Join(tr.root, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	grep := []string{"learn", "--from-commit", "HEAD", "--check", "grep:moment", "--rule", "No moment", "--yes"}
+	grepJS := []string{"learn", "--from-commit", "HEAD", "--check", "grep:moment@*.js", "--rule", "No moment", "--yes"}
+	grepSH := []string{"learn", "--from-commit", "HEAD", "--check", "grep:moment@*.sh", "--rule", "No moment", "--yes"}
+	cmdFile := []string{"learn", "--from-commit", "HEAD", "--check", "command:! grep -q moment a.js", "--rule", "No moment", "--yes"}
+	cmdTree := []string{"learn", "--from-commit", "HEAD", "--check", "command:! grep -R -q moment .", "--rule", "No moment", "--yes"}
+	cmdHead := []string{"learn", "--from-commit", "HEAD", "--check", "command:! grep -q moment HEAD", "--rule", "No moment", "--yes"}
+	cmdBig := []string{"learn", "--from-commit", "HEAD", "--check", "command:! grep -q moment big.bin", "--rule", "No moment", "--yes"}
+
+	tr := start("a.js", "moment\n")
+	tr.write("a.js", "moment\x00")
+	commit(tr)
+	s, e := tr.hs(1, grep...)
+	if got := s + e; strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, "a.js was not read") || strings.Contains(got, "binary file") {
+		t.Fatalf("grep, no paths, binary:\n%s", got)
+	}
+
+	tr = start("a.js", "moment\n")
+	tr.write("a.js", "moment\x00")
+	commit(tr)
+	s, e = tr.hs(1, grepJS...)
+	if got := s + e; strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, "a.js was not read") || !strings.Contains(got, "binary file") {
+		t.Fatalf("grep *.js, binary:\n%s", got)
+	}
+
+	tr = start("a.js", "moment\n")
+	tr.write("keep.js", "moment\x00")
+	os.Remove(filepath.Join(tr.root, "a.js"))
+	if err := os.Symlink("keep.js", filepath.Join(tr.root, "a.js")); err != nil {
+		t.Fatal(err)
+	}
+	commit(tr)
+	notVerified(tr, "a.js", grepJS...)
+
+	tr = start("big.js", "moment\n")
+	sized(tr, "big.js", 67108880) // 64 MiB + 16, over the grep cap
+	commit(tr)
+	notVerified(tr, "big.js", grep...)
+
+	tr = start("a.sh", "moment\n")
+	os.Remove(filepath.Join(tr.root, "a.sh"))
+	tr.write(".hindsight/a.sh", "moment\n")
+	commit(tr)
+	notVerified(tr, ".hindsight/a.sh", grepSH...)
+
+	tr = start("a.js", "moment\n")
+	os.Remove(filepath.Join(tr.root, "a.js"))
+	if err := os.Symlink("missing.js", filepath.Join(tr.root, "a.js")); err != nil {
+		t.Fatal(err)
+	}
+	commit(tr)
+	notVerified(tr, "a.js", cmdFile...)
+
+	tr = start("a.txt", "moment\n")
+	os.Remove(filepath.Join(tr.root, "a.txt"))
+	tr.write(".hg/hgrc", "moment\n")
+	commit(tr)
+	notVerified(tr, ".hg/hgrc", cmdTree...)
+
+	tr = start("HEAD", "moment\n")
+	tr.write("objects/x", "")
+	tr.write("refs/x", "")
+	commit(tr)
+	notVerified(tr, "HEAD", cmdHead...)
+
+	tr = start("big.bin", "moment\n")
+	sized(tr, "big.bin", 52428801) // 50 MiB + 1, over the fill cap
+	commit(tr)
+	notVerified(tr, "big.bin", cmdBig...)
+
+	// A sibling that was already a dangling link does not block deleting the file that matched.
+	tr = start("a.js", "moment\n")
+	if err := os.Symlink("missing.js", filepath.Join(tr.root, "other.js")); err != nil {
+		t.Fatal(err)
+	}
+	tr.git("add", "other.js")
+	tr.git("commit", "-qm", "old link")
+	tr.git("rm", "-q", "a.js")
+	tr.git("commit", "-qm", "delete")
+	verified(tr, grepJS...)
+
+	// A dangling link the glob does not name does not block the file that was fixed.
+	tr = start("a.js", "moment\n")
+	if err := os.Symlink("missing.md", filepath.Join(tr.root, "notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	tr.git("add", "notes.md")
+	tr.git("commit", "-qm", "notes")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	verified(tr, grepJS...)
+
+	// An excluded file that was already excluded, and does not hold the matched bytes, does not block.
+	tr = start("a.js", "moment\n")
+	tr.write(".hindsight/x.js", "other\n")
+	tr.git("add", ".hindsight/x.js")
+	tr.git("commit", "-qm", "excluded")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	verified(tr, grepJS...)
+
+	// The same bytes already sitting in an excluded file the glob names are not a fix of the readable copy.
+	tr = start("a.js", "moment\n")
+	tr.write(".hindsight/x.js", "moment\n")
+	tr.git("add", ".hindsight/x.js")
+	tr.git("commit", "-qm", "copy")
+	tr.write("a.js", "dayjs\n")
+	commit(tr)
+	notVerified(tr, ".hindsight/x.js", grepJS...)
+}
+
+// A guard is the command the hook recorded. It is not a replay of files, and a code check
+// from the same session is not verified from HEAD movement.
+func TestGuardIsNotAFileReplay(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.write("a.js", "moment still\n")
+	tr.git("commit", "-qam", "not the fix")
+	c := Candidate{ID: "sess-2", Agent: "claude-code", Session: "sess", Turn: 2,
+		Text: "no, never npm install", At: time.Now().UTC().Add(-time.Minute),
+		Bad: "npm install moment", Good: "pnpm add dayjs"}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(tr.root, ".hindsight", "state")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "candidates.jsonl"), append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, e := tr.hs(1, "learn", "--from-session", "--check", "grep:moment", "--rule", "No moment", "--yes")
+	if got := s + e; !strings.Contains(got, "did not record") || strings.Contains(got, "L-001 verified") {
+		t.Fatalf("a code check from the session:\n%s", got)
+	}
+	s, e = tr.hs(0, "learn", "--from-session", "--guard", `^npm install\b`, "--rule", "Use pnpm", "--yes")
+	if got := s + e; !strings.Contains(got, "verified ·") || !strings.Contains(got, "recorded command only") || strings.Contains(got, "check passes") {
+		t.Fatalf("guard:\n%s", got)
+	}
+	lesson, err := os.ReadFile(filepath.Join(tr.root, ".hindsight", "lessons", "L-001.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(lesson), "result: pass") || strings.Contains(string(lesson), "proof:") {
+		t.Fatalf("guard lesson claims a file proof:\n%s", lesson)
+	}
+
+	// The guard matches and the matched file was replaced with a binary. The guard does not make that a pass.
+	tr = newTestRepo(t)
+	tr.init("claude-code")
+	tr.write("a.js", "moment\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "add")
+	tr.write("a.js", "\x00\n")
+	tr.git("add", "a.js")
+	tr.git("commit", "-qm", "binary")
+	shortFix := tr.git("rev-parse", "--short=7", "HEAD")
+	c = Candidate{ID: "sess-3", Agent: "claude-code", Session: "sess", Turn: 2,
+		Text: "no, never npm install", At: time.Now().UTC().Add(-time.Minute),
+		Bad: "npm install moment", Good: "pnpm add dayjs"}
+	b, _ = json.Marshal(c)
+	dir = filepath.Join(tr.root, ".hindsight", "state")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "candidates.jsonl"), append(b, '\n'), 0o644)
+	body := "---\nid: L-001\nrule: No moment\nscope: repo\nstatus: draft\nevidence:\n  - commit: " + shortFix +
+		"\n    correction: " + correctionRef(&c) + "\nproposed_checks:\n  - grep: moment\n  - block-command: '^npm install\\b'\n---\nFix: dayjs\n"
+	os.MkdirAll(filepath.Join(tr.root, ".hindsight", "lessons"), 0o755)
+	os.WriteFile(filepath.Join(tr.root, ".hindsight", "lessons", "L-001.md"), []byte(body), 0o644)
+	s, e = tr.hs(1, "lessons", "verify", "L-001")
+	if got := s + e; strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, "a.js was not read") || !strings.Contains(got, "The guard matched") {
+		t.Fatalf("guard plus an unread file:\n%s", got)
 	}
 }
 

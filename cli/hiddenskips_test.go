@@ -218,7 +218,8 @@ func TestHiddenSkipsFix(t *testing.T) {
 }
 
 // hs lessons verify of a lesson with paths ['*.sh'] whose fix commit holds a binary run.sh and a
-// .hindsight/x.sh: each is shown once with its Why.
+// .hindsight/x.sh: each is shown once. The binary was binary before, so it does not block.
+// .hindsight/x.sh still holds the bytes the check matched, so the replay is not proof.
 func TestHiddenSkipsReplay(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -230,7 +231,8 @@ func TestHiddenSkipsReplay(t *testing.T) {
 	tr.git("commit", "-qm", "bad")
 	tr.write("a.sh", "GOOD\n")
 	tr.git("commit", "-qam", "fix")
-	_, se := tr.hs(0, "lessons", "verify", "L-001", "--commit", tr.git("rev-parse", "HEAD"))
+	so, se := tr.hs(1, "lessons", "verify", "L-001", "--commit", tr.git("rev-parse", "HEAD"))
+	got := so + se
 	for _, w := range []string{
 		"run.sh was not checked: it is a binary file\n  Hindsight checks text files only; this one holds a NUL byte, and the lesson's paths name it.\n",
 		".hindsight/x.sh was not checked: it is in .hindsight\n  Hindsight does not check files in .hindsight; the lesson's paths name this one.\n",
@@ -238,5 +240,8 @@ func TestHiddenSkipsReplay(t *testing.T) {
 		if strings.Count(se, w) != 1 {
 			t.Errorf("hs lessons verify: want %q once:\n%s", w, se)
 		}
+	}
+	if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, ".hindsight/x.sh was not read") {
+		t.Fatalf("the matched bytes stayed in .hindsight/x.sh:\n%s", got)
 	}
 }

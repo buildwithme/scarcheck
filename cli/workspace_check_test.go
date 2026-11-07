@@ -390,7 +390,7 @@ func TestWorkspaceCheckCandidatesPerWorktree(t *testing.T) {
 	for _, c := range []struct{ id, code, fix string }{
 		{"wt-2; echo x", "HS070", "cd to that work tree, then hs learn --from-session 'wt-2; echo x'"},
 		{"wt-3\u200b", "HS070", `cd to that work tree, then hs learn --from-session <id>, where <id> is wt-3\u200b`},
-		{"m-2", "HS014", "Commit the fix, then run hs learn --from-session 's;echo x' again"},
+		{"m-2", "HS014", "Commit the fix, then name it: hs learn --from-commit <sha> --rule \"<text>\""},
 	} {
 		env, _ := wsJSON(t, m, append(learn[1:], c.id)...)
 		e, _ := env["error"].(map[string]any)

@@ -70,6 +70,8 @@ type checkRun struct {
 	readErr    error         // the first file that could not be read (errTreeRead): the run fails
 	skips      []skippedFile // files the layer or the tree refused, or over the cap: skipped and counted, once each
 	skipSeen   map[string]bool
+	bin        []string // files whose bytes hold a NUL, named for the proof even when no path list counts them
+	binSeen    map[string]bool
 	lessonsOK  int
 	parts      []*part // the code checks queued (run, add), in order; finish fills the lists above from them
 	notShown   int     // findings past a cap: counted, not kept
@@ -653,6 +655,21 @@ func (cr *checkRun) take(f string, need []int, kr *keyRead, data []byte, err err
 			listed = cr.unread(p, f, reasonBinary, listed)
 		}
 	}
+	if kr != nil && kr.binary {
+		cr.sawBinary(f)
+	}
+}
+
+// sawBinary remembers f for the proof. A check with no paths does not warn about it.
+func (cr *checkRun) sawBinary(f string) {
+	if cr.binSeen == nil {
+		cr.binSeen = map[string]bool{}
+	}
+	if cr.binSeen[f] {
+		return
+	}
+	cr.binSeen[f] = true
+	cr.bin = append(cr.bin, f)
 }
 
 // fail gives part p path f's read error: nothing for a deleted file or a folder (a submodule, a
@@ -840,48 +857,98 @@ func lineFinding(base Finding, id string, src []string, i int, loc []int, line f
 
 // allowedAt finds "hs:allow <id> <reason>" in a comment on line i or the line above.
 // A marker inside a string is not a comment. A format with no comments has no inline waiver.
+// A // language also accepts a one-line /* */ comment. A block that opened further up is not one.
 func allowedAt(path string, src []string, i int, id string) (reason string, found bool) {
-	mark := allowMark(path)
-	if mark == "" {
+	marks := waiverMarks(path)
+	if len(marks) == 0 {
 		return "", false
 	}
-	closer := ""
-	switch mark {
-	case "/*":
-		closer = "*/"
-	case "<!--":
-		closer = "-->"
-	}
 	for _, j := range []int{i, i - 1} {
-		if j < 0 || j >= len(src) {
+		if j < 0 || j >= len(src) || lineStartsInString(src, j) {
 			continue
 		}
-		at := commentAt(src[j], mark)
-		if at < 0 {
-			continue
-		}
-		body := src[j][at+len(mark):]
-		if closer != "" {
-			if end := strings.Index(body, closer); end >= 0 {
-				body = body[:end]
+		for _, mark := range marks {
+			at := commentAt(src[j], mark)
+			if at < 0 {
+				continue
 			}
-		}
-		for _, m := range allowRe.FindAllStringSubmatch(body, -1) {
-			if m[1] == id {
-				r := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(m[2]), "*/->#"))
-				return r, true
+			body := src[j][at+len(mark):]
+			closer := ""
+			switch mark {
+			case "/*":
+				closer = "*/"
+			case "<!--":
+				closer = "-->"
+			}
+			if closer != "" {
+				if end := strings.Index(body, closer); end >= 0 {
+					body = body[:end]
+				}
+			}
+			for _, m := range allowRe.FindAllStringSubmatch(body, -1) {
+				if m[1] == id {
+					r := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(m[2]), "*/->#"))
+					return r, true
+				}
 			}
 		}
 	}
 	return "", false
 }
 
-// commentAt is the byte index of mark starting a comment, or -1. A mark inside quotes,
-// and "//" in "://", is not one.
+// waiverMarks is the comment syntaxes a waiver may use. // languages also use one-line block comments.
+func waiverMarks(path string) []string {
+	switch mark := allowMark(path); mark {
+	case "":
+		return nil
+	case "//":
+		return []string{"//", "/*"}
+	default:
+		return []string{mark}
+	}
+}
+
+// lineStartsInString reports whether line j begins inside a ` `, """ or ”' string that opened
+// on an earlier line of the 40-line window.
+// shortcut: a string that opened further up is not seen; widen the window if that shows up.
+func lineStartsInString(src []string, j int) bool {
+	start := j - 40
+	if start < 0 {
+		start = 0
+	}
+	inB, inD, inS := false, false, false
+	for i := start; i < j && i < len(src); i++ {
+		inB, inD, inS = scanQuotes(src[i], inB, inD, inS)
+	}
+	return inB || inD || inS
+}
+
+// scanQuotes carries a backtick string and a triple-quoted string across one line.
+func scanQuotes(line string, inB, inD, inS bool) (bool, bool, bool) {
+	for k := 0; k < len(line); {
+		switch {
+		case !inB && !inS && strings.HasPrefix(line[k:], `"""`):
+			inD = !inD
+			k += 3
+		case !inB && !inD && strings.HasPrefix(line[k:], "'''"):
+			inS = !inS
+			k += 3
+		case !inD && !inS && line[k] == '`':
+			inB = !inB
+			k++
+		default:
+			k++
+		}
+	}
+	return inB, inD, inS
+}
+
+// commentAt is the byte index of mark starting a comment, or -1. A mark inside quotes or
+// backticks, and "//" in "://", is not one.
 func commentAt(line, mark string) int {
-	inS, inD := false, false
+	inS, inD, inB := false, false, false
 	for i := 0; i < len(line); {
-		if !inS && !inD && strings.HasPrefix(line[i:], mark) {
+		if !inS && !inD && !inB && strings.HasPrefix(line[i:], mark) {
 			if mark == "//" && i > 0 && line[i-1] == ':' {
 				i++
 				continue
@@ -890,17 +957,21 @@ func commentAt(line, mark string) int {
 		}
 		switch line[i] {
 		case '\\':
-			if (inS || inD) && i+1 < len(line) {
+			if (inS || inD) && !inB && i+1 < len(line) {
 				i += 2
 				continue
 			}
 		case '\'':
-			if !inD {
+			if !inD && !inB {
 				inS = !inS
 			}
 		case '"':
-			if !inS {
+			if !inS && !inB {
 				inD = !inD
+			}
+		case '`':
+			if !inS && !inD {
+				inB = !inB
 			}
 		}
 		i++
