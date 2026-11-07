@@ -489,7 +489,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return refusalErr("HS020", ".husky/pre-commit", err)
 		}
-		runs, appendOK := stagedHook(string(old))
+		runs, appendOK, _ := stagedHook(string(old))
 		if runs {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
 			return nil
@@ -571,8 +571,16 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	note := ""
 	// A hook over 1 MB is not ours either: it is kept, never written over.
 	if err == nil && !strings.Contains(string(old), preCommitMark) || tooBig {
-		if runsStagedCheck(string(old)) {
+		runs, _, fail := stagedHook(string(old))
+		if runs && !tooBig {
 			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
+			return nil
+		}
+		// The stock hook runs pre-commit.local and exits with its status before hs.
+		// A script proven to exit non-zero would block the commit and never reach the check.
+		if fail && !tooBig {
+			u.Warn(rel+" was not changed: it exits non-zero, so hs check --staged would not run after it",
+				"Add `hs check --staged` where it always runs, then run hs hooks install pre-commit again")
 			return nil
 		}
 		if !errors.Is(lerr, fs.ErrNotExist) {
@@ -611,23 +619,24 @@ const huskyLine = "hs check --staged"
 // or a no-op such as ": hs check --staged" does not count. A line with quotes, substitution,
 // or a flag this scan does not know is not established.
 func runsStagedCheck(script string) bool {
-	runs, _ := stagedHook(script)
+	runs, _, _ := stagedHook(script)
 	return runs
 }
 
-// shortcut: proof is one unconditional hs check --staged in a script this scan can read; a shell parser when a hook needs more than one heredoc or a quoted control word.
-// stagedHook reports that proof, and whether a line added at the end would itself run.
-// A pipeline keeps the conditional state of the && or || it sits in. A newline after
-// &&, ||, or | continues that list. A heredoc body, an open quote, and the inside of
-// if/while/for/until/case/{/( are not commands. An open one of those at the end of the
-// file would swallow a line added there.
-func stagedHook(script string) (runs, appendOK bool) {
+// shortcut: proof stops at a reached exit or exec, or at set -e plus a command that can fail; known status is only true, false, and :. A shell parser when a hook needs an if branch or a quoted control word.
+// stagedHook reports that proof, whether a line added at the end would itself run,
+// and whether the script is proven to exit non-zero (so a wrapper that runs it first
+// never reaches hs). A pipeline keeps the conditional state of the && or || it sits in.
+// A newline after &&, ||, or | continues that list. A trailing \ joins the next line
+// with nothing inserted. A heredoc body, an open quote, and the inside of
+// if/while/for/until/case/{/( are not commands.
+func stagedHook(script string) (runs, appendOK, provenFail bool) {
 	appendOK = true
 	var (
+		st                              hookState
 		heredoc                         string
 		heredocTabs                     bool
 		dq, sq, bt                      bool
-		nextCond                        bool
 		ifs, loops, cases, paren, brace int
 	)
 	open := func() bool { return ifs+loops+cases+paren+brace > 0 || dq || sq || bt || heredoc != "" }
@@ -644,59 +653,45 @@ func stagedHook(script string) (runs, appendOK bool) {
 			}
 			continue
 		}
+		first := ""
 		if dq || sq || bt {
-			dq, sq, bt = quoteCarry(raw, dq, sq, bt)
-			continue
+			var rest string
+			rest, dq, sq, bt = quoteRest(raw, dq, sq, bt)
+			if dq || sq || bt || strings.TrimSpace(rest) == "" {
+				continue
+			}
+			first = rest
 		}
-		var b strings.Builder
-		unfinished := false
-		for {
-			phys := strings.TrimRight(lines[i], " \t\r")
-			code, cont, unclosed := shellCode(phys)
-			if b.Len() > 0 && code != "" {
-				b.WriteByte(' ')
-			}
-			b.WriteString(code)
-			if unclosed {
-				dq, sq, bt = quoteCarry(phys, false, false, false)
-			}
-			if !cont || unclosed {
-				break
-			}
-			if i+1 >= len(lines) {
-				unfinished = true
-				appendOK = false
-				break
-			}
-			i++
-		}
-		logical := strings.TrimSpace(b.String())
-		if dq || sq || bt {
+		logical, unclosed, unfinished := joinLogical(first, lines, &i)
+		if unclosed {
+			dq, sq, bt = quoteCarry(logical, false, false, false)
 			if strings.Contains(logical, "<<") {
 				appendOK = false
-				return runs, false
+				return runs, false, false
 			}
 			continue
 		}
 		if logical == "" || unfinished {
+			if unfinished {
+				appendOK = false
+			}
 			continue
 		}
-		lineRuns, carry, dIf, dLoop, dCase, dParen, dBrace, delim, tabs, unknown, opaque := readHookLine(logical, nextCond, ifs, loops, cases, paren, brace)
+		lineRuns, dIf, dLoop, dCase, dParen, dBrace, delim, tabs, unknown, opaque := readHookLine(logical, &st, ifs, loops, cases, paren, brace)
 		if unknown || dIf < 0 || dLoop < 0 || dCase < 0 || dParen < 0 || dBrace < 0 {
 			appendOK = false
-			return runs, false
+			return runs, false, false
 		}
 		if lineRuns && !opaque {
 			runs = true
 		}
 		ifs, loops, cases, paren, brace = dIf, dLoop, dCase, dParen, dBrace
 		heredoc, heredocTabs = delim, tabs
-		nextCond = carry
 	}
-	if open() || nextCond {
+	if open() || st.gate != gateRun || st.pipe != 0 || st.stopped {
 		appendOK = false
 	}
-	return runs, appendOK
+	return runs, appendOK, st.script == stFail
 }
 
 // shellCode is the line outside a comment. cont is an unquoted trailing backslash.
@@ -736,7 +731,7 @@ func shellCode(line string) (code string, cont, unclosed bool) {
 			b.WriteByte(c)
 		default:
 			if c == '#' && (b.Len() == 0 || lastSpace(b.String())) {
-				return strings.TrimSpace(b.String()), false, false
+				return b.String(), false, false
 			}
 			if c == '\\' && i+1 >= len(line) {
 				return b.String(), true, false
@@ -758,11 +753,75 @@ func shellCode(line string) (code string, cont, unclosed bool) {
 			b.WriteByte(c)
 		}
 	}
-	return strings.TrimSpace(b.String()), false, dq || sq || bt
+	return b.String(), false, dq || sq || bt
 }
 
 func lastSpace(s string) bool {
 	return s != "" && (s[len(s)-1] == ' ' || s[len(s)-1] == '\t')
+}
+
+// joinLogical joins a trailing \ with the next physical line by deleting the \ and
+// inserting nothing. first is set when this line is the tail of a quote that just closed.
+func joinLogical(first string, lines []string, i *int) (logical string, unclosed, unfinished bool) {
+	var b strings.Builder
+	phys := first
+	if phys == "" {
+		phys = lines[*i]
+	}
+	var dq, sq, bt bool
+	for {
+		phys = strings.TrimRight(phys, " \t\r")
+		code, cont, open := shellCode(phys)
+		b.WriteString(code)
+		if open {
+			dq, sq, bt = quoteCarry(phys, false, false, false)
+			unclosed = dq || sq || bt
+			break
+		}
+		if !cont {
+			break
+		}
+		if *i+1 >= len(lines) {
+			unfinished = true
+			break
+		}
+		*i++
+		phys = lines[*i]
+	}
+	return strings.TrimSpace(b.String()), unclosed, unfinished
+}
+
+// quoteRest scans a line that is already inside a quote. When the quote closes, rest
+// is the code after the closer, still on this line (`" <<EOF` is a heredoc).
+func quoteRest(s string, dq, sq, bt bool) (rest string, dq2, sq2, bt2 bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case dq:
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == '"' {
+				dq = false
+			}
+		case sq:
+			if c == '\'' {
+				sq = false
+			}
+		case bt:
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == '`' {
+				bt = false
+			}
+		default:
+			return s[i:], false, false, false
+		}
+	}
+	return "", dq, sq, bt
 }
 
 func quoteCarry(s string, dq, sq, bt bool) (bool, bool, bool) {
@@ -807,13 +866,12 @@ func quoteCarry(s string, dq, sq, bt bool) (bool, bool, bool) {
 	return dq, sq, bt
 }
 
-// readHookLine reads one logical line. carry is true when the next line continues a
-// conditional list or a pipeline that is itself conditional. Depths are if, loop, case,
-// paren, and brace after the line.
-func readHookLine(line string, cond bool, ifs, loops, cases, paren, brace int) (ran, carry bool, dIf, dLoop, dCase, dParen, dBrace int, delim string, tabs, unknown, opaque bool) {
+// readHookLine reads one logical line. st carries whether the next command runs.
+// Depths are if, loop, case, paren, and brace after the line.
+func readHookLine(line string, st *hookState, ifs, loops, cases, paren, brace int) (ran bool, dIf, dLoop, dCase, dParen, dBrace int, delim string, tabs, unknown, opaque bool) {
 	delim, tabs, unknown, opaque = heredocOf(line)
 	if unknown {
-		return false, false, -1, -1, -1, -1, -1, "", false, true, true
+		return false, -1, -1, -1, -1, -1, "", false, true, true
 	}
 	// A $( this line does not close can hide the next line. Only that mark is counted,
 	// so a quoted ) in an ordinary word is not a closer.
@@ -825,13 +883,17 @@ func readHookLine(line string, cond bool, ifs, loops, cases, paren, brace int) (
 	}
 	var cur []string
 	cmdStart := true
-	lastOp := ""
+	neg := false
 	depth := func() int { return ifs + loops + cases + paren + brace }
-	flush := func() {
-		if !cond && depth() == 0 && simpleStaged(cur) {
+	take := func(nextOp string) {
+		if len(cur) == 0 {
+			return
+		}
+		if st.finish(cur, neg, depth(), opaque, nextOp) {
 			ran = true
 		}
 		cur = nil
+		neg = false
 		cmdStart = true
 	}
 	for _, f := range strings.Fields(line) {
@@ -841,56 +903,340 @@ func readHookLine(line string, cond bool, ifs, loops, cases, paren, brace int) (
 		}
 		switch word {
 		case "&&", "||":
-			flush()
-			cond, lastOp = true, word
+			take(word)
+			if len(cur) == 0 && st.pipe == 0 {
+				if word == "&&" {
+					st.gate, st.prev = gateAnd, st.script
+				} else {
+					st.gate, st.prev = gateOr, st.script
+				}
+			}
+			cmdStart = true
 		case "|":
-			flush()
-			lastOp = "|"
+			take("|")
+			cmdStart = true
 		case "&", ";":
-			flush()
-			cond, lastOp = false, word
+			take(word)
+			st.gate = gateRun
+			st.pipe = 0
+			cmdStart = true
 		default:
 			if cmdStart && word == "!" && !semi {
+				neg = !neg
 				continue
 			}
 			if isCloser(word) {
-				flush()
+				take("")
 				if !closeWord(word, &ifs, &loops, &cases, &paren, &brace) {
-					return false, false, -1, -1, -1, -1, -1, "", false, true, true
+					return false, -1, -1, -1, -1, -1, "", false, true, true
+				}
+				if len(st.frames) > 0 {
+					st.frames = st.frames[:len(st.frames)-1]
 				}
 				cmdStart = true
+				if depth() == 0 {
+					st.gate = gateRun
+					st.pipe = 0
+				}
 				if semi {
-					cond, lastOp = false, ";"
+					st.gate = gateRun
 				}
 				continue
 			}
 			if cmdStart && openWord(word, &ifs, &loops, &cases, &paren, &brace) {
+				if frameWord(word) {
+					must, _ := st.reach(depth() - 1)
+					proven := word == "{" && must && st.shellProven(depth()-1)
+					st.frames = append(st.frames, hookFrame{proven: proven, brace: word == "{"})
+				}
 				cmdStart = word == "{" || word == "("
 				if semi {
-					flush()
-					cond, lastOp = false, ";"
+					take("")
+					st.gate = gateRun
 				}
 				continue
 			}
 			cur = append(cur, word)
 			cmdStart = false
 			if semi {
-				flush()
-				cond, lastOp = false, ";"
+				take(";")
+				st.gate = gateRun
+				st.pipe = 0
 			}
 		}
 	}
 	if len(cur) > 0 {
-		flush()
-		lastOp = ""
+		take("")
 	}
-	switch lastOp {
-	case "&&", "||":
-		carry = true
+	return ran, ifs, loops, cases, paren, brace, delim, tabs, false, opaque
+}
+
+// A reached exit or exec ends the shell. Only true, :, and false have a known status.
+// set -e counts only when this command is proven to run. An exit inside if/while/for/case,
+// a subshell, or a { group this scan cannot prove is entered does not end the proof.
+const (
+	stUnknown = -1
+	stZero    = 0
+	stFail    = 1
+	gateRun   = 0
+	gateAnd   = 1
+	gateOr    = 2
+)
+
+type hookFrame struct {
+	proven bool
+	brace  bool
+}
+
+type hookState struct {
+	gate    int
+	prev    int
+	pipe    int // 0 none, 1 runs, 2 skipped, 3 unknown
+	pipeN   int
+	stopped bool
+	errexit bool
+	script  int
+	frames  []hookFrame
+}
+
+func frameWord(word string) bool {
+	switch word {
+	case "if", "while", "until", "for", "case", "{", "(":
+		return true
+	}
+	return false
+}
+
+func (s *hookState) provenBraceDepth() int {
+	n := 0
+	for _, f := range s.frames {
+		if !f.proven || !f.brace {
+			return -1
+		}
+		n++
+	}
+	return n
+}
+
+func (s *hookState) shellProven(depth int) bool {
+	return depth == s.provenBraceDepth()
+}
+
+func (s *hookState) reach(depth int) (must, might bool) {
+	if s.stopped {
+		return false, false
+	}
+	if s.pipe == 2 {
+		return false, false
+	}
+	if s.pipe == 1 {
+		must, might = true, true
+	} else if s.pipe == 3 {
+		might = true
+	} else {
+		switch s.gate {
+		case gateAnd:
+			if s.prev == stFail {
+				return false, false
+			}
+			if s.prev == stZero {
+				must, might = true, true
+			} else {
+				might = true
+			}
+		case gateOr:
+			if s.prev == stZero {
+				return false, false
+			}
+			if s.prev == stFail {
+				must, might = true, true
+			} else {
+				might = true
+			}
+		default:
+			must, might = true, true
+		}
+	}
+	if might && !s.shellProven(depth) {
+		must = false
+	}
+	return must, might
+}
+
+func (s *hookState) finish(toks []string, neg bool, depth int, opaque bool, nextOp string) (ran bool) {
+	if len(toks) == 0 {
+		return false
+	}
+	must, might := s.reach(depth)
+	if nextOp == "|" && s.pipe == 0 {
+		switch {
+		case !might:
+			s.pipe = 2
+		case must:
+			s.pipe = 1
+		default:
+			s.pipe = 3
+		}
+	}
+	inPipe := s.pipe != 0 || nextOp == "|"
+	if inPipe {
+		s.pipeN++
+	}
+	lead, body := splitCmd(toks)
+	isCheck := simpleStaged(toks)
+	if must && depth == 0 && !opaque && isCheck {
+		ran = true
+	}
+	if might && s.exitsShell(lead, isCheck, inPipe, depth) {
+		s.stopped = true
+	}
+	if must && lead == "set" {
+		if saw, on := setErrexit(body); saw {
+			s.errexit = on
+		}
+	}
+	if lead == "exec" && might && !inPipe {
+		s.stopped = true
+	}
+	st := stUnknown
+	if body != nil {
+		st = statusWords(body, s.script)
+	}
+	if neg {
+		st = invertStatus(st)
+	}
+	if inPipe && (s.pipeN > 1 || nextOp == "|") {
+		// A pipeline's status is not one command's, and exit in a pipe does not leave this shell.
+		if nextOp == "|" {
+			s.gate = gateRun
+			return ran
+		}
+		st = stUnknown
+	}
+	if must {
+		s.script = st
+	} else if might {
+		s.script = stUnknown
+	}
+	exempt := nextOp == "&&" || nextOp == "||" || neg
+	if s.errexit && might && !exempt && st != stZero {
+		s.stopped = true
+		if must && st == stFail {
+			s.script = stFail
+		}
+	}
+	s.pipe = 0
+	s.pipeN = 0
+	switch nextOp {
+	case "&&":
+		s.gate, s.prev = gateAnd, s.script
+	case "||":
+		s.gate, s.prev = gateOr, s.script
 	case "|":
-		carry = cond
+		s.gate = gateRun
+	default:
+		s.gate = gateRun
 	}
-	return ran, carry, ifs, loops, cases, paren, brace, delim, tabs, false, opaque
+	return ran
+}
+
+func (s *hookState) exitsShell(lead string, isCheck, inPipe bool, depth int) bool {
+	if inPipe || !s.shellProven(depth) {
+		return false
+	}
+	if lead == "exit" {
+		return true
+	}
+	return lead == "exec" && !isCheck
+}
+
+func invertStatus(st int) int {
+	switch st {
+	case stZero:
+		return stFail
+	case stFail:
+		return stZero
+	default:
+		return stUnknown
+	}
+}
+
+func statusWords(words []string, prev int) int {
+	if len(words) == 0 {
+		return stUnknown
+	}
+	switch baseCmd(words[0]) {
+	case "false":
+		return stFail
+	case "true", ":":
+		return stZero
+	case "set":
+		return stZero
+	case "exit":
+		if len(words) == 1 {
+			if prev == stUnknown {
+				return stUnknown
+			}
+			return prev
+		}
+		if words[1] == "0" {
+			return stZero
+		}
+		return stFail
+	default:
+		return stUnknown
+	}
+}
+
+func setErrexit(args []string) (saw, on bool) {
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-o" && i+1 < len(args):
+			if args[i+1] == "errexit" {
+				saw, on = true, true
+			}
+			i++
+		case a == "+o" && i+1 < len(args):
+			if args[i+1] == "errexit" {
+				saw, on = true, false
+			}
+			i++
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "e"):
+			saw, on = true, true
+		case strings.HasPrefix(a, "+") && strings.Contains(a, "e"):
+			saw, on = true, false
+		}
+	}
+	return saw, on
+}
+
+func splitCmd(toks []string) (lead string, body []string) {
+	i := 0
+	for i < len(toks) && isEnvAssign(toks[i]) {
+		i++
+	}
+	if i >= len(toks) {
+		return "", nil
+	}
+	lead = baseCmd(toks[i])
+	if !hookWrapper(lead) {
+		return lead, toks[i:]
+	}
+	name := lead
+	i++
+	var ok bool
+	i, ok = wrapperFlags(name, toks, i)
+	if !ok {
+		return name, nil
+	}
+	for i < len(toks) && isEnvAssign(toks[i]) {
+		i++
+	}
+	if i >= len(toks) {
+		return name, nil
+	}
+	return name, toks[i:]
 }
 
 func openWord(word string, ifs, loops, cases, paren, brace *int) bool {
