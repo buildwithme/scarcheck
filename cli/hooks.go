@@ -489,8 +489,15 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return refusalErr("HS020", ".husky/pre-commit", err)
 		}
-		if runsStagedCheck(string(old)) {
+		runs, appendOK := stagedHook(string(old))
+		if runs {
 			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
+			return nil
+		}
+		// A line added at the end of an open heredoc, quote, continuation, or block would not run.
+		if len(old) > 0 && !appendOK {
+			u.Warn(".husky/pre-commit was not changed: a line added at the end would not run on its own",
+				"Add `hs check --staged` where it always runs, then run hs hooks install pre-commit again")
 			return nil
 		}
 		out := string(old)
@@ -599,62 +606,458 @@ func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
 const huskyLine = "hs check --staged"
 
-// runsStagedCheck is true when a hook script runs hs check --staged on its own, not only
-// after && or ||. Flags may sit before or after check (hs --offline check --staged).
-// A comment, an echo, or a no-op such as ": hs check --staged" does not count. A line
-// with quotes, substitution, or a flag this scan does not know is not established.
+// runsStagedCheck is true when a hook script runs hs check --staged unconditionally.
+// Flags may sit before or after check (hs --offline check --staged). A comment, an echo,
+// or a no-op such as ": hs check --staged" does not count. A line with quotes, substitution,
+// or a flag this scan does not know is not established.
 func runsStagedCheck(script string) bool {
-	for _, ln := range strings.Split(script, "\n") {
-		if stagedCheckLine(strings.TrimSpace(ln)) {
-			return true
+	runs, _ := stagedHook(script)
+	return runs
+}
+
+// shortcut: proof is one unconditional hs check --staged in a script this scan can read; a shell parser when a hook needs more than one heredoc or a quoted control word.
+// stagedHook reports that proof, and whether a line added at the end would itself run.
+// A pipeline keeps the conditional state of the && or || it sits in. A newline after
+// &&, ||, or | continues that list. A heredoc body, an open quote, and the inside of
+// if/while/for/until/case/{/( are not commands. An open one of those at the end of the
+// file would swallow a line added there.
+func stagedHook(script string) (runs, appendOK bool) {
+	appendOK = true
+	var (
+		heredoc                         string
+		heredocTabs                     bool
+		dq, sq, bt                      bool
+		nextCond                        bool
+		ifs, loops, cases, paren, brace int
+	)
+	open := func() bool { return ifs+loops+cases+paren+brace > 0 || dq || sq || bt || heredoc != "" }
+	lines := strings.Split(script, "\n")
+	for i := 0; i < len(lines); i++ {
+		raw := strings.TrimRight(lines[i], "\r")
+		if heredoc != "" {
+			line := raw
+			if heredocTabs {
+				line = strings.TrimLeft(line, "\t")
+			}
+			if line == heredoc {
+				heredoc = ""
+			}
+			continue
 		}
+		if dq || sq || bt {
+			dq, sq, bt = quoteCarry(raw, dq, sq, bt)
+			continue
+		}
+		var b strings.Builder
+		unfinished := false
+		for {
+			phys := strings.TrimRight(lines[i], " \t\r")
+			code, cont, unclosed := shellCode(phys)
+			if b.Len() > 0 && code != "" {
+				b.WriteByte(' ')
+			}
+			b.WriteString(code)
+			if unclosed {
+				dq, sq, bt = quoteCarry(phys, false, false, false)
+			}
+			if !cont || unclosed {
+				break
+			}
+			if i+1 >= len(lines) {
+				unfinished = true
+				appendOK = false
+				break
+			}
+			i++
+		}
+		logical := strings.TrimSpace(b.String())
+		if dq || sq || bt {
+			if strings.Contains(logical, "<<") {
+				appendOK = false
+				return runs, false
+			}
+			continue
+		}
+		if logical == "" || unfinished {
+			continue
+		}
+		lineRuns, carry, dIf, dLoop, dCase, dParen, dBrace, delim, tabs, unknown, opaque := readHookLine(logical, nextCond, ifs, loops, cases, paren, brace)
+		if unknown || dIf < 0 || dLoop < 0 || dCase < 0 || dParen < 0 || dBrace < 0 {
+			appendOK = false
+			return runs, false
+		}
+		if lineRuns && !opaque {
+			runs = true
+		}
+		ifs, loops, cases, paren, brace = dIf, dLoop, dCase, dParen, dBrace
+		heredoc, heredocTabs = delim, tabs
+		nextCond = carry
+	}
+	if open() || nextCond {
+		appendOK = false
+	}
+	return runs, appendOK
+}
+
+// shellCode is the line outside a comment. cont is an unquoted trailing backslash.
+// unclosed is a quote that reaches the end of the line.
+func shellCode(line string) (code string, cont, unclosed bool) {
+	var b strings.Builder
+	dq, sq, bt := false, false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case dq:
+			if c == '\\' && i+1 < len(line) {
+				b.WriteByte(c)
+				i++
+				b.WriteByte(line[i])
+				continue
+			}
+			if c == '"' {
+				dq = false
+			}
+			b.WriteByte(c)
+		case sq:
+			if c == '\'' {
+				sq = false
+			}
+			b.WriteByte(c)
+		case bt:
+			if c == '\\' && i+1 < len(line) {
+				b.WriteByte(c)
+				i++
+				b.WriteByte(line[i])
+				continue
+			}
+			if c == '`' {
+				bt = false
+			}
+			b.WriteByte(c)
+		default:
+			if c == '#' && (b.Len() == 0 || lastSpace(b.String())) {
+				return strings.TrimSpace(b.String()), false, false
+			}
+			if c == '\\' && i+1 >= len(line) {
+				return b.String(), true, false
+			}
+			if c == '\\' && i+1 < len(line) {
+				b.WriteByte(c)
+				i++
+				b.WriteByte(line[i])
+				continue
+			}
+			switch c {
+			case '"':
+				dq = true
+			case '\'':
+				sq = true
+			case '`':
+				bt = true
+			}
+			b.WriteByte(c)
+		}
+	}
+	return strings.TrimSpace(b.String()), false, dq || sq || bt
+}
+
+func lastSpace(s string) bool {
+	return s != "" && (s[len(s)-1] == ' ' || s[len(s)-1] == '\t')
+}
+
+func quoteCarry(s string, dq, sq, bt bool) (bool, bool, bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case dq:
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == '"' {
+				dq = false
+			}
+		case sq:
+			if c == '\'' {
+				sq = false
+			}
+		case bt:
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == '`' {
+				bt = false
+			}
+		default:
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			switch c {
+			case '"':
+				dq = true
+			case '\'':
+				sq = true
+			case '`':
+				bt = true
+			}
+		}
+	}
+	return dq, sq, bt
+}
+
+// readHookLine reads one logical line. carry is true when the next line continues a
+// conditional list or a pipeline that is itself conditional. Depths are if, loop, case,
+// paren, and brace after the line.
+func readHookLine(line string, cond bool, ifs, loops, cases, paren, brace int) (ran, carry bool, dIf, dLoop, dCase, dParen, dBrace int, delim string, tabs, unknown, opaque bool) {
+	delim, tabs, unknown, opaque = heredocOf(line)
+	if unknown {
+		return false, false, -1, -1, -1, -1, -1, "", false, true, true
+	}
+	// A $( this line does not close can hide the next line. Only that mark is counted,
+	// so a quoted ) in an ordinary word is not a closer.
+	if n := strings.Count(line, "$("); n > 0 {
+		paren += n - strings.Count(line, ")")
+		if paren < 0 {
+			paren = 0
+		}
+	}
+	var cur []string
+	cmdStart := true
+	lastOp := ""
+	depth := func() int { return ifs + loops + cases + paren + brace }
+	flush := func() {
+		if !cond && depth() == 0 && simpleStaged(cur) {
+			ran = true
+		}
+		cur = nil
+		cmdStart = true
+	}
+	for _, f := range strings.Fields(line) {
+		word, semi := f, false
+		if strings.HasSuffix(f, ";") && f != ";" {
+			word, semi = strings.TrimSuffix(f, ";"), true
+		}
+		switch word {
+		case "&&", "||":
+			flush()
+			cond, lastOp = true, word
+		case "|":
+			flush()
+			lastOp = "|"
+		case "&", ";":
+			flush()
+			cond, lastOp = false, word
+		default:
+			if cmdStart && word == "!" && !semi {
+				continue
+			}
+			if isCloser(word) {
+				flush()
+				if !closeWord(word, &ifs, &loops, &cases, &paren, &brace) {
+					return false, false, -1, -1, -1, -1, -1, "", false, true, true
+				}
+				cmdStart = true
+				if semi {
+					cond, lastOp = false, ";"
+				}
+				continue
+			}
+			if cmdStart && openWord(word, &ifs, &loops, &cases, &paren, &brace) {
+				cmdStart = word == "{" || word == "("
+				if semi {
+					flush()
+					cond, lastOp = false, ";"
+				}
+				continue
+			}
+			cur = append(cur, word)
+			cmdStart = false
+			if semi {
+				flush()
+				cond, lastOp = false, ";"
+			}
+		}
+	}
+	if len(cur) > 0 {
+		flush()
+		lastOp = ""
+	}
+	switch lastOp {
+	case "&&", "||":
+		carry = true
+	case "|":
+		carry = cond
+	}
+	return ran, carry, ifs, loops, cases, paren, brace, delim, tabs, false, opaque
+}
+
+func openWord(word string, ifs, loops, cases, paren, brace *int) bool {
+	switch word {
+	case "if":
+		*ifs++
+	case "while", "until", "for":
+		*loops++
+	case "case":
+		*cases++
+	case "{":
+		*brace++
+	case "(":
+		*paren++
+	case "then", "do", "else", "elif":
+	default:
+		return false
+	}
+	return true
+}
+
+func isCloser(word string) bool {
+	switch word {
+	case "fi", "done", "esac", "}", ")":
+		return true
 	}
 	return false
 }
 
-func stagedCheckLine(ln string) bool {
-	if ln == "" || strings.HasPrefix(ln, "#") {
-		return false
+func closeWord(word string, ifs, loops, cases, paren, brace *int) bool {
+	switch word {
+	case "fi":
+		*ifs--
+		return *ifs >= 0
+	case "done":
+		*loops--
+		return *loops >= 0
+	case "esac":
+		*cases--
+		return *cases >= 0
+	case "}":
+		*brace--
+		return *brace >= 0
+	case ")":
+		*paren--
+		return *paren >= 0
 	}
-	if strings.ContainsAny(ln, "\"'`$<>(){}\\") {
-		return false
-	}
-	if i := strings.Index(ln, " #"); i >= 0 {
-		ln = strings.TrimSpace(ln[:i])
-	}
-	// Only a command that runs unconditionally counts. && and || make the next one conditional.
-	unconditional := true
-	var cur []string
-	flush := func() bool {
-		ok := unconditional && simpleStaged(cur)
-		cur = nil
-		return ok
-	}
-	for _, f := range strings.Fields(ln) {
-		if strings.HasSuffix(f, ";") && f != ";" {
-			cur = append(cur, strings.TrimSuffix(f, ";"))
-			if flush() {
-				return true
+	return true
+}
+
+// heredocOf is the one heredoc a line starts, read outside quotes. unknown means the
+// operator is there and its word is not one this scan can follow. opaque means the
+// line is not a plain command (quotes, a redirect, a here-string, a backslash).
+func heredocOf(line string) (delim string, tabs, unknown, opaque bool) {
+	dq, sq, bt := false, false, false
+	found := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case dq:
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
 			}
-			unconditional = true
+			if c == '"' {
+				dq = false
+			}
+			continue
+		case sq:
+			if c == '\'' {
+				sq = false
+			}
+			continue
+		case bt:
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '`' {
+				bt = false
+			}
 			continue
 		}
-		switch f {
-		case "&&", "||":
-			if flush() {
-				return true
+		if c == '\\' && i+1 < len(line) {
+			opaque = true
+			i++
+			continue
+		}
+		if c == '<' && i+1 < len(line) && line[i+1] == '<' {
+			if i+2 < len(line) && line[i+2] == '<' {
+				opaque = true
+				i += 2
+				continue
 			}
-			unconditional = false
-		case "|", "&", ";":
-			if flush() {
-				return true
+			if found {
+				return "", false, true, true
 			}
-			unconditional = true
-		default:
-			cur = append(cur, f)
+			word, tb, rel, ok := parseHeredocWord(line[i+2:])
+			if !ok {
+				return "", false, true, true
+			}
+			delim, tabs, found = word, tb, true
+			i = i + 2 + rel - 1
+			continue
+		}
+		switch c {
+		case '<', '>', '$':
+			opaque = true
+		case '"':
+			dq, opaque = true, true
+		case '\'':
+			sq, opaque = true, true
+		case '`':
+			bt, opaque = true, true
 		}
 	}
-	return flush()
+	return delim, tabs, false, opaque
+}
+
+func parseHeredocWord(s string) (word string, tabs bool, next int, ok bool) {
+	i := 0
+	if strings.HasPrefix(s, "-") {
+		tabs = true
+		i++
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i >= len(s) {
+		return "", false, 0, false
+	}
+	if s[i] == '\'' || s[i] == '"' {
+		q := s[i]
+		j := strings.IndexByte(s[i+1:], q)
+		if j < 0 {
+			return "", false, 0, false
+		}
+		word = s[i+1 : i+1+j]
+		next = i + 1 + j + 1
+	} else if s[i] == '\\' {
+		i++
+		start := i
+		for i < len(s) && !heredocEnd(s[i]) {
+			i++
+		}
+		word = s[start:i]
+		next = i
+	} else {
+		start := i
+		for i < len(s) && !heredocEnd(s[i]) {
+			i++
+		}
+		word = s[start:i]
+		next = i
+	}
+	if word == "" || strings.ContainsAny(word, "$`") {
+		return "", false, 0, false
+	}
+	return word, tabs, next, true
+}
+
+func heredocEnd(c byte) bool {
+	switch c {
+	case ' ', '\t', ';', '&', '|', '<', '>', '(', ')', '#', '`', '"', '\'':
+		return true
+	}
+	return false
 }
 
 func simpleStaged(toks []string) bool {

@@ -310,34 +310,73 @@ func TestPathGuardAndStateSpellings(t *testing.T) {
 
 func TestRunsStagedCheck(t *testing.T) {
 	for s, want := range map[string]bool{
-		"#!/bin/sh\nexec hs --no-input --offline check --staged\n": true,
-		"exec hs check --staged --no-input --offline\n":            true,
-		"npx hs check --staged\n":                                  true,
-		"hs check --staged\n":                                      true,
-		"# hs check --staged\n":                                    false,
-		"echo hs check --staged\n":                                 false,
-		"hs check --staged-only\n":                                 false,
-		"hs --offline check\n":                                     false,
-		": hs check --staged\n":                                    false,
-		"true hs check --staged\n":                                 false,
-		"npx --yes hs check --staged\n":                            true,
-		"exec -- hs check --staged\n":                              true,
-		"command hs check --staged\n":                              true,
-		"hs check --staged && echo ok\n":                           true,
-		"hs check --staged && false\n":                             true,
-		"hs check --staged || echo no\n":                           true,
-		"echo ok; hs check --staged\n":                             true,
-		"false && hs check --staged\n":                             false,
-		"true || hs check --staged\n":                              false,
-		"echo ok && hs check --staged\n":                           false,
-		"command -v hs check --staged\n":                           false,
-		"hs check foo && echo --staged\n":                          false,
-		"exec -a hs check --staged\n":                              false,
-		"npx --no-install hs check --staged\n":                     false,
-		"FOO=1 hs check --staged\n":                                true,
-		"hs check foo --staged\n":                                  true,
-		"hs check --staged # note\n":                               true,
-		"\"hs check --staged\"\n":                                  false,
+		"#!/bin/sh\nexec hs --no-input --offline check --staged\n":        true,
+		"exec hs check --staged --no-input --offline\n":                   true,
+		"npx hs check --staged\n":                                         true,
+		"hs check --staged\n":                                             true,
+		"# hs check --staged\n":                                           false,
+		"echo hs check --staged\n":                                        false,
+		"hs check --staged-only\n":                                        false,
+		"hs --offline check\n":                                            false,
+		": hs check --staged\n":                                           false,
+		"true hs check --staged\n":                                        false,
+		"npx --yes hs check --staged\n":                                   true,
+		"exec -- hs check --staged\n":                                     true,
+		"command hs check --staged\n":                                     true,
+		"hs check --staged && echo ok\n":                                  true,
+		"hs check --staged && false\n":                                    true,
+		"hs check --staged || echo no\n":                                  true,
+		"echo ok; hs check --staged\n":                                    true,
+		"false && hs check --staged\n":                                    false,
+		"true || hs check --staged\n":                                     false,
+		"echo ok && hs check --staged\n":                                  false,
+		"false && echo x | hs check --staged\n":                           false,
+		"true || echo x | hs check --staged\n":                            false,
+		"false && echo x | hs check --staged | cat\n":                     false,
+		"false | hs check --staged\n":                                     true,
+		"echo ok | hs check --staged\n":                                   true,
+		"hs check --staged | cat\n":                                       true,
+		"hs check --staged | false && echo x\n":                           true,
+		"false && echo x; hs check --staged\n":                            true,
+		"true || echo x; hs check --staged\n":                             true,
+		"false && \\\nhs check --staged\n":                                false,
+		"true || \\\nhs check --staged\n":                                 false,
+		"hs check --staged && \\\nfalse\n":                                true,
+		"echo ok; \\\nhs check --staged\n":                                true,
+		"false &&\nhs check --staged\n":                                   false,
+		"true ||\nhs check --staged\n":                                    false,
+		"false && echo x |\nhs check --staged\n":                          false,
+		"false |\nhs check --staged\n":                                    true,
+		"echo ok # \\\nhs check --staged\n":                               true,
+		"# \\\nfalse && hs check --staged\n":                              false,
+		"cat <<EOF\nhs check --staged\nEOF\n":                             false,
+		"cat <<'EOF'\nhs check --staged\nEOF\n":                           false,
+		"cat <<-EOF\n\ths check --staged\nEOF\n":                          false,
+		"cat <<EOF\necho hi\nEOF\nhs check --staged\n":                    true,
+		"hs check --staged\ncat <<EOF\necho no\nEOF\n":                    true,
+		"while false; do\nhs check --staged\ndone\n":                      false,
+		"for x in a; do\nhs check --staged\ndone\n":                       false,
+		"case x in\nx)\nhs check --staged\n;;\nesac\nhs check --staged\n": true,
+		"echo $(hs check --staged)\n":                                     false,
+		"echo `\nhs check --staged\n`\n":                                  false,
+		"if false; then\nhs check --staged\nfi\n":                         false,
+		"if false; then hs check --staged; fi\n":                          false,
+		"if false; then\necho x\nfi\nhs check --staged\n":                 true,
+		"{\necho no\n}\nhs check --staged\n":                              true,
+		"{\nhs check --staged\n}\n":                                       false,
+		"echo \"\nhs check --staged\n\"\n":                                false,
+		"echo \"ok\"\nhs check --staged\n":                                true,
+		". \"$(dirname -- \"$0\")/_/husky.sh\"\nhs check --staged\n":      true,
+		"echo $(\nhs check --staged\n)\n":                                 false,
+		"! hs check --staged\n":                                           true,
+		"command -v hs check --staged\n":                                  false,
+		"hs check foo && echo --staged\n":                                 false,
+		"exec -a hs check --staged\n":                                     false,
+		"npx --no-install hs check --staged\n":                            false,
+		"FOO=1 hs check --staged\n":                                       true,
+		"hs check foo --staged\n":                                         true,
+		"hs check --staged # note\n":                                      true,
+		"\"hs check --staged\"\n":                                         false,
 	} {
 		if got := runsStagedCheck(s); got != want {
 			t.Errorf("runsStagedCheck(%q) = %v", s, got)
@@ -617,6 +656,54 @@ func TestHuskyRecognizesARealCheck(t *testing.T) {
 	tr.hs(0, "hooks", "install", "pre-commit")
 	if got := tr.read(".husky/pre-commit"); got != script {
 		t.Fatalf("install appended a second line:\n%s", got)
+	}
+}
+
+// A line added at the end of an open heredoc, quote, or conditional list would not run.
+// Install leaves the file alone. A finished heredoc is a safe place to add the check.
+func TestHookAppendStaysOutsideTheScript(t *testing.T) {
+	for s, want := range map[string]bool{
+		"npm test\n":                            true,
+		"cat <<EOF\nhs check --staged\n":        false,
+		"false &&\n":                            false,
+		"cat <<EOF\nhi\nEOF\n":                  true,
+		"if false; then\n":                      false,
+		"echo \"\n":                             false,
+		"hs check --staged\n":                   true,
+		"false && echo x | hs check --staged\n": true,
+	} {
+		if _, ok := stagedHook(s); ok != want {
+			t.Errorf("append %q = %v, want %v", s, ok, want)
+		}
+	}
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	if err := os.MkdirAll(filepath.Join(tr.root, ".husky"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	open := "cat <<EOF\nhs check --staged\n"
+	tr.write(".husky/pre-commit", open)
+	_, se := tr.hs(0, "hooks", "install", "pre-commit")
+	if got := tr.read(".husky/pre-commit"); got != open || !strings.Contains(se, "not changed") {
+		t.Fatalf("install wrote into an open heredoc:\n%q\n%s", got, se)
+	}
+	out, _ := tr.hs(0, "hooks", "status")
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.Contains(ln, "pre-commit") && strings.Contains(ln, " on ") {
+			t.Fatalf("status treated a heredoc body as the check:\n%s", out)
+		}
+	}
+	closed := "cat <<EOF\nhi\nEOF\n"
+	tr.write(".husky/pre-commit", closed)
+	tr.hs(0, "hooks", "install", "pre-commit")
+	if got := tr.read(".husky/pre-commit"); got != closed+"hs check --staged\n" {
+		t.Fatalf("install did not add the check after the heredoc:\n%q", got)
+	}
+	pipe := "false && echo x | hs check --staged\n"
+	tr.write(".husky/pre-commit", pipe)
+	tr.hs(0, "hooks", "install", "pre-commit")
+	if got := tr.read(".husky/pre-commit"); got != pipe+"hs check --staged\n" {
+		t.Fatalf("install left a conditional pipeline as the only check:\n%q", got)
 	}
 }
 

@@ -109,7 +109,7 @@ Each one is marked in the code as `shortcut: <limit>, <when to upgrade>`.
 
 - lefthook and the pre-commit framework get a printed snippet. `.husky/pre-commit` and plain `.git/hooks` are written directly.
 - A replay reads a new or changed hidden file only up to 64 KB, and 1 MB of them. Past that, or when the file cannot be read, the replay drafts. An unchanged hidden blob is not read and does not block. The same blob id still blocks. Upgrade: scan the rest when a replay needs it.
-- Install treats a hook as already running `hs check --staged` only when that command runs unconditionally. A command after `&&` or `||` does not count. Quotes, substitution, `command -v` and an unknown wrapper flag are not established, so install does not leave them unchanged.
+- Install treats a hook as already running `hs check --staged` only when that command runs on its own. A pipeline after `&&` or `||` does not count, and neither does a heredoc body, a continued line, or the inside of `if`/`while`/`for`/`case`. Install does not add a line at the end when that line would not run. Quotes, substitution, `command -v`, and an unknown wrapper flag are not established.
 - The correction classifier is English only and uses keywords.
 - Guard matching splits shell lines on operators without parsing quotes. Heredoc bodies are dropped first, unless they feed a shell or interpreter.
 - Command timeouts are macOS and Linux only.
