@@ -710,7 +710,7 @@ func (cr *checkRun) grepKey(p *part, f string, src []string, lines map[int]strin
 	g := &keyGrep{}
 	base := Finding{Lesson: p.l.ID, Rule: p.l.Rule, Check: p.c.Kind(), Fix: p.l.Fix()}
 	line := func(j int) string { return lines[j] }
-	grepLines(p.re, p.l.ID, f, src, func(i int, loc []int) {
+	grepLines(p.re, p.l.ID, f, src, func(i int, loc []int, note string) {
 		if g.n++; g.n == 1 {
 			g.first = base // its place only: firstPlace names the line
 			g.first.Line = i + 1
@@ -735,6 +735,9 @@ func (cr *checkRun) grepKey(p *part, f string, src []string, lines map[int]strin
 			}
 		}
 		fd := lineFinding(base, p.l.ID, src, i, loc, line)
+		if note != "" && fd.Message == "" {
+			fd.Message = note
+		}
 		g.found = append(g.found, fd)
 		fd.File = f
 		p.findings = append(p.findings, fd)
@@ -798,8 +801,12 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 	src := srcLines(data)
 	base.File = f
 	line := func(j int) string { return src[j] }
-	grepLines(re, l.ID, f, src, func(i int, loc []int) {
-		out = append(out, lineFinding(base, l.ID, src, i, loc, line))
+	grepLines(re, l.ID, f, src, func(i int, loc []int, note string) {
+		fd := lineFinding(base, l.ID, src, i, loc, line)
+		if note != "" && fd.Message == "" {
+			fd.Message = note
+		}
+		out = append(out, fd)
 	}, func(i int, reason string) {
 		if cr.allowedCap.room(len(reason)) {
 			cr.allowed = append(cr.allowed, Allowed{Lesson: l.ID, File: f, Line: i + 1, Reason: reason})
@@ -810,23 +817,26 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 
 // grepLines runs re over src as a check reports it: hit for each match on a line (loc, its byte
 // range there), hit with loc nil for a line an "hs:allow <id>" with no reason is on or above, and
-// allow for each line an "hs:allow <id> <reason>" allows.
-func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int, loc []int), allow func(i int, reason string)) {
+// allow for each line an "hs:allow <id> <reason>" allows. note is set when a marker was not a
+// comment because its line starts inside a string, so the match is still reported.
+func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int, loc []int, note string), allow func(i int, reason string)) {
+	open := stringCarry(src)
 	for i, ln := range src {
 		locs := re.FindAllStringIndex(ln, -1)
 		if len(locs) == 0 {
 			continue
 		}
-		if reason, found := allowedAt(path, src, i, id); found {
+		if reason, found := allowedAt(path, src, open, i, id); found {
 			if reason != "" {
 				allow(i, reason)
 			} else {
-				hit(i, nil)
+				hit(i, nil, "")
 			}
 			continue
 		}
+		note := buriedAllow(path, src, open, i, id)
 		for _, loc := range locs {
-			hit(i, loc)
+			hit(i, loc, note)
 		}
 	}
 }
@@ -856,15 +866,17 @@ func lineFinding(base Finding, id string, src []string, i int, loc []int, line f
 }
 
 // allowedAt finds "hs:allow <id> <reason>" in a comment on line i or the line above.
-// A marker inside a string is not a comment. A format with no comments has no inline waiver.
-// A // language also accepts a one-line /* */ comment. A block that opened further up is not one.
-func allowedAt(path string, src []string, i int, id string) (reason string, found bool) {
+// A marker inside a string is not a comment. open[j] is true when line j begins inside a
+// backtick or triple-quoted string carried from the start of the file. A format with no
+// comments has no inline waiver. A // language also accepts a one-line /* */ comment.
+// A block that opened further up is not one.
+func allowedAt(path string, src []string, open []bool, i int, id string) (reason string, found bool) {
 	marks := waiverMarks(path)
 	if len(marks) == 0 {
 		return "", false
 	}
 	for _, j := range []int{i, i - 1} {
-		if j < 0 || j >= len(src) || lineStartsInString(src, j) {
+		if j < 0 || j >= len(src) || (j < len(open) && open[j]) {
 			continue
 		}
 		for _, mark := range marks {
@@ -908,19 +920,34 @@ func waiverMarks(path string) []string {
 	}
 }
 
-// lineStartsInString reports whether line j begins inside a ` `, """ or ”' string that opened
-// on an earlier line of the 40-line window.
-// shortcut: a string that opened further up is not seen; widen the window if that shows up.
-func lineStartsInString(src []string, j int) bool {
-	start := j - 40
-	if start < 0 {
-		start = 0
-	}
+// stringCarry[j] is true when line j begins inside a backtick or triple-quoted string
+// opened on an earlier line. The carry starts at the top of the file.
+// shortcut: a """ or ` inside some other string or comment can flip this; a flipped line is still checked.
+func stringCarry(src []string) []bool {
+	open := make([]bool, len(src))
 	inB, inD, inS := false, false, false
-	for i := start; i < j && i < len(src); i++ {
-		inB, inD, inS = scanQuotes(src[i], inB, inD, inS)
+	for i, line := range src {
+		open[i] = inB || inD || inS
+		inB, inD, inS = scanQuotes(line, inB, inD, inS)
 	}
-	return inB || inD || inS
+	return open
+}
+
+// buriedAllow is the note for a marker on this line or the line above that was not applied
+// because that line starts inside a string. The match stays a finding.
+func buriedAllow(path string, src []string, open []bool, i int, id string) string {
+	if allowMark(path) == "" {
+		return ""
+	}
+	for _, j := range []int{i, i - 1} {
+		if j < 0 || j >= len(src) || j >= len(open) || !open[j] {
+			continue
+		}
+		if strings.Contains(src[j], "hs:allow "+id) {
+			return "hs:allow " + id + " is inside a string, so it was not a comment and this line was still checked"
+		}
+	}
+	return ""
 }
 
 // scanQuotes carries a backtick string and a triple-quoted string across one line.

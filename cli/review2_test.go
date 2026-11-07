@@ -424,9 +424,39 @@ func TestIgnoredPathAndYAMLAllowHint(t *testing.T) {
 	}
 	tr.write("a.py", "s = \"\"\"\n# hs:allow L-001 because\nmoment\n\"\"\"\n")
 	out, errb = tr.hs(1, "check", "a.py")
-	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "a.py") {
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "a.py") || !strings.Contains(all, "inside a string") {
 		t.Fatalf("a triple-quoted line waived the next line:\n%s", all)
 	}
+}
+
+// A marker more than 40 lines inside a multiline string is still not a comment.
+// A real comment after a long closed string, and a real comment with many lines above it, still waives.
+func TestLongStringDoesNotWaive(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
+	pad := strings.Repeat("x\n", 45)
+	tr.write("a.js", "const s = `\n"+pad+"// hs:allow L-001 because\nmoment\n`\n")
+	out, errb := tr.hs(1, "check", "a.js")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "inside a string") {
+		t.Fatalf("a long template waived the line:\n%s", all)
+	}
+	tr.write("a.go", "var s = `\n"+pad+"// hs:allow L-001 because\nmoment\n`\n")
+	out, errb = tr.hs(1, "check", "a.go")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "inside a string") {
+		t.Fatalf("a long raw string waived the line:\n%s", all)
+	}
+	tr.write("a.py", "s = \"\"\"\n"+pad+"# hs:allow L-001 because\nmoment\n\"\"\"\n")
+	out, errb = tr.hs(1, "check", "a.py")
+	if all := out + errb; strings.Contains(all, "No repeats") || !strings.Contains(all, "inside a string") {
+		t.Fatalf("a long triple quote waived the line:\n%s", all)
+	}
+	tr.write("b.js", "const s = `\nclosed\n`\n"+pad+"// hs:allow L-001 because\nmoment\n")
+	tr.hs(0, "check", "b.js")
+	tr.write("b.py", "s = \"\"\"\nclosed\n\"\"\"\n"+pad+"# hs:allow L-001 because\nmoment\n")
+	tr.hs(0, "check", "b.py")
+	tr.write("c.js", pad+"/* hs:allow L-001 legacy */\nmoment\n")
+	tr.hs(0, "check", "c.js")
 }
 
 func TestHuskyRecognizesARealCheck(t *testing.T) {
