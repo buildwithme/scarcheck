@@ -621,7 +621,8 @@ func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
 const huskyLine = "hs check --staged"
 
-// huskyPrelude is the one line husky writes. Any other sourced file can exit.
+// huskyPrelude is the exact line husky writes. It is skipped and not read.
+// A husky.sh that exits 0 is outside this grammar and is not verified.
 func huskyPrelude(line string) bool {
 	return strings.TrimSpace(line) == `. "$(dirname -- "$0")/_/husky.sh"`
 }
@@ -665,9 +666,10 @@ func runsStagedCheck(script string) bool {
 // stagedHook reports that proof, whether a line added at the end would itself run,
 // whether the script is proven to exit non-zero (so a wrapper that runs it first
 // never reaches hs), and whether control flow this scan does not prove was seen.
+// runs is the hook exit being the full staged check, not merely that hs was named.
 // A pipeline keeps the conditional state of the && or || it sits in.
-// A newline after &&, ||, or | continues that list. A trailing \ joins the next line
-// with nothing inserted. A heredoc body and an open quote are not commands.
+// A newline after &&, ||, or | continues that list. A \ joins the next line only
+// when it is the last byte. A heredoc body and an open quote are not commands.
 func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 	appendOK = true
 	var (
@@ -677,7 +679,7 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 	)
 	lines := strings.Split(script, "\n")
 	for i := 0; i < len(lines); i++ {
-		raw := strings.TrimRight(lines[i], "\r")
+		raw := lines[i]
 		if heredoc != "" {
 			line := raw
 			if heredocTabs {
@@ -690,8 +692,9 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 		}
 		logical, unclosed, unfinished := joinLogical("", lines, &i)
 		// An unclosed quote or a trailing \ we cannot join is outside the grammar.
-		if unclosed || unfinished {
-			return runs, false, false, true
+		if unclosed || unfinished || strings.Contains(logical, "\r") {
+			st.dropIfReached()
+			return st.guard == 1, false, false, true
 		}
 		if logical == "" {
 			continue
@@ -699,22 +702,23 @@ func stagedHook(script string) (runs, appendOK, provenFail, unproven bool) {
 		if huskyPrelude(logical) {
 			continue
 		}
-		lineRuns, delim, tabs, unknown, opaque := readHookLine(logical, &st)
-		if lineRuns && !opaque {
-			runs = true
-		}
+		_, delim, tabs, unknown, _ := readHookLine(logical, &st)
 		if st.unproven || unknown {
-			return runs, false, false, true
+			return st.guard == 1, false, false, true
 		}
 		heredoc, heredocTabs = delim, tabs
 	}
 	if heredoc != "" {
-		return runs, false, false, true
+		return st.guard == 1, false, false, true
 	}
-	if st.gate != gateRun || st.pipe != 0 || st.stopped {
+	// A trailing &&, ||, or | is not a script. The check never runs.
+	if st.gate != gateRun || st.pipe != 0 {
+		return false, false, false, true
+	}
+	if st.stopped {
 		appendOK = false
 	}
-	return runs, appendOK, st.script == stFail, false
+	return st.guard == 1, appendOK, st.script == stFail, false
 }
 
 // shellCode is the line outside a comment. cont is an unquoted trailing backslash.
@@ -784,7 +788,8 @@ func lastSpace(s string) bool {
 }
 
 // joinLogical joins a trailing \ with the next physical line by deleting the \ and
-// inserting nothing. first is set when this line is the tail of a quote that just closed.
+// inserting nothing. The \ counts only when it is the last byte: a space or a CR
+// before the newline is not a continuation. first is the tail of a quote that just closed.
 func joinLogical(first string, lines []string, i *int) (logical string, unclosed, unfinished bool) {
 	var b strings.Builder
 	phys := first
@@ -792,7 +797,6 @@ func joinLogical(first string, lines []string, i *int) (logical string, unclosed
 		phys = lines[*i]
 	}
 	for {
-		phys = strings.TrimRight(phys, " \t\r")
 		code, cont, open := shellCode(phys)
 		b.WriteString(code)
 		if open {
@@ -809,13 +813,14 @@ func joinLogical(first string, lines []string, i *int) (logical string, unclosed
 		*i++
 		phys = lines[*i]
 	}
-	return strings.TrimSpace(b.String()), unclosed, unfinished
+	return strings.Trim(b.String(), " \t"), unclosed, unfinished
 }
 
 // readHookLine reads one logical line. st carries whether the next command runs.
 func readHookLine(line string, st *hookState) (ran bool, delim string, tabs, unknown, opaque bool) {
 	delim, tabs, unknown, opaque = heredocOf(line)
 	if unknown {
+		st.dropIfReached()
 		return false, "", false, true, true
 	}
 	var cur []string
@@ -832,7 +837,7 @@ func readHookLine(line string, st *hookState) (ran bool, delim string, tabs, unk
 		neg = false
 		cmdStart = true
 	}
-	for _, f := range strings.Fields(line) {
+	for _, f := range hookFields(line) {
 		word, semi := f, false
 		if strings.HasSuffix(f, ";") && f != ";" {
 			word, semi = strings.TrimSuffix(f, ";"), true
@@ -863,8 +868,9 @@ func readHookLine(line string, st *hookState) (ran bool, delim string, tabs, unk
 			}
 			// A word outside the grammar is not a command we can prove falls through.
 			if !grammarWord(word, delim != "") || (cmdStart && !isEnvAssign(word) && !knownLead(baseCmd(word))) {
+				st.dropIfReached()
 				st.unproven = true
-				return ran, delim, tabs, false, opaque
+				return false, delim, tabs, false, opaque
 			}
 			cur = append(cur, word)
 			cmdStart = false
@@ -901,6 +907,28 @@ type hookState struct {
 	errexit  bool
 	unproven bool
 	script   int
+	guard    int // 1: the check's exit is the hook exit. 2: a later command can replace it.
+}
+
+// failureReaches reports that this command still runs when the previous one failed.
+// && does not. A stopped shell does not.
+func failureReaches(s *hookState) bool {
+	if s.stopped {
+		return false
+	}
+	return s.gate != gateAnd
+}
+
+func (s *hookState) dropIfReached() {
+	if s.guard == 1 && failureReaches(s) {
+		s.guard = 2
+	}
+}
+
+// hookFields splits on space and tab only. A carriage return is not IFS, so it stays
+// in the word: --staged followed by one is not the flag.
+func hookFields(line string) []string {
+	return strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' })
 }
 
 // grammarWord is the allowlist of tokens. Operators are handled before this.
@@ -915,7 +943,7 @@ func grammarWord(word string, heredoc bool) bool {
 	}
 	for i := 0; i < len(word); i++ {
 		switch word[i] {
-		case '&', '|', ';', '(', ')', '{', '}', '<', '>', '$', '`', '"', '\'', '\\', '*', '?', '[', ']', '#', '~', '!':
+		case '&', '|', ';', '(', ')', '{', '}', '<', '>', '$', '`', '"', '\'', '\\', '*', '?', '[', ']', '#', '~', '!', '\r':
 			return false
 		}
 	}
@@ -1010,13 +1038,19 @@ func (s *hookState) finish(toks []string, neg bool, opaque bool, nextOp string) 
 		s.pipeN++
 	}
 	lead, body := splitCmd(toks)
-	isCheck := simpleStaged(toks)
+	isCheck := fullStaged(toks)
 	if !trustedForm(lead, body) {
+		s.dropIfReached()
 		s.unproven = true
 		return false
 	}
-	if must && !opaque && isCheck {
+	// && keeps a failing check's exit. A trailing ; has no next command, so it does too.
+	// ||, |, &, and ! do not. A command after ; is dropped below.
+	if must && !opaque && !neg && isCheck && (nextOp == "" || nextOp == "&&" || nextOp == ";") {
 		ran = true
+		s.guard = 1
+	} else {
+		s.dropIfReached()
 	}
 	if might && s.exitsShell(lead, body, isCheck, inPipe) {
 		s.stopped = true
@@ -1349,7 +1383,9 @@ func heredocEnd(c byte) bool {
 	return false
 }
 
-func simpleStaged(toks []string) bool {
+// fullStaged is hs check --staged with only flags that do not narrow the files or the lessons.
+// A path, --lesson, --base, --all, --ci, --allow-skip, --timeout, --fix, or -C is not that check.
+func fullStaged(toks []string) bool {
 	i := 0
 	for i < len(toks) && isEnvAssign(toks[i]) {
 		i++
@@ -1370,20 +1406,52 @@ func simpleStaged(toks []string) bool {
 		return false
 	}
 	i++
-	seenCheck := false
-	for ; i < len(toks); i++ {
+	seenCheck, seenStaged := false, false
+	for i < len(toks) {
 		f := toks[i]
-		if !seenCheck && f == "check" {
+		if f == "check" && !seenCheck {
 			seenCheck = true
+			i++
 			continue
 		}
-		if seenCheck && f == "--staged" {
-			return true
+		n, ok := protectiveArg(toks, i)
+		if !ok {
+			return false
 		}
-		if strings.HasPrefix(f, "-") || seenCheck {
-			continue
+		if f == "--staged" {
+			seenStaged = true
 		}
-		return false
+		i = n
+	}
+	return seenCheck && seenStaged
+}
+
+func protectiveArg(toks []string, i int) (int, bool) {
+	f := toks[i]
+	switch f {
+	case "--staged", "--offline", "--no-input", "--json", "--quiet", "--verbose", "-q", "-v", "-vv":
+		return i + 1, true
+	case "--format", "--color":
+		if i+1 >= len(toks) || !protectiveValue(f, toks[i+1]) {
+			return i, false
+		}
+		return i + 2, true
+	}
+	if v, ok := strings.CutPrefix(f, "--format="); ok && protectiveValue("--format", v) {
+		return i + 1, true
+	}
+	if v, ok := strings.CutPrefix(f, "--color="); ok && protectiveValue("--color", v) {
+		return i + 1, true
+	}
+	return i, false
+}
+
+func protectiveValue(flag, v string) bool {
+	switch flag {
+	case "--format":
+		return v == "text" || v == "json" || v == "github"
+	case "--color":
+		return v == "auto" || v == "always" || v == "never"
 	}
 	return false
 }

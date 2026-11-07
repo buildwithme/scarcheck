@@ -326,7 +326,7 @@ func TestRunsStagedCheck(t *testing.T) {
 		"command hs check --staged\n":                                         true,
 		"hs check --staged && echo ok\n":                                      true,
 		"hs check --staged && false\n":                                        true,
-		"hs check --staged || echo no\n":                                      true,
+		"hs check --staged || echo no\n":                                      false,
 		"echo ok; hs check --staged\n":                                        true,
 		"false && hs check --staged\n":                                        false,
 		"true || hs check --staged\n":                                         false,
@@ -336,8 +336,8 @@ func TestRunsStagedCheck(t *testing.T) {
 		"false && echo x | hs check --staged | cat\n":                         false,
 		"false | hs check --staged\n":                                         true,
 		"echo ok | hs check --staged\n":                                       true,
-		"hs check --staged | cat\n":                                           true,
-		"hs check --staged | false && echo x\n":                               true,
+		"hs check --staged | cat\n":                                           false,
+		"hs check --staged | false && echo x\n":                               false,
 		"false && echo x; hs check --staged\n":                                true,
 		"true || echo x; hs check --staged\n":                                 true,
 		"false && \\\nhs check --staged\n":                                    false,
@@ -354,7 +354,7 @@ func TestRunsStagedCheck(t *testing.T) {
 		"cat <<'EOF'\nhs check --staged\nEOF\n":                               false,
 		"cat <<-EOF\n\ths check --staged\nEOF\n":                              false,
 		"cat <<EOF\necho hi\nEOF\nhs check --staged\n":                        true,
-		"hs check --staged\ncat <<EOF\necho no\nEOF\n":                        true,
+		"hs check --staged\ncat <<EOF\necho no\nEOF\n":                        false,
 		"while false; do\nhs check --staged\ndone\n":                          false,
 		"for x in a; do\nhs check --staged\ndone\n":                           false,
 		"case x in\nx)\nhs check --staged\n;;\nesac\nhs check --staged\n":     false,
@@ -370,13 +370,13 @@ func TestRunsStagedCheck(t *testing.T) {
 		". \"$(dirname -- \"$0\")/_/husky.sh\"\nhs check --staged\n":          true,
 		". somefile\nhs check --staged\n":                                     false,
 		"echo $(\nhs check --staged\n)\n":                                     false,
-		"! hs check --staged\n":                                               true,
+		"! hs check --staged\n":                                               false,
 		"command -v hs check --staged\n":                                      false,
 		"hs check foo && echo --staged\n":                                     false,
 		"exec -a hs check --staged\n":                                         false,
 		"npx --no-install hs check --staged\n":                                false,
 		"FOO=1 hs check --staged\n":                                           true,
-		"hs check foo --staged\n":                                             true,
+		"hs check foo --staged\n":                                             false,
 		"hs check --staged # note\n":                                          true,
 		"\"hs check --staged\"\n":                                             false,
 		"exit 0\nhs check --staged\n":                                         false,
@@ -390,7 +390,9 @@ func TestRunsStagedCheck(t *testing.T) {
 		"! false && exit 0\nhs check --staged\n":                              false,
 		"! true && exit 0\nhs check --staged\n":                               true,
 		"exit 0; hs check --staged\n":                                         false,
-		"hs check --staged; exit 0\n":                                         true,
+		"hs check --staged; exit 0\n":                                         false,
+		"hs check --staged;\n":                                                true,
+		"hs check --staged &\n":                                               false,
 		"exec false\nhs check --staged\n":                                     false,
 		"{ exit 0; }\nhs check --staged\n":                                    false,
 		"( exit 0 )\nhs check --staged\n":                                     false,
@@ -406,7 +408,7 @@ func TestRunsStagedCheck(t *testing.T) {
 		"command exit 0\nhs check --staged\n":                                 false,
 		"env exit 0\nhs check --staged\n":                                     false,
 		"command exec true\nhs check --staged\n":                              false,
-		"hs check --staged\nif true; then\nexit 0\nfi\n":                      true,
+		"hs check --staged\nif true; then\nexit 0\nfi\n":                      false,
 		"echo $(exit 0)\nhs check --staged\n":                                 false,
 		"builtin exit 0\nhs check --staged\n":                                 false,
 		"enable exit 0\nhs check --staged\n":                                  false,
@@ -444,6 +446,28 @@ func TestRunsStagedCheck(t *testing.T) {
 		"exit 0 # hs check --staged\n":                                        false,
 		"hs check --staged && exit 0\n":                                       true,
 		"exec hs check --staged\necho later\n":                                true,
+		"hs check ok.js --staged\n":                                           false,
+		"hs check --staged ok.js\n":                                           false,
+		"hs check .hindsight --staged\n":                                      false,
+		"hs check --staged --lesson L-002\n":                                  false,
+		"hs check --staged || true\n":                                         false,
+		"hs check --staged || false\n":                                        false,
+		"hs check --staged\nexit 0\n":                                         false,
+		"set -e\nhs check --staged\nexit 0\n":                                 true,
+		"hs check --staged --format json\n":                                   true,
+		"hs check --staged --format=text\n":                                   true,
+		"hs --color never check --staged\n":                                   true,
+		"hs -C /tmp check --staged\n":                                         false,
+		"hs check --staged --allow-skip\n":                                    false,
+		"hs check --staged --timeout 1\n":                                     false,
+		"npm test &&\n":                                                       false,
+		"hs check --staged &&\n":                                              false,
+		"hs check --staged ||\n":                                              false,
+		"hs check --staged |\n":                                               false,
+		"hs check\\ \n--staged\n":                                             false,
+		"hs check --staged\\ \n":                                              false,
+		"hs check --staged\\\r\n":                                             false,
+		"hs check --staged\r\n":                                               false,
 	} {
 		if got := runsStagedCheck(s); got != want {
 			t.Errorf("runsStagedCheck(%q) = %v", s, got)
@@ -469,6 +493,126 @@ func TestRunsStagedCheck(t *testing.T) {
 	tr.hs(0, "hooks", "install", "pre-commit")
 	if got := tr.read(".git/hooks/pre-commit"); got != script {
 		t.Fatalf("install rewrote a hook that already checks staged files:\n%s", got)
+	}
+}
+
+// A narrowed check or a discarded exit lets git commit land the matched file.
+// Status must not call that on, and install must not say the hook already runs the check.
+func TestCommitLandsWhenTheHookDoesNotEnforce(t *testing.T) {
+	bin := t.TempDir()
+	hsBin := filepath.Join(bin, "hs")
+	if out, err := exec.Command("go", "build", "-tags", "hstest", "-o", hsBin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	tr := newTestRepo(t)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
+	tr.lesson("L-002", "rule: No lodash.\nscope: repo\nstatus: verified\nchecks:\n  - grep: lodash\n")
+	tr.write("ok.js", "var x = 1\n")
+	tr.write("bar.js", "moment\n")
+	tr.git("add", "--", "ok.js", "bar.js")
+	tr.hs(1, "check", "--staged")
+	tr.hs(0, "check", "ok.js", "--staged")
+	tr.hs(0, "check", "--staged", "ok.js")
+	tr.hs(0, "check", "--staged", "--lesson", "L-002")
+	if out, errb := tr.hs(1, "check", ".hindsight", "--staged"); strings.Contains(out+errb, "L-001") || !strings.Contains(out+errb, "not in this check") {
+		t.Fatalf(".hindsight --staged scanned the lesson or did not refuse the path:\n%s%s", out, errb)
+	}
+
+	hook := filepath.Join(tr.root, ".git", "hooks", "pre-commit")
+	writeHook := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statusOn := func() bool {
+		t.Helper()
+		out, _ := tr.hs(0, "hooks", "status")
+		for _, ln := range strings.Split(out, "\n") {
+			if strings.Contains(ln, "pre-commit") && strings.Contains(ln, " on ") {
+				return true
+			}
+		}
+		return false
+	}
+	commit := func() (int, string) {
+		t.Helper()
+		tr.git("add", "--", "ok.js", "bar.js")
+		cmd := exec.Command("git", "commit", "-qm", "x")
+		cmd.Dir = tr.root
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return 0, string(out)
+		}
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode(), string(out)
+		}
+		return -1, err.Error() + string(out)
+	}
+
+	writeHook(hsBin + " check --staged\n")
+	if !statusOn() {
+		t.Fatal("a full staged check was not on")
+	}
+	if code, out := commit(); code == 0 || !strings.Contains(out, "L-001") {
+		t.Fatalf("full check let the commit land: %d\n%s", code, out)
+	}
+
+	for _, body := range []string{
+		hsBin + " check ok.js --staged\n",
+		hsBin + " check --staged ok.js\n",
+		hsBin + " check --staged --lesson L-002\n",
+		hsBin + " check --staged || true\n",
+		hsBin + " check --staged; exit 0\n",
+		"! " + hsBin + " check --staged\n",
+	} {
+		writeHook(body)
+		if statusOn() {
+			t.Fatalf("status said on for %q", body)
+		}
+		if code, out := commit(); code != 0 {
+			t.Fatalf("commit blocked by %q: %d\n%s", body, code, out)
+		}
+		if show := tr.git("show", "--format=", "--name-only", "HEAD"); !strings.Contains(show, "bar.js") {
+			t.Fatalf("commit did not land bar.js after %q:\n%s", body, show)
+		}
+		tr.git("reset", "-q", "--mixed", "HEAD~1")
+		os.Remove(hook + ".local")
+		inst, se := tr.hs(0, "hooks", "install", "pre-commit")
+		if strings.Contains(inst+se, "already") {
+			t.Fatalf("install said already for %q:\n%s%s", body, inst, se)
+		}
+		if code, out := commit(); code == 0 || !strings.Contains(out, "L-001") {
+			t.Fatalf("after install, %q still landed: %d\n%s\n%s%s", body, code, out, inst, se)
+		}
+		os.Remove(hook + ".local")
+	}
+
+	for _, body := range []string{
+		hsBin + " check --staged\\ \n",
+		hsBin + " check --staged\\\r\n",
+		hsBin + " check --staged\r\n",
+	} {
+		script := "#!/bin/sh\n" + body
+		if runsStagedCheck(script) {
+			t.Fatalf("reported as a full check: %q", script)
+		}
+		writeHook(body)
+		if statusOn() {
+			t.Fatalf("status said on for %q", body)
+		}
+		_, se := tr.hs(0, "hooks", "install", "pre-commit")
+		if got := tr.read(".git/hooks/pre-commit"); got != script || !strings.Contains(se, "not changed") {
+			t.Fatalf("install rewrote a broken check %q to %q\n%s", script, got, se)
+		}
+		cmd := exec.Command("/bin/sh", hook)
+		cmd.Dir = tr.root
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "HS001") {
+			t.Fatalf("broken argv did not fail closed: %v\n%s", err, out)
+		}
 	}
 }
 
@@ -885,6 +1029,10 @@ func TestGitHookRefusesAScriptThatBlocksTheCheck(t *testing.T) {
 		"set -euo pipefail\nhs check --staged\n",
 		"set -o pipefail\nhs check --staged\n",
 		"set -eo pipefail\nhs check --staged\n",
+		"npm test &&\n",
+		"npm test ||\n",
+		"npm test |\n",
+		"hs check --staged &&\n",
 	} {
 		if err := os.WriteFile(hook, []byte(unknown), 0o755); err != nil {
 			t.Fatal(err)
