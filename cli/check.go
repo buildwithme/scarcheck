@@ -2101,10 +2101,7 @@ func allowHintText(id, file string) string {
 func uncheckedInputs(root, cwd string, files, paths []string) *HSError {
 	var ignored, missing, outside, other []string
 	for _, p := range paths {
-		abs := p
-		if !filepath.IsAbs(p) {
-			abs = filepath.Join(cwd, p)
-		}
+		abs := namedPath(cwd, p)
 		rel := strings.TrimSuffix(filepath.ToSlash(relTo(root, abs)), "/")
 		hit := false
 		for _, f := range files {
@@ -2174,14 +2171,25 @@ func anyMatch(globs, files []string) bool {
 	return false
 }
 
+// namedPath is a path the user named, made absolute from cwd, with the links in its folders
+// resolved the way the repo root is (macOS /var is /private/var). The last part is kept as named,
+// so a link there is still judged as a link.
+func namedPath(cwd, p string) string {
+	abs := p
+	if !filepath.IsAbs(p) {
+		abs = filepath.Join(cwd, p)
+	}
+	if base := filepath.Base(abs); base != "." && base != ".." && base != "/" {
+		return filepath.Join(realPath(filepath.Dir(abs)), base)
+	}
+	return realPath(abs)
+}
+
 // underPaths keeps files inside the given paths (relative to where hs was started).
 func underPaths(root, cwd string, files, paths []string) []string {
 	var prefixes []string
 	for _, p := range paths {
-		abs := p
-		if !filepath.IsAbs(p) {
-			abs = filepath.Join(cwd, p)
-		}
+		abs := namedPath(cwd, p)
 		rel := filepath.ToSlash(relTo(root, abs))
 		prefixes = append(prefixes, strings.TrimSuffix(rel, "/"))
 	}

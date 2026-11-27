@@ -1212,6 +1212,9 @@ func TestGitHookRefusesAScriptThatBlocksTheCheck(t *testing.T) {
 	}
 }
 
+// shTakesPipefail: this system's /bin/sh accepts set -o pipefail (bash as sh on macOS, not dash).
+var shTakesPipefail = exec.Command("/bin/sh", "-c", "set -o pipefail").Run() == nil
+
 // A set dash rejects must not be a reached check. The script is executed, so the shebang picks the interpreter.
 func TestSetOptionFollowsTheShebang(t *testing.T) {
 	dir := t.TempDir()
@@ -1233,7 +1236,10 @@ func TestSetOptionFollowsTheShebang(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, _ := exec.Command(p).CombinedOutput()
-		if got := strings.Contains(string(out), "REACHED"); got != c.reached {
+		// dash (Debian's sh) stops at pipefail; macOS sh is bash and runs on. hs must call it
+		// unknown either way, so only the real run's outcome depends on this sh.
+		varies := strings.Contains(c.body, "pipefail") && strings.HasPrefix(c.body, "#!/bin/sh") && shTakesPipefail
+		if got := strings.Contains(string(out), "REACHED"); got != c.reached && !varies {
 			t.Errorf("%s reached %v, want %v\n%s", c.name, got, c.reached, out)
 		}
 		script := strings.Replace(c.body, "echo REACHED", "hs check --staged", 1)
@@ -1292,5 +1298,24 @@ func TestSessionStartDigest(t *testing.T) {
 	got := out.String()
 	if strings.Count(got, "\n- **L-") != 2 || !strings.Contains(got, "2 verified lessons apply") || strings.Contains(got, "\n\n") {
 		t.Fatalf("digest:\n%q", got)
+	}
+}
+
+// A repo reached through a linked folder (macOS /var, a linked ~/dev): a file named on the command
+// line is inside it, not "outside this repo".
+func TestNamedPathThroughALinkedFolder(t *testing.T) {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: No moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: moment\n")
+	tr.write("ok.js", "var x = 1\n")
+	link := filepath.Join(t.TempDir(), "via")
+	if err := os.Symlink(tr.root, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	for _, args := range [][]string{{"check", "ok.js"}, {"check", filepath.Join(link, "ok.js")}} {
+		var out, errb bytes.Buffer
+		if code := run(append([]string{"-C", link, "--no-input"}, args...), &out, &errb); code != 0 || strings.Contains(errb.String(), "outside this repo") {
+			t.Errorf("hs %v through a linked folder: exit %d\n%s%s", args, code, out.String(), errb.String())
+		}
 	}
 }
