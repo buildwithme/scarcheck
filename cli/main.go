@@ -28,10 +28,10 @@ type command func(g *Global, args []string) (any, *HSError)
 var commands = map[string]command{
 	"init": cmdInit, "learn": cmdLearn, "check": cmdCheck, "compile": cmdCompile,
 	"lessons": cmdLessons, "hooks": cmdHooks, "hook": cmdHook,
-	"login": cmdLogin, "logout": cmdLogout, "whoami": cmdWhoami, "sync": cmdSync,
+	"login": cmdLogin, "logout": cmdLogout, "whoami": cmdWhoami, "sync": cmdSync, "status": cmdStatus,
 }
 
-var later = []string{"review", "status", "doctor", "config", "upgrade"}
+var later = []string{"review", "doctor", "config", "upgrade"}
 
 // mainRun: main started this run, so this is the hs process itself. Only there the hook timer
 // may end an hs hook run (cmdHook); a test that calls run never starts it.
@@ -335,7 +335,7 @@ func usageErr(msg string, fix ...string) *HSError {
 
 func notBuilt(what string) *HSError {
 	return &HSError{Code: "HS001", Exit: 2, Message: what + " is not built yet",
-		Why: "This version (" + version + ") ships init, learn, check, compile, lessons, hooks, login, logout, whoami and sync.",
+		Why: "This version (" + version + ") ships init, learn, check, compile, lessons, hooks, status, login, logout, whoami and sync.",
 		Fix: []string{"See what works: hs --help"}}
 }
 

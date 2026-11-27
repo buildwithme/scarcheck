@@ -97,9 +97,11 @@ Workspace limits (the spec's "Accepted limits", the ones you can see):
 - An `hs` older than this build does not know `--skip-unset` (a shared hooks script then exits 2) and sees a workspace file with several blocks as hand-edited.
 - Other commands at a workspace root (`hs lessons`, `hs compile`, `hs hooks status`, `hs sync`) keep HS003 or HS002, with a Fix that lists up to 5 set-up repos below. A shell call does not record a commit from HEAD moving. `hs learn --from-session` does not verify from it. Attribution is not solved.
 
+- **`hs status`** (`status.go`) is offline and writes nothing: the repo, lessons by state, catches, whether the rules files match `hs compile --check`, the hooks `hs hooks status` finds (Claude Code, Codex, pre-commit, CI), and sync as signed in or off with the lessons in `.hindsight/state/sync.json`. Conflicting, failing and stale lessons and out-of-date rules files are the items that need you; `-q` prints only that line, and nothing when there are none. Not built yet from the design: the branch, workspace and device, catches across the workspace and in the last 30 days, the token budget, and the last sync time.
+
 ## Not built yet
 
-These print `HS001 not built yet` and exit 2: `review`, `sync status`, `status`, `doctor`, `config`, `upgrade`, `learn --from-pr`, `check --fix`, sarif/junit output, `hooks install ci`, `hooks test`, `--statusline`, `lessons edit/export/import`, `lessons ls --repo/--all`, `init --link`.
+These print `HS001 not built yet` and exit 2: `review`, `sync status`, `doctor`, `config`, `upgrade`, `learn --from-pr`, `check --fix`, sarif/junit output, `hooks install ci`, `hooks test`, `--statusline`, `lessons edit/export/import`, `lessons ls --repo/--all`, `init --link`.
 
 Also not built: a guard index (hooks parse the lessons on every call), a baseline for violations already at `HEAD` (such a lesson is verified but held back from rules files, and `hs check --all` reports the violations until they are fixed), the `[e]dit` choice in the save prompt, `hooks.quiet`, `hooks.digest_budget`, `hooks.notify`, the pause after three ignored suggestions, and the HS021/HS040 warning codes. `--offline` makes the four network commands refuse. Sync does not send hit counts (`POST /events`), does not delete on the server a lesson you deleted locally, and does not renumber on `id_taken` (it warns). There is no default server URL until the production URL is settled: set `HINDSIGHT_API`.
 
