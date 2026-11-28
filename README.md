@@ -2,6 +2,11 @@
 
 Lesson memory that carries across sessions for AI coding agents.
 
+## Addresses
+
+- Dev build (latest `dev`, noindex): https://dev.scarline-dev.pages.dev. Deploy it after each push to `dev` with `cd web && npm run deploy:dev`. It is the static site only: the waitlist and Hindsight Cloud (`/api/*`) need their server, so run them locally with `npm run preview`.
+- Production: none yet. It waits on the product name and domain (HIND-3).
+
 ## Try it on your Mac
 
 You need git, Go 1.25 or later and Node 22.12 or later. Details: [cli/README.md](cli/README.md) and [web/README.md](web/README.md).
