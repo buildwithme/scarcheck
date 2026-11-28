@@ -1,0 +1,75 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDoctor(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "web")
+	f.repo(dir, map[string]string{
+		".hindsight/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+	})
+	hs := func(args ...string) (int, string, string) {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
+		return code, out.String(), errb.String()
+	}
+
+	// Never compiled, no hooks: two warnings with their fixes, and warnings alone exit 0.
+	code, out, errb := hs("doctor")
+	if code != 0 {
+		t.Fatalf("hs doctor: exit %d\n%s%s", code, out, errb)
+	}
+	for _, want := range []string{"rules files are behind the lessons", "no agent or commit hook is installed", "0 problems, ", "hs compile", "hs hooks install claude-code", "more check"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("hs doctor: want %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out+errb, "HS001") {
+		t.Errorf("hs doctor still says not built:\n%s%s", out, errb)
+	}
+
+	if c, o, e := hs("compile"); c != 0 {
+		t.Fatalf("hs compile: exit %d\n%s%s", c, o, e)
+	}
+	code, out, _ = hs("--json", "doctor")
+	var env struct {
+		Data struct {
+			Problems int `json:"problems"`
+			Findings []struct {
+				Check string `json:"check"`
+			} `json:"findings"`
+		} `json:"data"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &env) != nil {
+		t.Fatalf("hs --json doctor: exit %d, not JSON:\n%s", code, out)
+	}
+	for _, x := range env.Data.Findings {
+		if x.Check == "rules" {
+			t.Errorf("hs doctor after compile: rules still flagged:\n%s", out)
+		}
+	}
+
+	// A committed file the lesson's check matches: the lesson fails, a problem, exit 1.
+	f.repo(dir, map[string]string{"src/a.ts": "import m from \"moment\"\n"})
+	if code, out, _ = hs("doctor"); code != 1 || !strings.Contains(out, "L-001 fails its check") || !strings.Contains(out, "1 problem,") {
+		t.Errorf("hs doctor with a failing lesson: exit %d, want 1 and the L-001 line:\n%s", code, out)
+	}
+
+	if code, _, errb = hs("doctor", "--fix"); code != 2 || !strings.Contains(errb, "HS001") {
+		t.Errorf("hs doctor --fix: exit %d, want 2 and HS001 (not built yet):\n%s", code, errb)
+	}
+
+	other := filepath.Join(t.TempDir(), "other")
+	f.repo(other, map[string]string{"a": "a\n"})
+	var o2, e2 bytes.Buffer
+	if c := run([]string{"-C", other, "--no-input", "doctor"}, &o2, &e2); c != 3 {
+		t.Errorf("hs doctor outside a set-up repo: exit %d, want 3\n%s%s", c, o2.String(), e2.String())
+	}
+}
