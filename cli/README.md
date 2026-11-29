@@ -135,3 +135,7 @@ Each one is marked in the code as `shortcut: <limit>, <when to upgrade>`.
 - `hs lessons verify` and `hs learn` replay each lesson in its own run, so N lessons can read the tree up to 2N times; each run has its own 4 GB read cap. A repo with more than 4 GB of text in the files a check reads fails `hs check --all` with HS002 (`hs compile` holds no lesson back there), and a work-tree run that stops at the cap has read up to 4 GB first.
 - `git cat-file --batch` prints an object's size before it reads the object, so an object over 64 MB is skipped (git is stopped within milliseconds) rather than read up to the memory guard. A repeat inside a file over 64 MB is not caught.
 - A repo whose own `.git/config` includes a file outside `.git` (a shared team config in the work tree or the home folder) is refused (HS002); put that include in your global config instead.
+
+## License
+
+Apache License 2.0. Copyright 2026 buildwithme. See `LICENSE` and `NOTICE` in this folder.
