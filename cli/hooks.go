@@ -47,7 +47,7 @@ func hookCommand(agent, event, bin string) string {
 	if bin != "" {
 		return fmt.Sprintf("[ -x %s ] || exit 0; %s hook %s %s", shQuote(bin), shQuote(bin), agent, eventArg[event])
 	}
-	return fmt.Sprintf("command -v hs >/dev/null || exit 0; hs hook %s %s", agent, eventArg[event])
+	return fmt.Sprintf("command -v scar >/dev/null || exit 0; scar hook %s %s", agent, eventArg[event])
 }
 
 func shQuote(s string) string {
@@ -62,7 +62,7 @@ var pinnedHook = regexp.MustCompile(`^\[ -x (.+) \] \|\| exit 0; (.+) hook (\S+)
 // isOurs is true only for the exact commands hookCommand writes, with or without --absolute-path.
 func isOurs(cmd, agent string) bool {
 	for _, ev := range eventArg {
-		if cmd == fmt.Sprintf("command -v hs >/dev/null || exit 0; hs hook %s %s", agent, ev) {
+		if cmd == fmt.Sprintf("command -v scar >/dev/null || exit 0; scar hook %s %s", agent, ev) {
 			return true
 		}
 	}
@@ -78,14 +78,14 @@ func isOurs(cmd, agent string) bool {
 	return false
 }
 
-// settingsPath picks the file a target writes. A user-scope file is "" with HS041 when the home
+// settingsPath picks the file a target writes. A user-scope file is "" with SC041 when the home
 // folder is not known.
 func settingsPath(root, agent, scope string) (string, *HSError) {
 	home := func(rel string) (string, *HSError) {
 		if p, ok := homePath(homeAgent, rel); ok {
 			return p, nil
 		}
-		return "", refusalErr("HS041", "~/"+rel, errors.New("the home folder is not known"))
+		return "", refusalErr("SC041", "~/"+rel, errors.New("the home folder is not known"))
 	}
 	switch agent {
 	case "claude-code":
@@ -109,7 +109,7 @@ func settingsPath(root, agent, scope string) (string, *HSError) {
 	return "", usageErr("Unknown scope "+visible(scope)+" for "+agent, "Scopes: claude-code project, user, local · codex user, project")
 }
 
-// maxSettings: hs reads an agent settings file of at most 1 MB.
+// maxSettings: scar reads an agent settings file of at most 1 MB.
 const maxSettings = 1 << 20
 
 // settingsFile is a settings file as the layer reaches it: a user-scope one below the home folder,
@@ -204,7 +204,7 @@ func refusedAs(err error, reasons ...string) bool {
 	return errors.As(err, &fr) && slices.Contains(reasons, fr.Reason)
 }
 
-// settingsRefused is a settings file the layer refused: HS020 for a link, HS041 for anything else,
+// settingsRefused is a settings file the layer refused: SC020 for a link, SC041 for anything else,
 // a folder included.
 func settingsRefused(r *Repo, p string, err error) *HSError {
 	return settingsRefusedAs(displayPath(r.Root, p), err)
@@ -212,15 +212,15 @@ func settingsRefused(r *Repo, p string, err error) *HSError {
 
 // settingsRefusedAs is settingsRefused for the file shown as name.
 func settingsRefusedAs(name string, err error) *HSError {
-	code := "HS041"
+	code := "SC041"
 	if refusedAs(err, reasonAbsLink, reasonLeaves, reasonBadLink, reasonGit, reasonHS, reasonHSLink, reasonLink, reasonTooMany) {
-		code = "HS020"
+		code = "SC020"
 	}
 	return refusalErr(code, name, err)
 }
 
 // readSettings reads settings path p; a missing or empty file is an empty object. A file the layer
-// refuses comes back with data nil: it may hold Hindsight's hooks.
+// refuses comes back with data nil: it may hold Scarline's hooks.
 func readSettings(r *Repo, p string) (*node, []byte, *HSError) {
 	return readSettingsAt(settingsAt(r, p), p, displayPath(r.Root, p))
 }
@@ -244,13 +244,13 @@ func settingsNode(p string, data []byte) (*node, *HSError) {
 		perr = fmt.Errorf("the top level is not an object")
 	}
 	if perr != nil {
-		return nil, &HSError{Code: "HS041", Exit: 1, Message: visible(tilde(p)) + " is not valid JSON, so it was not changed",
-			Why: visible(perr.Error()) + ".", Fix: []string{"Fix the file and run this again, or paste the block by hand: hs hooks install --dry-run"}}
+		return nil, &HSError{Code: "SC041", Exit: 1, Message: visible(tilde(p)) + " is not valid JSON, so it was not changed",
+			Why: visible(perr.Error()) + ".", Fix: []string{"Fix the file and run this again, or paste the block by hand: scar hooks install --dry-run"}}
 	}
 	return n, nil
 }
 
-// removeOurs drops Hindsight entries for agent and returns how many user hook entries remain.
+// removeOurs drops Scarline entries for agent and returns how many user hook entries remain.
 func removeOurs(root *node, agent string) (removed, kept int) {
 	hooks := root.get("hooks")
 	if hooks == nil || !hooks.isObj() {
@@ -321,28 +321,28 @@ func addOurs(root *node, agent, bin string) int {
 
 // --- pre-commit ---
 
-const preCommitMark = "Installed by hs hooks install pre-commit"
+const preCommitMark = "Installed by scar hooks install pre-commit"
 
 // preCommitScript is the stock pre-commit hook. global: it goes into a trusted global
 // core.hooksPath, one folder for many repos (section 7 of docs/specs/workspace.md), where a repo
-// with no Hindsight commits with one skip line; in a repo's own folder a missing .hindsight/ blocks.
+// with no Scarline commits with one skip line; in a repo's own folder a missing .scarline/ blocks.
 func preCommitScript(global bool) string {
-	check := "exec hs check --staged"
+	check := "exec scar check --staged"
 	if global {
 		check += " --" + skipUnsetFlag
 	}
 	return `#!/bin/sh
-# Hindsight: catch lesson repeats before they are committed.
-# Installed by hs hooks install pre-commit. Remove with hs hooks uninstall pre-commit.
+# Scarline: catch lesson repeats before they are committed.
+# Installed by scar hooks install pre-commit. Remove with scar hooks uninstall pre-commit.
 local_hook="$(git rev-parse --git-path hooks)/pre-commit.local"
 [ -x "$local_hook" ] && { "$local_hook" "$@" || exit $?; }
-command -v hs >/dev/null 2>&1 || { echo "hindsight: hs not found, lesson checks skipped" >&2; exit 0; }
+command -v scar >/dev/null 2>&1 || { echo "scarline: scar not found, lesson checks skipped" >&2; exit 0; }
 ` + check + "\n"
 }
 
 // hooksPathOutside is what install and uninstall say when they write nothing because of where
 // core.hooksPath points.
-const hooksPathOutside = "this repo's core.hooksPath points outside the repo; add `hs check --staged` to that hook yourself"
+const hooksPathOutside = "this repo's core.hooksPath points outside the repo; add `scar check --staged` to that hook yourself"
 
 // hooksRefused: install and uninstall write nothing in this hooks folder; line says why. It
 // holds a path as the repo named it: the line printed from it escapes it (visible).
@@ -351,7 +351,7 @@ type hooksRefused struct{ line string }
 func (e *hooksRefused) Error() string { return e.line }
 
 func linkRefused(p string) *hooksRefused {
-	return &hooksRefused{tilde(p) + " is a link; add `hs check --staged` to that hook yourself"}
+	return &hooksRefused{tilde(p) + " is a link; add `scar check --staged` to that hook yourself"}
 }
 
 // hooksFolder is the folder git runs hooks from: dir with its links resolved, and gitPath as git
@@ -406,7 +406,7 @@ func hooksFolder(root string) (dir, gitPath string, own bool, err error) {
 				if fi.Mode()&os.ModeSymlink != 0 {
 					return "", "", false, linkRefused(head)
 				}
-				return "", "", false, &hooksRefused{tilde(head) + " is not a folder; add `hs check --staged` to that hook yourself"}
+				return "", "", false, &hooksRefused{tilde(head) + " is not a folder; add `scar check --staged` to that hook yourself"}
 			}
 			continue
 		}
@@ -438,7 +438,7 @@ func hookRefused(r *Repo, h hooksDir, name string, err error) *hooksRefused {
 	case !errors.As(err, &fr) || fr.Reason == reasonOver(maxHookFile):
 		return nil
 	case !hookLink(err):
-		return &hooksRefused{tilde(p) + " " + fr.Reason + "; add `hs check --staged` to that hook yourself"}
+		return &hooksRefused{tilde(p) + " " + fr.Reason + "; add `scar check --staged` to that hook yourself"}
 	}
 	// The walk names the link: a folder on the way, below the top, or name itself.
 	if !h.common && !h.global && fr.Rel != strings.Join(append(slices.Clone(h.parts), name), "/") {
@@ -461,21 +461,21 @@ func preCommitRefused(r *Repo, h hooksDir, err, local error) *hooksRefused {
 	return hookRefused(r, h, "pre-commit.local", local)
 }
 
-// maxHookFile: a hook file over 1 MB is not one hs wrote, and hs does not read it.
+// maxHookFile: a hook file over 1 MB is not one scar wrote, and scar does not read it.
 const maxHookFile = 1 << 20
 
 // installPreCommit writes the stock pre-commit hook, or the line or snippet a hook manager takes.
-// localOnly is hs init --local: only the hooks folder git runs from, and only when git does not
+// localOnly is scar init --local: only the hooks folder git runs from, and only when git does not
 // track it (section 8 of docs/specs/workspace.md).
 func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	u := g.ui
 	d, err := r.files()
 	if err != nil {
-		return refusalErr("HS020", "", err)
+		return refusalErr("SC020", "", err)
 	}
 	there := func(rel string) bool { _, err := d.statIn(rel, inRepoLinks); return !errors.Is(err, fs.ErrNotExist) }
 	skipped := func(f, why string) {
-		u.Out("%s %s · skipped: %s, and Hindsight is local only here", u.sym("-"), f, why)
+		u.Out("%s %s · skipped: %s, and Scarline is local only here", u.sym("-"), f, why)
 	}
 	if localOnly {
 		// A hook manager's files are the team's: a local-only repo changes none of them.
@@ -487,17 +487,17 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	} else if there(".husky") {
 		old, err := d.readIn(".husky/pre-commit", maxHookFile, inRepoLinks)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return refusalErr("HS020", ".husky/pre-commit", err)
+			return refusalErr("SC020", ".husky/pre-commit", err)
 		}
 		runs, appendOK, _, unproven := stagedHook(string(old))
 		if runs {
-			u.Out("%s .husky/pre-commit · already runs hs check --staged", u.sym("✓"))
+			u.Out("%s .husky/pre-commit · already runs scar check --staged", u.sym("✓"))
 			return nil
 		}
 		// Open quote, heredoc, or control flow this scan does not prove: a new last line is not a check.
 		if len(old) > 0 && (!appendOK || unproven) {
-			u.Warn(".husky/pre-commit was not changed: Hindsight cannot prove a line added at the end would run",
-				"Add `hs check --staged` where it always runs, then run hs hooks install pre-commit again")
+			u.Warn(".husky/pre-commit was not changed: Scarline cannot prove a line added at the end would run",
+				"Add `scar check --staged` where it always runs, then run scar hooks install pre-commit again")
 			return nil
 		}
 		out := string(old)
@@ -510,19 +510,19 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 			return nil
 		}
 		if err := d.writeIn(".husky/pre-commit", []byte(out), 0o755, inRepoLinks); err != nil {
-			return refusalErr("HS020", ".husky/pre-commit", err)
+			return refusalErr("SC020", ".husky/pre-commit", err)
 		}
-		u.Out("%s .husky/pre-commit · added hs check --staged", u.sym("✓"))
+		u.Out("%s .husky/pre-commit · added scar check --staged", u.sym("✓"))
 		return nil
 	}
 	for _, f := range []string{"lefthook.yml", "lefthook.yaml", ".pre-commit-config.yaml"} {
 		if !localOnly && there(f) {
 			// shortcut: print the snippet for lefthook and pre-commit; write it in place when users ask.
-			u.Warn(f+" is in use, so Hindsight did not edit it", "Add this hook to it:")
+			u.Warn(f+" is in use, so Scarline did not edit it", "Add this hook to it:")
 			if strings.HasPrefix(f, "lefthook") {
-				u.Line("  pre-commit:\n    commands:\n      hindsight:\n        run: hs check --staged")
+				u.Line("  pre-commit:\n    commands:\n      scarline:\n        run: scar check --staged")
 			} else {
-				u.Line("  - repo: local\n    hooks:\n      - id: hindsight\n        name: hindsight\n        entry: hs check --staged\n        language: system\n        pass_filenames: false")
+				u.Line("  - repo: local\n    hooks:\n      - id: scarline\n        name: scarline\n        entry: scar check --staged\n        language: system\n        pass_filenames: false")
 			}
 			return nil
 		}
@@ -559,7 +559,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	}
 	tooBig := refusedAs(err, reasonOver(maxHookFile))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && !tooBig {
-		return refusalErr("HS020", "", err)
+		return refusalErr("SC020", "", err)
 	}
 	p := filepath.Join(h.dir, "pre-commit")
 	rel := visible(relTo(r.Root, p))
@@ -573,27 +573,27 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	if err == nil && !strings.Contains(string(old), preCommitMark) || tooBig {
 		runs, _, fail, unproven := stagedHook(string(old))
 		if runs && !tooBig {
-			u.Out("%s %s · already runs hs check --staged", u.sym("✓"), rel)
+			u.Out("%s %s · already runs scar check --staged", u.sym("✓"), rel)
 			return nil
 		}
 		// if/while/for/case/{/(, eval, a shell, or a quoted command: a later check is not proven.
 		// Moving that script aside would report the check on when the old hook can exit first.
 		if unproven && !tooBig {
-			u.Warn(rel+" was not changed: Hindsight cannot prove hs check --staged would run after it",
-				"Add `hs check --staged` where it always runs, then run hs hooks install pre-commit again")
+			u.Warn(rel+" was not changed: Scarline cannot prove scar check --staged would run after it",
+				"Add `scar check --staged` where it always runs, then run scar hooks install pre-commit again")
 			return nil
 		}
-		// The stock hook runs pre-commit.local and exits with its status before hs.
+		// The stock hook runs pre-commit.local and exits with its status before scar.
 		// A script proven to exit non-zero would block the commit and never reach the check.
 		if fail && !tooBig {
-			u.Warn(rel+" was not changed: it exits non-zero, so hs check --staged would not run after it",
-				"Add `hs check --staged` where it always runs, then run hs hooks install pre-commit again")
+			u.Warn(rel+" was not changed: it exits non-zero, so scar check --staged would not run after it",
+				"Add `scar check --staged` where it always runs, then run scar hooks install pre-commit again")
 			return nil
 		}
 		if !errors.Is(lerr, fs.ErrNotExist) {
-			return &HSError{Code: "HS043", Exit: 1, Message: "Both " + rel + " and " + rel + ".local exist",
-				Why: "Hindsight moves your hook to pre-commit.local, and that name is taken.",
-				Fix: []string{"Merge them into one hook, then run hs hooks install pre-commit again"}}
+			return &HSError{Code: "SC043", Exit: 1, Message: "Both " + rel + " and " + rel + ".local exist",
+				Why: "Scarline moves your hook to pre-commit.local, and that name is taken.",
+				Fix: []string{"Merge them into one hook, then run scar hooks install pre-commit again"}}
 		}
 		note = " · kept your hook as pre-commit.local"
 	}
@@ -615,11 +615,11 @@ func hookWriteErr(r *Repo, d *repoDir, h hooksDir, u *UI, err error) *HSError {
 		u.Warn(visible(refused.line), "")
 		return nil
 	}
-	return refusalErr("HS020", "", err)
+	return refusalErr("SC020", "", err)
 }
 
 // huskyLine is the exact line install adds; uninstall removes only whole lines equal to it.
-const huskyLine = "hs check --staged"
+const huskyLine = "scar check --staged"
 
 // huskyPrelude is the exact line husky writes. It is skipped and not read.
 // A husky.sh that exits 0 is outside this grammar and is not verified.
@@ -650,9 +650,9 @@ func hashPad(s string) bool {
 	return true
 }
 
-// runsStagedCheck is true when a hook script runs hs check --staged unconditionally.
-// Flags may sit before or after check (hs --offline check --staged). A comment, an echo,
-// or a no-op such as ": hs check --staged" does not count. A line with quotes, substitution,
+// runsStagedCheck is true when a hook script runs scar check --staged unconditionally.
+// Flags may sit before or after check (scar --offline check --staged). A comment, an echo,
+// or a no-op such as ": scar check --staged" does not count. A line with quotes, substitution,
 // or a flag this scan does not know is not established. The stock hook is the exact template.
 func runsStagedCheck(script string) bool {
 	if stockHook(script) {
@@ -665,8 +665,8 @@ func runsStagedCheck(script string) bool {
 // shortcut: allowlist is grammarWord, allowedLead, and one hookWrapper. Anything else is unknown. A shell parser when a hook needs a branch.
 // stagedHook reports that proof, whether a line added at the end would itself run,
 // whether the script is proven to exit non-zero (so a wrapper that runs it first
-// never reaches hs), and whether control flow this scan does not prove was seen.
-// runs is the hook exit being the full staged check, not merely that hs was named.
+// never reaches scar), and whether control flow this scan does not prove was seen.
+// runs is the hook exit being the full staged check, not merely that scar was named.
 // A pipeline keeps the conditional state of the && or || it sits in.
 // A newline after &&, ||, or | continues that list. A \ joins the next line only
 // when it is the last byte. A heredoc body and an open quote are not commands.
@@ -969,7 +969,7 @@ func grammarWord(word string, heredoc bool) bool {
 // A path is trusted only when its base name is on this list (so /bin/sh is not).
 func allowedLead(name string) bool {
 	switch name {
-	case "hs", "echo", "cat", "npm", "test", "true", "false", ":", "set", "exit":
+	case "scar", "echo", "cat", "npm", "test", "true", "false", ":", "set", "exit":
 		return true
 	}
 	return false
@@ -1408,7 +1408,7 @@ func heredocEnd(c byte) bool {
 	return false
 }
 
-// fullStaged is hs check --staged with only flags that do not narrow the files or the lessons.
+// fullStaged is scar check --staged with only flags that do not narrow the files or the lessons.
 // A path, --lesson, --base, --all, --ci, --allow-skip, --timeout, --fix, or -C is not that check.
 func fullStaged(toks []string) bool {
 	i := 0
@@ -1427,7 +1427,7 @@ func fullStaged(toks []string) bool {
 			i++
 		}
 	}
-	if i >= len(toks) || baseCmd(toks[i]) != "hs" {
+	if i >= len(toks) || baseCmd(toks[i]) != "scar" {
 		return false
 	}
 	i++
@@ -1515,7 +1515,7 @@ func wrapperFlags(name string, toks []string, i int) (int, bool) {
 	return i, true
 }
 
-// hookWrapper is a word that can precede hs and still run it. ":" and "true" do not.
+// hookWrapper is a word that can precede scar and still run it. ":" and "true" do not.
 func hookWrapper(f string) bool {
 	switch f {
 	case "exec", "command", "npx", "pnpm", "yarn", "bunx", "env", "nice", "time", "sudo":
@@ -1527,11 +1527,11 @@ func hookWrapper(f string) bool {
 func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 	d, err := r.files()
 	if err != nil {
-		return false, refusalErr("HS020", "", err)
+		return false, refusalErr("SC020", "", err)
 	}
 	if old, err := d.readIn(".husky/pre-commit", maxHookFile, inRepoLinks); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
-			return false, refusalErr("HS020", ".husky/pre-commit", err)
+			return false, refusalErr("SC020", ".husky/pre-commit", err)
 		}
 		var kept []string
 		for _, ln := range strings.SplitAfter(string(old), "\n") {
@@ -1541,9 +1541,9 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 		}
 		if out := strings.Join(kept, ""); out != string(old) {
 			if err := d.writeIn(".husky/pre-commit", []byte(out), 0o755, inRepoLinks); err != nil {
-				return false, refusalErr("HS020", ".husky/pre-commit", err)
+				return false, refusalErr("SC020", ".husky/pre-commit", err)
 			}
-			g.ui.Out("%s .husky/pre-commit · removed hs check --staged", g.ui.sym("✓"))
+			g.ui.Out("%s .husky/pre-commit · removed scar check --staged", g.ui.sym("✓"))
 			return true, nil
 		}
 	}
@@ -1577,7 +1577,7 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 }
 
 // hookBackup is a settings file as it was before the first install, so uninstall can put it
-// back byte for byte when nobody changed it since. Kept in .hindsight/state/hook-backups/.
+// back byte for byte when nobody changed it since. Kept in .scarline/state/hook-backups/.
 // It is signed with this user's allow key: a backup committed to git or planted by someone
 // else restores nothing, so it cannot write their bytes into ~/.claude or ~/.codex.
 type hookBackup struct {
@@ -1602,7 +1602,7 @@ func sha256hex(b []byte) string {
 
 // backupRel is where install keeps settings path p's backup, below the home.
 func backupRel(p string) string {
-	return ".hindsight/state/hook-backups/" + sha256hex([]byte(p))[:16] + ".json"
+	return ".scarline/state/hook-backups/" + sha256hex([]byte(p))[:16] + ".json"
 }
 
 func backupPath(r *Repo, p string) string {
@@ -1610,7 +1610,7 @@ func backupPath(r *Repo, p string) string {
 }
 
 // backupAt is where install keeps a settings file's backup: below a repo's home, or (r nil) in the
-// config home folder, for a workspace root, which has no .hindsight/state (section 3 of
+// config home folder, for a workspace root, which has no .scarline/state (section 3 of
 // docs/specs/workspace.md).
 type backupAt struct {
 	r   *Repo
@@ -1650,7 +1650,7 @@ func (b backupAt) remove() {
 // maxStateFile: hooks read a session or a backup of at most 4 MB.
 const maxStateFile = 4 << 20
 
-// readHookState reads a .hindsight/state file; one the layer refuses, or a folder there, reads as
+// readHookState reads a .scarline/state file; one the layer refuses, or a folder there, reads as
 // missing, with one warning in a typed command.
 func readHookState(r *Repo, rel string) []byte {
 	d, err := r.homeFiles()
@@ -1720,7 +1720,7 @@ func saveBackupAt(at backupAt, s settingsFile, p string, orig []byte, hadOurs bo
 }
 
 // restoreSettings puts settings path p back as it was before install if nothing changed it
-// since; otherwise it writes structured, the file with only Hindsight's entries removed.
+// since; otherwise it writes structured, the file with only Scarline's entries removed.
 func restoreSettings(r *Repo, p string, current, structured []byte) (string, error) {
 	return restoreAt(repoBackup(r, p), settingsAt(r, p), p, current, structured)
 }
@@ -1738,11 +1738,11 @@ func restoreAt(at backupAt, s settingsFile, p string, current, structured []byte
 	return " · restored the file exactly as it was before install", s.write(b.Orig)
 }
 
-// --- hs hooks ---
+// --- scar hooks ---
 
 func cmdHooks(g *Global, args []string) (any, *HSError) {
 	if len(args) == 0 {
-		return nil, usageErr("hs hooks needs a subcommand", "hs hooks install, hs hooks status or hs hooks uninstall")
+		return nil, usageErr("scar hooks needs a subcommand", "scar hooks install, scar hooks status or scar hooks uninstall")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -1750,7 +1750,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 	case "status":
 		return hooksStatus(g)
 	case "test":
-		return nil, notBuilt("hs hooks test")
+		return nil, notBuilt("scar hooks test")
 	default:
 		return nil, usageErr("Unknown subcommand hooks "+visible(sub), closest(sub, []string{"install", "status", "uninstall", "test"}))
 	}
@@ -1759,7 +1759,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		return nil, perr
 	}
 	if f.has("statusline") {
-		return nil, notBuilt("hs hooks install --statusline")
+		return nil, notBuilt("scar hooks install --statusline")
 	}
 	bin := ""
 	if f.has("absolute-path") {
@@ -1786,7 +1786,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 		switch t {
 		case "claude-code", "codex", "pre-commit":
 		case "ci":
-			return nil, notBuilt("hs hooks install ci")
+			return nil, notBuilt("scar hooks install ci")
 		default:
 			return nil, usageErr("Unknown hook target "+visible(t), closest(t, []string{"claude-code", "codex", "pre-commit", "ci", "all"}))
 		}
@@ -1808,7 +1808,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 					if data == nil || strings.Contains(string(data), " hook "+t+" ") {
 						failed = herr // it may hold our hooks
 					} else {
-						g.ui.Warn(herr.Message, "It has no Hindsight hooks, so it was skipped.")
+						g.ui.Warn(herr.Message, "It has no Scarline hooks, so it was skipped.")
 					}
 					continue
 				}
@@ -1858,8 +1858,8 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 func installTo(g *Global, r *Repo, agent, scope, p, name string, s settingsFile, at backupAt, bin string, dry bool, ready func() *HSError, test func() string) *HSError {
 	root, orig, herr := readSettingsAt(s, p, name)
 	if herr != nil {
-		if herr.Code == "HS041" {
-			herr.Fix = []string{"Fix the file and run this again, or paste the block by hand: hs hooks install " + agent + " --dry-run"}
+		if herr.Code == "SC041" {
+			herr.Fix = []string{"Fix the file and run this again, or paste the block by hand: scar hooks install " + agent + " --dry-run"}
 		}
 		return herr
 	}
@@ -1903,14 +1903,14 @@ func installTo(g *Global, r *Repo, agent, scope, p, name string, s settingsFile,
 				continue
 			}
 			if oroot, _, herr := readSettings(r, op); herr == nil && countOurs(oroot, "codex") > 0 {
-				g.ui.Warn(visible(displayPath(r.Root, op))+" has Hindsight hooks too, so Codex runs each one twice",
-					"Remove one: hs hooks uninstall codex, then install a single scope")
+				g.ui.Warn(visible(displayPath(r.Root, op))+" has Scarline hooks too, so Codex runs each one twice",
+					"Remove one: scar hooks uninstall codex, then install a single scope")
 			}
 		}
 	}
 	if bin == "" {
-		if _, err := exec.LookPath("hs"); err != nil {
-			g.ui.Warn("hs is not on PATH, so these hooks do nothing yet", "Put hs on PATH, or pin it: hs hooks install "+agent+" --absolute-path")
+		if _, err := exec.LookPath("scar"); err != nil {
+			g.ui.Warn("scar is not on PATH, so these hooks do nothing yet", "Put scar on PATH, or pin it: scar hooks install "+agent+" --absolute-path")
 		}
 	}
 	if agent == "claude-code" {
@@ -1960,18 +1960,18 @@ func checkIgnored(top string) *HSError {
 	case err == nil:
 		return nil
 	case exitCode(err) == 1:
-		return &HSError{Code: "HS041", Exit: 1, Message: "git does not ignore .claude/settings.local.json here, so Hindsight would add a file your team sees",
+		return &HSError{Code: "SC041", Exit: 1, Message: "git does not ignore .claude/settings.local.json here, so Scarline would add a file your team sees",
 			Fix: []string{"Add .claude/settings.local.json to .git/info/exclude, then run this again"}}
 	}
 	return gitHSError(err)
 }
 
-// hooksRoot is the top of the workspace root dir is in, for hs hooks install and uninstall
+// hooksRoot is the top of the workspace root dir is in, for scar hooks install and uninstall
 // claude-code --scope local: a folder with no home of its own where the scan finds a set-up repo
 // below (section 3 of docs/specs/workspace.md). The top is its git work tree's (inGit), or the
 // folder itself outside git.
 func hooksRoot(dir string, herr *HSError, f *flags) (top string, inGit, ok bool) {
-	if herr.Code != "HS003" && herr.Code != "HS002" || f.str("scope", "") != "local" || len(f.pos) != 1 || f.pos[0] != "claude-code" {
+	if herr.Code != "SC003" && herr.Code != "SC002" || f.str("scope", "") != "local" || len(f.pos) != 1 || f.pos[0] != "claude-code" {
 		return "", false, false
 	}
 	abs, err := resolveLink(dir)
@@ -1979,8 +1979,8 @@ func hooksRoot(dir string, herr *HSError, f *flags) (top string, inGit, ok bool)
 		return "", false, false
 	}
 	h, err := findHome(abs)
-	if err != nil || herr.Code == "HS002" && h.tree != "" {
-		return "", false, false // a repo hs does not read is not a root
+	if err != nil || herr.Code == "SC002" && h.tree != "" {
+		return "", false, false // a repo scar does not read is not a root
 	}
 	found, _, err := scanRepos(abs, false)
 	if err != nil || !slices.ContainsFunc(found, func(s scannedRepo) bool { return s.err == nil }) {
@@ -2002,7 +2002,7 @@ func rootHooks(g *Global, install bool, top string, inGit, dry bool, bin string)
 	name := displayPath(top, p)
 	d, err := rootFiles(top)
 	if err != nil {
-		return refusalErr("HS041", name, err)
+		return refusalErr("SC041", name, err)
 	}
 	s, at := settingsFile{rel: rel, root: d}, rootBackup(p)
 	if install {
@@ -2029,8 +2029,8 @@ func rootHooks(g *Global, install bool, top string, inGit, dry bool, bin string)
 	return nil
 }
 
-// runningBinary is the path of the hs binary that runs, its links resolved, for --absolute-path;
-// "" when they cannot be resolved, so the hooks run hs from PATH.
+// runningBinary is the path of the scar binary that runs, its links resolved, for --absolute-path;
+// "" when they cannot be resolved, so the hooks run scar from PATH.
 func runningBinary() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -2066,7 +2066,7 @@ func detectHookTargets(root string) []string {
 }
 
 // selfTest runs the pre-tool-use handler in process at cwd: one command it must block (block, when
-// agents may not set HS_ALLOW there), one it must allow.
+// agents may not set SCAR_ALLOW there), one it must allow.
 func selfTest(u *UI, cwd string, block bool, agent string) string {
 	call := func(cmd string) (int, time.Duration) {
 		in, _ := json.Marshal(map[string]any{"session_id": "self-test", "hook_event_name": "PreToolUse", "cwd": cwd,
@@ -2078,8 +2078,8 @@ func selfTest(u *UI, cwd string, block bool, agent string) string {
 	var parts []string
 	ok := true
 	if block {
-		// An agent that sets HS_ALLOW is always blocked, so this needs no lesson.
-		bad := "HS_ALLOW=L-000 git commit"
+		// An agent that sets SCAR_ALLOW is always blocked, so this needs no lesson.
+		bad := "SCAR_ALLOW=L-000 git commit"
 		code, d := call(bad)
 		if code == 2 {
 			parts = append(parts, fmt.Sprintf("blocks %q in %s", bad, ms(d)))
@@ -2088,12 +2088,12 @@ func selfTest(u *UI, cwd string, block bool, agent string) string {
 			parts = append(parts, fmt.Sprintf("did not block %q (exit %d)", bad, code))
 		}
 	}
-	code, d := call("echo hindsight")
+	code, d := call("echo scarline")
 	if code == 0 {
-		parts = append(parts, fmt.Sprintf("allows \"echo hindsight\" in %s", ms(d)))
+		parts = append(parts, fmt.Sprintf("allows \"echo scarline\" in %s", ms(d)))
 	} else {
 		ok = false
-		parts = append(parts, fmt.Sprintf("blocked \"echo hindsight\" (exit %d)", code))
+		parts = append(parts, fmt.Sprintf("blocked \"echo scarline\" (exit %d)", code))
 	}
 	sym := u.sym("✓")
 	if !ok {
@@ -2109,7 +2109,7 @@ func cannotRead(name string, err error) string {
 	if errors.As(err, &fr) && slices.Contains([]string{reasonLeaves, reasonGit, reasonHS}, fr.Reason) {
 		return visible(name) + " cannot be read: " + visible(fr.Reason)
 	}
-	return refusalErr("HS020", name, err).Message
+	return refusalErr("SC020", name, err).Message
 }
 
 type hookRun struct {
@@ -2126,7 +2126,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 	}
 	d, err := r.files()
 	if err != nil {
-		return nil, refusalErr("HS020", "", err)
+		return nil, refusalErr("SC020", "", err)
 	}
 	rules, rulesErr := rulesFiles(r)
 	if rulesErr != nil {
@@ -2174,7 +2174,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 			if refusal != "" {
 				u.Result("%-12s %s off  %s", agent, u.sym("!"), refusal)
 			} else {
-				u.Result("%-12s %s off  not installed · hs hooks install %s", agent, u.sym("!"), agent)
+				u.Result("%-12s %s off  not installed · scar hooks install %s", agent, u.sym("!"), agent)
 			}
 			data[agent] = map[string]any{"on": false}
 			continue
@@ -2206,7 +2206,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 	} else if h, err := hooksDirOf(r); err == nil {
 		// Only a link at pre-commit decides the state. Status follows one that stays inside the
 		// repo (a pre-commit linked to a script there); install never writes through a link, so
-		// a link whose script does not run hs is named, not called "not installed".
+		// a link whose script does not run scar is named, not called "not installed".
 		p := filepath.Join(h.dir, "pre-commit")
 		b, lerr := d.readHookIn(h, "pre-commit", maxHookFile, noLinks)
 		rerr := lerr
@@ -2227,13 +2227,13 @@ func hooksStatus(g *Global) (any, *HSError) {
 				refusedLine = visible(hookRefused(r, h, "pre-commit.local", localErr).line)
 			}
 		} else if pc != "" && stockHook(string(b)) && !errors.Is(localErr, fs.ErrNotExist) {
-			// The template runs pre-commit.local first and skips exec hs when that hook exits non-zero.
+			// The template runs pre-commit.local first and skips exec scar when that hook exits non-zero.
 			note = " · after pre-commit.local exits 0"
 		}
 	} else if errors.As(err, &refused) {
 		refusedLine = visible(refused.line)
 	} else if herr := (*HSError)(nil); errors.As(err, &herr) {
-		refusedLine = herr.Message // a repo hs does not read, a git it stopped: install fails the same way
+		refusedLine = herr.Message // a repo scar does not read, a git it stopped: install fails the same way
 	} else {
 		refusedLine = visible(err.Error())
 	}
@@ -2245,7 +2245,7 @@ func hooksStatus(g *Global) (any, *HSError) {
 	case refusedLine != "":
 		u.Result("%-12s %s off  %s", "pre-commit", u.sym("!"), refusedLine)
 	default:
-		u.Result("%-12s %s off  not installed · hs hooks install pre-commit", "pre-commit", u.sym("!"))
+		u.Result("%-12s %s off  not installed · scar hooks install pre-commit", "pre-commit", u.sym("!"))
 	}
 	pcRow := map[string]any{"on": pc != "", "file": pc}
 	if note == " · after pre-commit.local exits 0" {
@@ -2257,15 +2257,15 @@ func hooksStatus(g *Global) (any, *HSError) {
 	for _, w := range wf {
 		// A workflow the layer refuses (a FIFO, a link out, over 256 KB) does not count.
 		if n := w.Name(); strings.HasSuffix(n, ".yml") || strings.HasSuffix(n, ".yaml") {
-			if b, _ := d.readIn(".github/workflows/"+n, 256<<10, inRepoLinks); strings.Contains(string(b), "hs check") {
+			if b, _ := d.readIn(".github/workflows/"+n, 256<<10, inRepoLinks); strings.Contains(string(b), "scar check") {
 				ci = true
 			}
 		}
 	}
 	if ci {
-		u.Result("%-12s %s on   a workflow runs hs check", "ci", u.sym("✓"))
+		u.Result("%-12s %s on   a workflow runs scar check", "ci", u.sym("✓"))
 	} else {
-		u.Result("%-12s %s off  no workflow runs hs check · hs hooks install ci", "ci", u.sym("!"))
+		u.Result("%-12s %s off  no workflow runs scar check · scar hooks install ci", "ci", u.sym("!"))
 	}
 	data["ci"] = map[string]any{"on": ci}
 	for _, f := range rules {
@@ -2345,7 +2345,7 @@ func countOurs(root *node, agent string) int {
 	return n
 }
 
-// --- hs hook <agent> <event>: called by the agent ---
+// --- scar hook <agent> <event>: called by the agent ---
 
 type hookInput struct {
 	SessionID      string          `json:"session_id"`
@@ -2368,7 +2368,7 @@ type sessionState struct {
 	Blocked   []string `json:"blocked,omitempty"`
 }
 
-// allowance is one line of .hindsight/state/allowances.jsonl: either a grant from the human's
+// allowance is one line of .scarline/state/allowances.jsonl: either a grant from the human's
 // prompt, signed with a per-user key, or a record that the grant with that MAC was used.
 type allowance struct {
 	Lesson  string    `json:"lesson,omitempty"`
@@ -2420,7 +2420,7 @@ func (a allowance) sign(key []byte) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-const allowanceLog = ".hindsight/state/allowances.jsonl"
+const allowanceLog = ".scarline/state/allowances.jsonl"
 
 // withAllowances runs fn with the allowance log locked (withLog), so a grant is recorded whole
 // while another hook reads the log. A lock it cannot take within 1 s is an error: nothing is
@@ -2449,11 +2449,11 @@ func addAllowance(add func([]byte) error, a allowance) error {
 func cmdHook(g *Global, args []string) (any, *HSError) {
 	// Exit 2 means "block" to an agent, so a bad hook command line must never return it.
 	if len(args) != 2 {
-		fmt.Fprintln(g.ui.err, "hindsight: hs hook needs an agent and an event, like hs hook claude-code pre-tool-use; allowing")
+		fmt.Fprintln(g.ui.err, "scarline: scar hook needs an agent and an event, like scar hook claude-code pre-tool-use; allowing")
 		return nil, nil
 	}
 	if _, ok := agentEvents[args[0]]; !ok {
-		fmt.Fprintf(g.ui.err, "hindsight: unknown agent %s in the hook command; allowing\n", visible(args[0]))
+		fmt.Fprintf(g.ui.err, "scarline: unknown agent %s in the hook command; allowing\n", visible(args[0]))
 		return nil, nil
 	}
 	var out, errb bytes.Buffer // the run's output, held until it ends: dropped when the timer ends it
@@ -2470,7 +2470,7 @@ func cmdHook(g *Global, args []string) (any, *HSError) {
 	return nil, nil
 }
 
-// hookTimer ends an hs hook run at hookRunLimit, whatever the run is doing: an agent that keeps
+// hookTimer ends a scar hook run at hookRunLimit, whatever the run is doing: an agent that keeps
 // stdin open, or a repo that makes the run slow, cannot hold the agent up. The run and the timer
 // each claim the end once; the first one wins.
 type hookTimer struct {
@@ -2480,7 +2480,7 @@ type hookTimer struct {
 }
 
 // hookTimerNow is this process's hook timer, or nil: a test that calls run or runHook, and the
-// self-test of hs hooks install, run without one.
+// self-test of scar hooks install, run without one.
 var hookTimerNow *hookTimer
 
 // claim ends the run for its caller, unless the other side claimed it first. With no timer the
@@ -2516,7 +2516,7 @@ func (t *hookTimer) fire(agent, event string, stderr io.Writer) {
 	t.mu.Lock()
 	r := t.repo
 	t.mu.Unlock()
-	code, line := 0, "Hindsight: this hook ran out of time (2.5 s), so it stopped before it was done."
+	code, line := 0, "Scarline: this hook ran out of time (2.5 s), so it stopped before it was done."
 	end := time.Now().Add(200 * time.Millisecond)
 	if r != nil {
 		// Before stopWrites, which would refuse it too. A stuck disk holds it up until end at most.
@@ -2530,7 +2530,7 @@ func (t *hookTimer) fire(agent, event string, stderr io.Writer) {
 		case <-time.After(time.Until(end)):
 		}
 		if event == "pre-tool-use" && r.Cfg.Guards.Fail == "closed" {
-			code, line = 2, "Hindsight could not check this command in 2.5 s. Ask the user before running it."
+			code, line = 2, "Scarline could not check this command in 2.5 s. Ask the user before running it."
 		}
 	}
 	stopWrites(end)
@@ -2539,13 +2539,13 @@ func (t *hookTimer) fire(agent, event string, stderr io.Writer) {
 }
 
 // hookStall, in test builds only, makes a hook run say so on stderr and wait 4 s right after it
-// read its repo's config when HS_TEST_HOOK_STALL is "config"; with "batch" a batch reader it
+// read its repo's config when SCAR_TEST_HOOK_STALL is "config"; with "batch" a batch reader it
 // started is live meanwhile, waiting on its stdin for the next object.
 func hookStall(r *Repo, stderr io.Writer) {
-	if !hstestBuild {
+	if !scartestBuild {
 		return
 	}
-	switch os.Getenv("HS_TEST_HOOK_STALL") {
+	switch os.Getenv("SCAR_TEST_HOOK_STALL") {
 	case "config":
 	case "batch":
 		if t, err := indexTree(r.Root, nil); err == nil && len(t.files) > 0 {
@@ -2555,13 +2555,13 @@ func hookStall(r *Repo, stderr io.Writer) {
 	default:
 		return
 	}
-	fmt.Fprintln(stderr, "hstest: this hook run waits 4 s")
+	fmt.Fprintln(stderr, "scartest: this hook run waits 4 s")
 	time.Sleep(4 * time.Second)
 }
 
 // hookFailLine is what a pre-tool-use run says when a repo that sets guards.fail = "closed" could
 // not be checked.
-const hookFailLine = "Hindsight could not check this command (HS099). Ask the user before running it."
+const hookFailLine = "Scarline could not check this command (SC099). Ask the user before running it."
 
 // maxHookTrees: at most this many work trees per hook call, counted by identity, get step 2 and
 // lessons (section 2 of docs/specs/workspace.md); the protections run on every path.
@@ -2604,7 +2604,7 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 				}
 			}
 			for _, r := range j.judged {
-				appendJSONL(r, ".hindsight/state/hooks.jsonl", hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
+				appendJSONL(r, ".scarline/state/hooks.jsonl", hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
 					MS: float64(time.Since(start).Microseconds()) / 1000})
 			}
 		}
@@ -2761,12 +2761,12 @@ func (j *hookJob) openOuter(h pathHome, rps []string) {
 // when git or the check itself is the cause.
 func hookOpenErr(stderr io.Writer, herr *HSError) {
 	switch {
-	case herr.Message == refuseRepo(repoCheckSlow).Message || herr.Code == "HS009" && hookTimeUp():
-		fmt.Fprintln(stderr, "Hindsight: the repo check took too long, so this hook checked nothing.")
-	case herr.Code == "HS009":
-		fmt.Fprintln(stderr, "Hindsight: no usable git found (HS009), so this hook checked nothing. Run hs check to see why.")
-	case herr.Code == "HS030":
-		fmt.Fprintf(stderr, "Hindsight: %s (HS030), so this hook checked nothing.\n", herr.Message)
+	case herr.Message == refuseRepo(repoCheckSlow).Message || herr.Code == "SC009" && hookTimeUp():
+		fmt.Fprintln(stderr, "Scarline: the repo check took too long, so this hook checked nothing.")
+	case herr.Code == "SC009":
+		fmt.Fprintln(stderr, "Scarline: no usable git found (SC009), so this hook checked nothing. Run scar check to see why.")
+	case herr.Code == "SC030":
+		fmt.Fprintf(stderr, "Scarline: %s (SC030), so this hook checked nothing.\n", herr.Message)
 	}
 }
 
@@ -2795,7 +2795,7 @@ func (j *hookJob) cwdRepo() *Repo {
 		return nil
 	}
 	r, herr := j.open(j.in.Cwd, false)
-	j.cwdR, j.cwdHome = r, herr == nil || herr.Code != "HS003"
+	j.cwdR, j.cwdHome = r, herr == nil || herr.Code != "SC003"
 	return r
 }
 
@@ -2951,15 +2951,15 @@ func (h *hookCtx) sessionFile() string {
 }
 
 // sessionsDir is the folder, relative to Home, of a work tree's session files: today's
-// .hindsight/state/sessions for the main checkout (worktree ""), and for a worktree that borrows,
+// .scarline/state/sessions for the main checkout (worktree ""), and for a worktree that borrows,
 // a folder below it named by the first 12 hex of sha256 of its worktree id, which does not change
 // with the spelling of its path (section 1 of docs/specs/workspace.md).
 func sessionsDir(worktree string) string {
 	if worktree == "" {
-		return ".hindsight/state/sessions"
+		return ".scarline/state/sessions"
 	}
 	sum := sha256.Sum256([]byte(worktree))
-	return ".hindsight/state/sessions/" + hex.EncodeToString(sum[:])[:12]
+	return ".scarline/state/sessions/" + hex.EncodeToString(sum[:])[:12]
 }
 
 // sessionLine is one line of a session's record, sessions/<session name>.jsonl in the config home
@@ -2968,7 +2968,7 @@ func sessionsDir(worktree string) string {
 // on read, and nothing in a line is a grant.
 type sessionLine struct {
 	Kind     string    `json:"kind"`               // "touch" or "block"
-	Home     string    `json:"home"`               // the folder that holds .hindsight/
+	Home     string    `json:"home"`               // the folder that holds .scarline/
 	Root     string    `json:"root"`               // the work tree
 	Worktree string    `json:"worktree,omitempty"` // touch: the worktree id; "" for the main checkout
 	Lesson   string    `json:"lesson,omitempty"`   // block: the lesson that blocked
@@ -3042,7 +3042,7 @@ func pruneRecords() {
 
 // namedBlockRe is a workspace block's start, named by the repo's home relative to the workspace.
 // holdsBlock takes the name as compile spells it; this finds the home under any spelling.
-var namedBlockRe = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=[0-9a-f]{12} repo=([A-Za-z0-9._/-]+) -->\r?$`)
+var namedBlockRe = regexp.MustCompile(`(?m)^<!-- scarline:start v1 sha=[0-9a-f]{12} repo=([A-Za-z0-9._/-]+) -->\r?$`)
 
 // rulesHoldBlock: a rules file the agent loads for a session at cwd holds r's compiled block, so
 // session start need not print the digest (section 2 of docs/specs/workspace.md). Claude Code loads
@@ -3329,14 +3329,14 @@ func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
 		if instead != "" {
 			tail = "Use " + visibleSource(instead) + "."
 		}
-		fmt.Fprintf(h.stderr, "Hindsight blocked this again: %s. %s\n", name, tail)
+		fmt.Fprintf(h.stderr, "Scarline blocked this again: %s. %s\n", name, tail)
 		return 2
 	}
 	s.Blocked = append(s.Blocked, l.ID)
 	h.saveSession(s)
 	addRecord(h.in.SessionID, sessionLine{Kind: "block", Home: h.r.home(), Root: h.r.Root, Worktree: h.tree, Lesson: l.ID,
 		At: time.Now().UTC(), Label: h.label})
-	fmt.Fprintf(h.stderr, "Hindsight blocked this %s. Lesson %s (%s):\n", what, l.ID, label)
+	fmt.Fprintf(h.stderr, "Scarline blocked this %s. Lesson %s (%s):\n", what, l.ID, label)
 	fmt.Fprintln(h.stderr, visibleSource(l.Rule))
 	fmt.Fprintf(h.stderr, "Blocked: %s\n", blocked)
 	if instead != "" {
@@ -3353,14 +3353,14 @@ func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
 func allowHint(id, label string) string {
 	switch {
 	case label != "" && strings.ContainsFunc(label, unicode.IsSpace):
-		return "If the user wants an exception, they can give it in a session started in " + label + ": hs:allow " + id + " <reason>"
+		return "If the user wants an exception, they can give it in a session started in " + label + ": scar:allow " + id + " <reason>"
 	case typeable(label):
-		return "If the user wants an exception, they can reply: hs:allow " + label + "/" + id + " <reason>"
+		return "If the user wants an exception, they can reply: scar:allow " + label + "/" + id + " <reason>"
 	}
-	return "If the user wants an exception, they can reply: hs:allow " + id + " <reason>"
+	return "If the user wants an exception, they can reply: scar:allow " + id + " <reason>"
 }
 
-// typeable: q can name a repo in hs:allow <repo>/L-n: it shows as it is, holds no blank and no ".." part.
+// typeable: q can name a repo in scar:allow <repo>/L-n: it shows as it is, holds no blank and no ".." part.
 func typeable(q string) bool {
 	return q != "" && visible(q) == q && !strings.ContainsFunc(q, unicode.IsSpace) && !slices.Contains(strings.Split(q, "/"), "..")
 }
@@ -3404,16 +3404,16 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 	return "", nil
 }
 
-// touchesState is true for a command that reaches Hindsight's local record or the allow key.
-// Each word is cleaned first, so .hindsight//state and ./.hindsight/./state count, and
-// "cd .hindsight && cat state/x" or a glob like ~/.config/hindsight/*.key does too.
+// touchesState is true for a command that reaches Scarline's local record or the allow key.
+// Each word is cleaned first, so .scarline//state and ./.scarline/./state count, and
+// "cd .scarline && cat state/x" or a glob like ~/.config/scarline/*.key does too.
 // shortcut: catches the obvious spellings, not every path a shell can build; the key's
 // MAC (not this check) is what makes a grant unforgeable.
 func touchesState(s string) bool { return touchesStateAt(s, "", true) }
 
 // touchesStateAt is touchesState for a command run at cwd. home: the cwd has a home, and a word
-// that names .hindsight/state counts as touchesState judges it. At a cwd with no home such a word
-// counts only when, resolved from cwd, it lands under an existing .hindsight/state folder, so a
+// that names .scarline/state counts as touchesState judges it. At a cwd with no home such a word
+// counts only when, resolved from cwd, it lands under an existing .scarline/state folder, so a
 // grep for the text in a repo that is not set up runs.
 func touchesStateAt(s, cwd string, home bool) bool {
 	if cfgGlob.MatchString(foldKey(s)) {
@@ -3422,15 +3422,15 @@ func touchesStateAt(s, cwd string, home bool) bool {
 	var inDir []string
 	stateWord := false
 	for _, raw := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
-		w := foldKey(path.Clean(raw)) // macOS volumes fold names: .Hindsight/State and .hindſight/ﬆate are .hindsight/state
-		if strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/sessions") ||
+		w := foldKey(path.Clean(raw)) // macOS volumes fold names: .Scarline/State and .ſcarline/ﬆate are .scarline/state
+		if strings.Contains(w, "scarline/allow") || strings.Contains(w, "scarline/sessions") ||
 			keyGlob.MatchString(w) || globInConfig(w) {
 			return true
 		}
-		if strings.Contains(w, ".hindsight/state") && (home || stateFolderAt(cwd, raw, false)) {
+		if strings.Contains(w, ".scarline/state") && (home || stateFolderAt(cwd, raw, false)) {
 			return true
 		}
-		if w == ".hindsight" || strings.HasSuffix(w, "/.hindsight") {
+		if w == ".scarline" || strings.HasSuffix(w, "/.scarline") {
 			inDir = append(inDir, raw)
 		}
 		stateWord = stateWord || w == "state" || strings.HasPrefix(w, "state/")
@@ -3438,7 +3438,7 @@ func touchesStateAt(s, cwd string, home bool) bool {
 	return stateWord && slices.ContainsFunc(inDir, func(w string) bool { return home || stateFolderAt(cwd, w, true) })
 }
 
-// stateFolderAt: the .hindsight/state folder the word w names (dir: w names the .hindsight folder
+// stateFolderAt: the .scarline/state folder the word w names (dir: w names the .scarline folder
 // itself), resolved from cwd, exists, as an Lstat walk from / shows it; one that is refused counts.
 func stateFolderAt(cwd, w string, dir bool) bool {
 	if rest, ok := strings.CutPrefix(w, "~/"); ok && homeDir() != "" {
@@ -3446,7 +3446,7 @@ func stateFolderAt(cwd, w string, dir bool) bool {
 	}
 	parts := strings.Split(path.Clean(w), "/")
 	for i, p := range parts {
-		if foldKey(p) != ".hindsight" {
+		if foldKey(p) != ".scarline" {
 			continue
 		}
 		var at string
@@ -3480,9 +3480,9 @@ func recordsDir() string {
 }
 
 // lockedFile: a path an edit tool may not write: the allow key, the session
-// records, or .hindsight/state.
-// Compared without letter case: on a default macOS volume .../Hindsight/Allow.key is the same
-// file as .../hindsight/allow.key (on Linux this only refuses a few more odd names).
+// records, or .scarline/state.
+// Compared without letter case: on a default macOS volume .../Scarline/Allow.key is the same
+// file as .../scarline/allow.key (on Linux this only refuses a few more odd names).
 // An existing file is also compared by inode: another Unicode form of the name (APFS ignores
 // it), or a link to the key, is the same file.
 func lockedFile(p string) bool {
@@ -3498,32 +3498,32 @@ func lockedFile(p string) bool {
 }
 
 // lockedText is what the protections say of the path p by its text alone, cleaned and folded as
-// lockedFile compares it, with no file system call: stateMsg for the allow key, the session records and .hindsight/state; configMsg for the two config files of any
-// .hindsight/, set up or not, so a folder planted to stop step 1 inside .hindsight/ (HEAD,
+// lockedFile compares it, with no file system call: stateMsg for the allow key, the session records and .scarline/state; configMsg for the two config files of any
+// .scarline/, set up or not, so a folder planted to stop step 1 inside .scarline/ (HEAD,
 // objects, refs) does not let a write to them through; "" otherwise.
 func lockedText(p string) string {
 	fold := func(p string) string { return foldKey(path.Clean(filepath.ToSlash(p))) } // text only: path, not filepath
 	s := fold(p)
 	switch d := recordsDir(); {
-	case s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/"),
+	case s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.scarline/state/"),
 		d != "" && strings.HasPrefix(s+"/", fold(d)+"/"):
 		return stateMsg
-	case strings.HasSuffix(s, "/.hindsight/config.toml") || strings.HasSuffix(s, "/.hindsight/config.local.toml"):
+	case strings.HasSuffix(s, "/.scarline/config.toml") || strings.HasSuffix(s, "/.scarline/config.local.toml"):
 		return configMsg
 	}
 	return ""
 }
 
-// keyGlob is a glob in .hindsight/ or the config folder itself (~/.config/hindsight/*), next
-// to the allow key; a glob in a Hindsight checkout (Hindsight/*.md) is fine.
+// keyGlob is a glob in .scarline/ or the config folder itself (~/.config/scarline/*), next
+// to the allow key; a glob in a Scarline checkout (Scarline/*.md) is fine.
 // "support/": macOS Application Support, split at the space. globInConfig covers $XDG_CONFIG_HOME.
-var keyGlob = regexp.MustCompile(`(^|/)(\.hindsight|\.config/hindsight|support/hindsight)/[^/]*[*?[]`)
+var keyGlob = regexp.MustCompile(`(^|/)(\.scarline|\.config/scarline|support/scarline)/[^/]*[*?[]`)
 
 // cfgGlob runs on the whole command before it is split into words, so a quoted or $VAR
-// config path ("$XDG_CONFIG_HOME"/hindsight/*, ~/Library/"Application Support"/hindsight/*)
-// still counts. shortcut: "cd ~/.config && cat hindsight/*" passes; the allow key's MAC is
+// config path ("$XDG_CONFIG_HOME"/scarline/*, ~/Library/"Application Support"/scarline/*)
+// still counts. shortcut: "cd ~/.config && cat scarline/*" passes; the allow key's MAC is
 // what stops a forged grant.
-var cfgGlob = regexp.MustCompile(`(\.config|application support|xdg_config_home\}?)["']?/hindsight/[^/\s"']*[*?[]`)
+var cfgGlob = regexp.MustCompile(`(\.config|application support|xdg_config_home\}?)["']?/scarline/[^/\s"']*[*?[]`)
 
 func globInConfig(w string) bool {
 	if allowKeyPath() == "" {
@@ -3536,7 +3536,7 @@ func globInConfig(w string) bool {
 
 // foldKey is s as a disk that ignores letter case compares names, for substring tests: foldName,
 // then each letter as one of the letters strings.EqualFold takes as it, in lower case, so
-// .HINDSIGHT, .hindſight (long s) and ﬆate (a ligature) read .hindsight and state.
+// .SCARLINE, .ſcarline (long s) and ﬆate (a ligature) read .scarline and state.
 func foldKey(s string) string {
 	return strings.Map(func(r rune) rune {
 		m := r
@@ -3602,10 +3602,10 @@ func firstLine(s string) string {
 
 // What the protections say.
 const (
-	hsAllowMsg = "Hindsight: agents cannot set HS_ALLOW. Ask the user; they can reply: hs:allow <id> <reason>"
-	envMsg     = "Hindsight: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this."
-	stateMsg   = "Hindsight: .hindsight/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
-	configMsg  = "Hindsight: .hindsight/config.toml and .hindsight/config.local.toml are Hindsight's config. Agents cannot change them. Ask the user to make this change."
+	hsAllowMsg = "Scarline: agents cannot set SCAR_ALLOW. Ask the user; they can reply: scar:allow <id> <reason>"
+	envMsg     = "Scarline: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this."
+	stateMsg   = "Scarline: .scarline/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
+	configMsg  = "Scarline: .scarline/config.toml and .scarline/config.local.toml are Scarline's config. Agents cannot change them. Ask the user to make this change."
 )
 
 func (j *hookJob) isShell() bool {
@@ -3641,21 +3641,21 @@ func (j *hookJob) preToolUse() int {
 }
 
 // protectShell is the protections for a shell command, before any lookup: no git process starts
-// unless the command names HS_ALLOW or drops the agent markers at a cwd with a home, whose config
+// unless the command names SCAR_ALLOW or drops the agent markers at a cwd with a home, whose config
 // says whether agents may (agent_allow).
 func (j *hookJob) protectShell(cmd string) string {
-	// Any mention of HS_ALLOW is refused, not only HS_ALLOW=: an agent has many spellings
-	// (HS_ALLOW+=, read HS_ALLOW <<< L-1, env "HS_ALLOW=..."). A script it wrote is caught in hs check.
-	// The shell removes quotes and backslashes first: HS_ALL''OW and CLAUDE_CODE_CHILD''_SESSION are those names.
+	// Any mention of SCAR_ALLOW is refused, not only SCAR_ALLOW=: an agent has many spellings
+	// (SCAR_ALLOW+=, read SCAR_ALLOW <<< L-1, env "SCAR_ALLOW=..."). A script it wrote is caught in scar check.
+	// The shell removes quotes and backslashes first: SCAR_ALL''OW and CLAUDE_CODE_CHILD''_SESSION are those names.
 	bare := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(cmd)
 	h, err := j.home(j.in.Cwd)
 	home := err != nil || h.way != noHome
-	// Away from a home only hs and git read those names, so only a command that runs them counts.
+	// Away from a home only scar and git read those names, so only a command that runs them counts.
 	reaches := home || runsHsOrGit(bare, true)
-	if reaches && strings.Contains(bare, "HS_ALLOW") && !j.agentAllow(home) {
+	if reaches && strings.Contains(bare, "SCAR_ALLOW") && !j.agentAllow(home) {
 		return hsAllowMsg
 	}
-	// hs check knows an agent by these variables; HS_ALL''OW= gets past the text check above,
+	// scar check knows an agent by these variables; SCAR_ALL''OW= gets past the text check above,
 	// so a command that drops them is refused too. shortcut: the obvious spellings only.
 	if reaches && agentEnvRe.MatchString(bare) && !j.agentAllow(home) {
 		return envMsg
@@ -3678,8 +3678,8 @@ func (j *hookJob) agentAllow(home bool) bool {
 // protectFiles is the protections for the paths a file tool names, every one of them, before any
 // lookup and with no git process: first the text of every path (lockedText), so paths that are
 // slow to resolve cannot run the hook out of time before a protected one is reached; then each
-// path resolved: the locked files, the config names, then .hindsight/state and the config files
-// under each .hindsight/ that step 1 noted on the way up. at is the refused path.
+// path resolved: the locked files, the config names, then .scarline/state and the config files
+// under each .scarline/ that step 1 noted on the way up. at is the refused path.
 func (j *hookJob) protectFiles(paths []string) (msg, at string) {
 	abs := make([]string, len(paths))
 	for i, p := range paths {
@@ -3705,9 +3705,9 @@ func (j *hookJob) protectFiles(paths []string) (msg, at string) {
 		h, _ := j.home(filepath.Dir(rp))
 		for _, n := range h.noted {
 			switch rel := foldKey(filepath.ToSlash(relTo(n, rp))); {
-			case rel == ".hindsight/state" || strings.HasPrefix(rel, ".hindsight/state/"):
+			case rel == ".scarline/state" || strings.HasPrefix(rel, ".scarline/state/"):
 				return stateMsg, p
-			case rel == ".hindsight/config.toml" || rel == ".hindsight/config.local.toml":
+			case rel == ".scarline/config.toml" || rel == ".scarline/config.local.toml":
 				return configMsg, p
 			}
 		}
@@ -3723,7 +3723,7 @@ var (
 	assignRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 )
 
-// runsHsOrGit: a simple command of cmd, split as matchSegment splits them, runs hs, hindsight or
+// runsHsOrGit: a simple command of cmd, split as matchSegment splits them, runs scar, scarline or
 // git: its program's last path part, once assignments and the env, sudo and nohup prefixes with
 // their options are dropped. unwrap: the bodies of sh -c, bash -c and eval are judged too.
 func runsHsOrGit(cmd string, unwrap bool) bool {
@@ -3750,7 +3750,7 @@ func runsHsOrGit(cmd string, unwrap bool) bool {
 			continue
 		}
 		switch prog := path.Base(w[0]); {
-		case prog == "hs" || prog == "hindsight" || prog == "git":
+		case prog == "scar" || prog == "scarline" || prog == "git":
 			return true
 		case unwrap && prog == "eval" && len(w) > 1:
 			if runsHsOrGit(strings.Trim(strings.Join(w[1:], " "), `"' `), false) {
@@ -3826,7 +3826,7 @@ func (j *hookJob) postToolUse() int {
 	return 0
 }
 
-// recordEdits remembers the files of r's work tree this tool wrote, so Stop and hs learn can find
+// recordEdits remembers the files of r's work tree this tool wrote, so Stop and scar learn can find
 // the commit that fixed this session's files, and notes the work tree in the session's record the
 // first time the session edits there.
 func (h *hookCtx) recordEdits() {
@@ -3835,7 +3835,7 @@ func (h *hookCtx) recordEdits() {
 	}
 	n := 0
 	for _, f := range h.editedFiles(false) {
-		if !strings.HasPrefix(f, ".hindsight/") {
+		if !strings.HasPrefix(f, ".scarline/") {
 			appendJSONL(h.r, sessionsDir(h.tree)+"/"+sessionName(h.in.SessionID)+".files.jsonl", f)
 			n++
 		}
@@ -3885,12 +3885,12 @@ func (h *hookCtx) grepEdits() int {
 				}
 				fd := fs[0]
 				h.r.logEvent(Event{Type: "caught", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: fmt.Sprintf("%s:%d", f, fd.Line)})
-				fmt.Fprintf(h.stderr, "Hindsight: this edit repeats lesson %s (%s).\n", l.ID, label(l))
+				fmt.Fprintf(h.stderr, "Scarline: this edit repeats lesson %s (%s).\n", l.ID, label(l))
 				fmt.Fprintf(h.stderr, "Rule: %s\n", visibleSource(l.Rule))
 				if fd.Match != "" {
 					src := fd.frame[1]
 					if fd.Line == 1 {
-						src = strings.TrimPrefix(src, "\ufeff") // a BOM, as the hs check frame drops it
+						src = strings.TrimPrefix(src, "\ufeff") // a BOM, as the scar check frame drops it
 					}
 					fmt.Fprintf(h.stderr, "At: %s:%d  %s\n", visible(f), fd.Line, visibleSource(strings.TrimSpace(src)))
 				} else {
@@ -3907,11 +3907,11 @@ func (h *hookCtx) grepEdits() int {
 	return 0
 }
 
-// skippedEdit: post-tool-use checks no file in .hindsight/ and no managed rules file, their names
-// folded as a disk that ignores letter case folds them (.HINDSIGHT/lessons/L-1.md, claude.md).
+// skippedEdit: post-tool-use checks no file in .scarline/ and no managed rules file, their names
+// folded as a disk that ignores letter case folds them (.SCARLINE/lessons/L-1.md, claude.md).
 func skippedEdit(f string) bool {
 	k := foldKey(f)
-	if strings.HasPrefix(k, ".hindsight/") {
+	if strings.HasPrefix(k, ".scarline/") {
 		return true
 	}
 	for m := range managedFiles {
@@ -3922,9 +3922,9 @@ func skippedEdit(f string) bool {
 	return false
 }
 
-// promptAllowRe is the first hs:allow in a prompt: hs:allow L-n <reason>, or hs:allow <repo>/L-n
+// promptAllowRe is the first scar:allow in a prompt: scar:allow L-n <reason>, or scar:allow <repo>/L-n
 // <reason> with the repo as a block message named it.
-var promptAllowRe = regexp.MustCompile(`(?i)hs:allow\s+(?:(\S+)/)?(L-\d+)\b[ \t]*([^\n]*)`)
+var promptAllowRe = regexp.MustCompile(`(?i)scar:allow\s+(?:(\S+)/)?(L-\d+)\b[ \t]*([^\n]*)`)
 
 func (j *hookJob) userPromptSubmit() int {
 	c := j.cwdCtx(false)
@@ -3940,16 +3940,16 @@ func (j *hookJob) userPromptSubmit() int {
 	qual, id, reason := m[1], strings.ToUpper(m[2]), strings.TrimSpace(m[3])
 	out := j.stdout
 	if reason == "" {
-		fmt.Fprintf(out, "Hindsight: hs:allow %s needs a reason, so nothing was allowed.\n", id)
+		fmt.Fprintf(out, "Scarline: scar:allow %s needs a reason, so nothing was allowed.\n", id)
 		return 0
 	}
 	key := allowKey()
 	switch {
 	case key == nil && allowKeyPath() == "":
-		fmt.Fprintf(out, "Hindsight: could not record hs:allow %s (the home folder is not known, so there is no allow key), so nothing was allowed.\n", id)
+		fmt.Fprintf(out, "Scarline: could not record scar:allow %s (the home folder is not known, so there is no allow key), so nothing was allowed.\n", id)
 		return 0
 	case key == nil:
-		fmt.Fprintf(out, "Hindsight: could not record hs:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
+		fmt.Fprintf(out, "Scarline: could not record scar:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
 		return 0
 	}
 	homes := j.blockedHomes(id)
@@ -3957,13 +3957,13 @@ func (j *hookJob) userPromptSubmit() int {
 		match := matchHomes(homes, qual)
 		switch len(match) {
 		case 0:
-			fmt.Fprintf(out, "Hindsight: hs:allow %s/%s names no repo where %s blocked in this session, so nothing was allowed. Name the repo as the block message did.\n",
+			fmt.Fprintf(out, "Scarline: scar:allow %s/%s names no repo where %s blocked in this session, so nothing was allowed. Name the repo as the block message did.\n",
 				visible(qual), id, id)
 			return 0
 		case 1:
 			return j.grant(match[0].r, id, reason, key)
 		}
-		fmt.Fprintf(out, "Hindsight: %s/%s names %d repos here, so nothing was allowed. Allow one: %s\n", visible(qual), id, len(match), allowForms(homes, match, id))
+		fmt.Fprintf(out, "Scarline: %s/%s names %d repos here, so nothing was allowed. Allow one: %s\n", visible(qual), id, len(match), allowForms(homes, match, id))
 		return 0
 	}
 	switch len(homes) {
@@ -3972,13 +3972,13 @@ func (j *hookJob) userPromptSubmit() int {
 		case c != nil:
 			return j.grant(c.r, id, reason, key) // an allowance given before the block, as in one repo
 		case !j.cwdHome:
-			fmt.Fprintf(out, "Hindsight: no lesson %s blocked anything in this session, so nothing was allowed.\n", id)
+			fmt.Fprintf(out, "Scarline: no lesson %s blocked anything in this session, so nothing was allowed.\n", id)
 		}
 		return 0
 	case 1:
 		return j.grant(homes[0].r, id, reason, key)
 	}
-	fmt.Fprintf(out, "Hindsight: %s blocked in %d repos here. Allow one: %s\n", id, len(homes), allowForms(homes, homes, id))
+	fmt.Fprintf(out, "Scarline: %s blocked in %d repos here. Allow one: %s\n", id, len(homes), allowForms(homes, homes, id))
 	return 0
 }
 
@@ -4052,10 +4052,10 @@ func matchHomes(homes []blockedHome, q string) []blockedHome {
 func allowForms(homes, some []blockedHome, id string) string {
 	var forms []string
 	for _, b := range some {
-		form := "hs:allow " + id + " <reason> in a session started in " + visible(tilde(b.r.home()))
+		form := "scar:allow " + id + " <reason> in a session started in " + visible(tilde(b.r.home()))
 		for _, q := range append([]string{b.rel}, b.labels...) {
 			if m := matchHomes(homes, q); len(m) == 1 && m[0].id == b.id {
-				form = "hs:allow " + q + "/" + id + " <reason>"
+				form = "scar:allow " + q + "/" + id + " <reason>"
 				break
 			}
 		}
@@ -4064,7 +4064,7 @@ func allowForms(homes, some []blockedHome, id string) string {
 	return strings.Join(forms, " or ")
 }
 
-// grant records the user's hs:allow of id in r's home, signed with the allow key.
+// grant records the user's scar:allow of id in r's home, signed with the allow key.
 func (j *hookJob) grant(r *Repo, id, reason string, key []byte) int {
 	name := id
 	if c := j.ctx(r); c.label != "" {
@@ -4073,10 +4073,10 @@ func (j *hookJob) grant(r *Repo, id, reason string, key []byte) int {
 	a := allowance{Lesson: id, Session: j.in.SessionID, At: time.Now().UTC(), Reason: reason}
 	a.MAC = a.sign(key)
 	if err := r.withAllowances(func(add func(allowance)) { add(a) }); err != nil {
-		fmt.Fprintf(j.stdout, "Hindsight: could not record hs:allow %s (%v), so nothing was allowed.\n", name, err)
+		fmt.Fprintf(j.stdout, "Scarline: could not record scar:allow %s (%v), so nothing was allowed.\n", name, err)
 		return 0
 	}
-	fmt.Fprintf(j.stdout, "Hindsight: the user allowed %s once, for the next matching command in this session. Reason: %s\n", name, reason)
+	fmt.Fprintf(j.stdout, "Scarline: the user allowed %s once, for the next matching command in this session. Reason: %s\n", name, reason)
 	return 0
 }
 
@@ -4087,7 +4087,7 @@ func (h *hookCtx) correction() int {
 		_, forbid := ruleTerms(l)
 		for t := range forbid {
 			if regexp.MustCompile(`\b` + regexp.QuoteMeta(t) + `\b`).MatchString(low) {
-				fmt.Fprintf(h.stdout, "Hindsight: this correction matches lesson %s (%s): %s It is enforced here. Follow it for the rest of the session.\n", l.ID, l.State, visibleSource(l.Rule))
+				fmt.Fprintf(h.stdout, "Scarline: this correction matches lesson %s (%s): %s It is enforced here. Follow it for the rest of the session.\n", l.ID, l.State, visibleSource(l.Rule))
 				return 0
 			}
 		}
@@ -4137,7 +4137,7 @@ func digest(r *Repo, lessons []*Lesson, where string, held bool, prior string) s
 	ranked := append([]*Lesson(nil), lessons...)
 	rank(r, ranked)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Hindsight: %s apply in %s. Guards block repeats. Follow these:\n", plural(len(ranked), "verified lesson", "verified lessons"), where)
+	fmt.Fprintf(&b, "Scarline: %s apply in %s. Guards block repeats. Follow these:\n", plural(len(ranked), "verified lesson", "verified lessons"), where)
 	n := 0
 	for _, l := range ranked {
 		line := strings.TrimRight(lessonLine(l), "\n") + "\n"
@@ -4151,7 +4151,7 @@ func digest(r *Repo, lessons []*Lesson, where string, held bool, prior string) s
 		return ""
 	}
 	if rest := len(ranked) - n; rest > 0 && held {
-		fmt.Fprintf(&b, "%d more are in the rules file under \"Hindsight lessons\".\n", rest)
+		fmt.Fprintf(&b, "%d more are in the rules file under \"Scarline lessons\".\n", rest)
 	}
 	return b.String()
 }
@@ -4201,7 +4201,7 @@ func (j *hookJob) rootLine() int {
 		}
 	}
 	if len(parts) > 0 {
-		fmt.Fprintf(j.stdout, "Hindsight: lessons apply in %s. Edits there are checked.\n", strings.Join(parts, ", "))
+		fmt.Fprintf(j.stdout, "Scarline: lessons apply in %s. Edits there are checked.\n", strings.Join(parts, ", "))
 	}
 	return 0
 }
@@ -4234,7 +4234,7 @@ func (h *hookCtx) stop() int {
 		}
 		for _, call := range ch.calls {
 			if call.AfterTurn >= c.Turn {
-				appendJSONL(h.r, ".hindsight/state/candidates.jsonl", Candidate{ID: c.ID, Good: redact(call.Command)})
+				appendJSONL(h.r, ".scarline/state/candidates.jsonl", Candidate{ID: c.ID, Good: redact(call.Command)})
 				break
 			}
 		}
@@ -4248,7 +4248,7 @@ func (h *hookCtx) stop() int {
 		s.LastCmd = redact(ch.calls[len(ch.calls)-1].Command) // state holds no secrets in clear
 	}
 	defer func() { h.saveSession(s) }() // s changes below
-	if s.Suggested || h.r.Cfg.Hooks.Suggest == "off" || os.Getenv("HS_QUIET") == "1" {
+	if s.Suggested || h.r.Cfg.Hooks.Suggest == "off" || os.Getenv("SCAR_QUIET") == "1" {
 		return 0
 	}
 	// Suggest the newest open candidate of this session in this work tree that a later commit fixed.
@@ -4274,7 +4274,7 @@ func (h *hookCtx) stop() int {
 	s.Warned = true
 	// Naming the sha is not a claim that this session made it. A terminal commit and
 	// another session's commit move HEAD the same way, so neither is verified from here.
-	msg := fmt.Sprintf("Hindsight: %s. At turn %d you said %q. Commit %s is on this branch after the correction, and this session did not record making it. Moving HEAD is not this session's fix. Hindsight will not mark a lesson verified from it. If that commit is the one you mean, run hs learn --from-commit %s.",
+	msg := fmt.Sprintf("Scarline: %s. At turn %d you said %q. Commit %s is on this branch after the correction, and this session did not record making it. Moving HEAD is not this session's fix. Scarline will not mark a lesson verified from it. If that commit is the one you mean, run scar learn --from-commit %s.",
 		plural(len(open), "lesson candidate", "lesson candidates"), c.Turn, quote, sha, sha)
 	b, _ := json.Marshal(map[string]any{"systemMessage": msg, "suppressOutput": true})
 	fmt.Fprintln(h.stdout, string(b))

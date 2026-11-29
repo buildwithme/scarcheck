@@ -6,10 +6,10 @@ import (
 	"strings"
 )
 
-// --- hs status ---
+// --- scar status ---
 
 // cmdStatus is one offline screen: lessons by state, catches, rules files and hooks. It reads
-// what hs lessons, hs compile --check and hs hooks status read, through them, and writes nothing.
+// what scar lessons, scar compile --check and scar hooks status read, through them, and writes nothing.
 // With -q only the items that need you print, and nothing when there are none.
 func cmdStatus(g *Global, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{})
@@ -17,7 +17,7 @@ func cmdStatus(g *Global, args []string) (any, *HSError) {
 		return nil, perr
 	}
 	if len(f.pos) > 0 {
-		return nil, usageErr("hs status takes no arguments", "")
+		return nil, usageErr("scar status takes no arguments", "")
 	}
 	r, herr := openRepo(g.dir)
 	if herr != nil {
@@ -38,11 +38,11 @@ func cmdStatus(g *Global, args []string) (any, *HSError) {
 		counts[l.State]++
 		switch l.State {
 		case "conflict":
-			needs = append(needs, l.ID+" conflicts · hs lessons show "+l.ID)
+			needs = append(needs, l.ID+" conflicts · scar lessons show "+l.ID)
 		case "failing":
-			needs = append(needs, l.ID+" fails its check · hs lessons show "+l.ID)
+			needs = append(needs, l.ID+" fails its check · scar lessons show "+l.ID)
 		case "stale":
-			needs = append(needs, l.ID+" is stale · hs lessons verify "+l.ID)
+			needs = append(needs, l.ID+" is stale · scar lessons verify "+l.ID)
 		}
 	}
 	apply := len(ls) - counts["archived"]
@@ -71,8 +71,8 @@ func cmdStatus(g *Global, args []string) (any, *HSError) {
 		if cerr := runCompile(silent, r, compileOpts{check: true}); cerr == nil {
 			rules = u.sym("✓") + " " + n + " up to date"
 		} else if cerr.Code == "" && cerr.Exit == 1 {
-			rules, rulesState = u.sym("!")+" "+n+", not all up to date · hs compile --check", "stale"
-			needs = append(needs, "rules files are out of date · hs compile")
+			rules, rulesState = u.sym("!")+" "+n+", not all up to date · scar compile --check", "stale"
+			needs = append(needs, "rules files are out of date · scar compile")
 		} else {
 			rules, rulesState = u.sym("!")+" cannot check: "+cerr.Message, "error"
 		}

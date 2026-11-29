@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// R6-S3: an emoji (ZWJ) in a commit subject does not block hs learn when --rule is given;
+// R6-S3: an emoji (ZWJ) in a commit subject does not block scar learn when --rule is given;
 // a rule made from such a subject says to pass --rule.
 func TestLearnZWJSubject(t *testing.T) {
 	tr := newTestRepo(t)
@@ -22,17 +22,17 @@ func TestLearnZWJSubject(t *testing.T) {
 	if !strings.Contains(errb, "pass --rule") {
 		t.Fatal(errb)
 	}
-	// exit 1: the check does not verify (HS010), so it is saved as a draft; it got past the
+	// exit 1: the check does not verify (SC010), so it is saved as a draft; it got past the
 	// hidden-character check, which exits 2
 	out, errb := tr.hs(1, "learn", "--from-commit", "HEAD", "--rule", "Use pnpm", "--check", "file-absent:x.lock", "--yes")
-	if strings.Contains(out+errb, "hidden character") || !strings.Contains(errb, "HS010") {
+	if strings.Contains(out+errb, "hidden character") || !strings.Contains(errb, "SC010") {
 		t.Fatal(errb)
 	}
 }
 
-// R6-N2/N3: a glob deeper than hindsight/ is fine; a hard link to the allow key is the key.
+// R6-N2/N3: a glob deeper than scarline/ is fine; a hard link to the allow key is the key.
 func TestKeyGlobAndKeyLink(t *testing.T) {
-	if touchesState("ls /x/Hindsight/cli/*.go") || !touchesState("cat ~/.config/hindsight/*") {
+	if touchesState("ls /x/Scarline/cli/*.go") || !touchesState("cat ~/.config/scarline/*") {
 		t.Fatal("keyGlob")
 	}
 	tr := newTestRepo(t)

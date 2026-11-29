@@ -1,6 +1,6 @@
 package main
 
-// The rest of checks 4, 10 and 14 of docs/specs/hands-off-p1c-no-checkout.md, through the real hs commands.
+// The rest of checks 4, 10 and 14 of docs/specs/hands-off-p1c-no-checkout.md, through the real scar commands.
 
 import (
 	"bufio"
@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-// e2eRepo is a repo set up for hs, a.txt bad in one commit and good in its fix, with a TMPDIR of its own.
+// e2eRepo is a repo set up for scar, a.txt bad in one commit and good in its fix, with a TMPDIR of its own.
 type e2eRepo struct {
 	*testRepo
 	fix   string // the fix commit
@@ -34,11 +34,11 @@ func newE2ERepo(t *testing.T, timeoutMS int, files map[string]string) *e2eRepo {
 	t.Helper()
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	cfg := tr.read(".hindsight/config.toml")
+	cfg := tr.read(".scarline/config.toml")
 	if !strings.Contains(cfg, "timeout_ms = 3000") {
-		t.Fatalf("the config hs init wrote has no timeout_ms = 3000:\n%s", cfg)
+		t.Fatalf("the config scar init wrote has no timeout_ms = 3000:\n%s", cfg)
 	}
-	tr.write(".hindsight/config.toml", strings.Replace(cfg, "timeout_ms = 3000", "timeout_ms = "+strconv.Itoa(timeoutMS), 1))
+	tr.write(".scarline/config.toml", strings.Replace(cfg, "timeout_ms = 3000", "timeout_ms = "+strconv.Itoa(timeoutMS), 1))
 	for name, s := range files {
 		tr.write(name, s)
 	}
@@ -53,13 +53,13 @@ func newE2ERepo(t *testing.T, timeoutMS int, files map[string]string) *e2eRepo {
 	return r
 }
 
-// learn is hs learn of the fix with one command check.
+// learn is scar learn of the fix with one command check.
 func (r *e2eRepo) learn(command string) []string {
 	return []string{"learn", "--from-commit", r.fix, "--rule", "A is good.", "--yes", "--check", "command:" + command}
 }
 
-// trust trusts lesson id's command checks as a person does since hs learn --yes stopped recording
-// them (section 10 of docs/specs/workspace.md): hs lessons verify outside an agent, the trust
+// trust trusts lesson id's command checks as a person does since scar learn --yes stopped recording
+// them (section 10 of docs/specs/workspace.md): scar lessons verify outside an agent, the trust
 // question's terminal answering yes.
 func (r *e2eRepo) trust(t *testing.T, id string) {
 	t.Helper()
@@ -67,15 +67,15 @@ func (r *e2eRepo) trust(t *testing.T, id string) {
 	defer func() { trustTTY = nil }()
 	var out strings.Builder
 	if code := run([]string{"-C", r.root, "lessons", "verify", id}, &out, &out); code != 0 || strings.Contains(out.String(), "not trusted on this machine") {
-		t.Fatalf("hs lessons verify %s with a yes: exit %d, its command not trusted:\n%s", id, code, out.String())
+		t.Fatalf("scar lessons verify %s with a yes: exit %d, its command not trusted:\n%s", id, code, out.String())
 	}
 }
 
-// state is every path under .hindsight with its bytes: what a saved draft or lesson changes.
+// state is every path under .scarline with its bytes: what a saved draft or lesson changes.
 func (r *e2eRepo) state(t *testing.T) map[string]string {
 	t.Helper()
 	st := map[string]string{}
-	err := filepath.WalkDir(filepath.Join(r.root, ".hindsight"), func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(r.root, ".scarline"), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			st[p] = "folder"
 			return err
@@ -104,7 +104,7 @@ func (r *e2eRepo) realFills(t *testing.T) string {
 func (r *e2eRepo) inFill(t *testing.T, p string) {
 	t.Helper()
 	tmp := filepath.Dir(p)
-	if filepath.Base(p) != "wt" || !strings.HasPrefix(filepath.Base(tmp), "hs-verify-") || filepath.Dir(tmp) != r.realFills(t) {
+	if filepath.Base(p) != "wt" || !strings.HasPrefix(filepath.Base(tmp), "scar-verify-") || filepath.Dir(tmp) != r.realFills(t) {
 		t.Errorf("the command ran in %q, not in a fill in %q", p, r.realFills(t))
 	}
 }
@@ -120,8 +120,8 @@ func TestFillEndToEndLeavesNoFill(t *testing.T) {
 		says            string
 	}{
 		{"passes", `test "$(cat a.txt)" = good`, 3000, 0, 3, "L-001 verified"},
-		{"fails before the fix", "true", 3000, 1, 1, "HS010"},
-		{"fails after the fix", "false", 3000, 1, 2, "HS011"},
+		{"fails before the fix", "true", 3000, 1, 1, "SC010"},
+		{"fails after the fix", "false", 3000, 1, 2, "SC011"},
 		{"times out", "echo $$ > PGID; sleep 300", 1000, 1, 1, "ran past its 1.0s timeout"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -130,7 +130,7 @@ func TestFillEndToEndLeavesNoFill(t *testing.T) {
 			command := "pwd -P >> '" + r.out + "/pwd'; " + strings.ReplaceAll(c.command, "PGID", "'"+pgid+"'")
 			so, se := r.hs(c.code, r.learn(command)...)
 			if !strings.Contains(so+se, c.says) {
-				t.Errorf("hs learn does not say %q:\n%s%s", c.says, so, se)
+				t.Errorf("scar learn does not say %q:\n%s%s", c.says, so, se)
 			}
 			pwds := lines(readOut(t, r.out+"/pwd"))
 			if len(pwds) != c.runs {
@@ -158,12 +158,12 @@ func TestFillEndToEndLeavesNoFill(t *testing.T) {
 	}
 }
 
-// --- 10: signals through hs, the test binary re-run into main as a child ---
+// --- 10: signals through scar, the test binary re-run into main as a child ---
 
-// e2eChild is hs itself: this test binary re-run into main, with the seam that HS_E2E_SEAM names.
+// e2eChild is scar itself: this test binary re-run into main, with the seam that SCAR_E2E_SEAM names.
 func e2eChild() {
-	out := os.Getenv("HS_E2E_OUT")
-	switch seam := os.Getenv("HS_E2E_SEAM"); seam {
+	out := os.Getenv("SCAR_E2E_OUT")
+	switch seam := os.Getenv("SCAR_E2E_SEAM"); seam {
 	case "writes", "probe": // the first fill holds between its first and second file, or at its first probe step
 		where, at := "writeFile", 2
 		if seam == "probe" {
@@ -189,7 +189,7 @@ func e2eChild() {
 			}
 			return freeSpace(d)
 		}
-	case "list", "read", "flag": // at commitTree's git or the reader's: Ctrl-C kills it and hs's copy comes 300 ms later, or the cancel flag is set with no signal
+	case "list", "read", "flag": // at commitTree's git or the reader's: Ctrl-C kills it and scar's copy comes 300 ms later, or the cancel flag is set with no signal
 		hit, want := false, "ls-tree"
 		if seam == "read" {
 			want = "cat-file"
@@ -203,7 +203,7 @@ func e2eChild() {
 				cancelReg.Lock()
 				cancelReg.on = true
 				cancelReg.Unlock()
-				go func() { // no handler runs, so hs still there after a second is hs blocked
+				go func() { // no handler runs, so scar still there after a second is scar blocked
 					time.Sleep(time.Second)
 					os.Exit(0)
 				}()
@@ -215,7 +215,7 @@ func e2eChild() {
 				syscall.Kill(os.Getpid(), syscall.SIGINT)
 			}()
 		}
-	case "tick": // hs writes nothing while a command runs; the ticks stand for its next line, so the SIGPIPE comes mid-command
+	case "tick": // scar writes nothing while a command runs; the ticks stand for its next line, so the SIGPIPE comes mid-command
 		go func() {
 			for !fileExists(out + "/pgid") {
 				time.Sleep(10 * time.Millisecond)
@@ -227,10 +227,10 @@ func e2eChild() {
 		}()
 	}
 	var args []string
-	if err := json.Unmarshal([]byte(os.Getenv("HS_E2E_ARGS")), &args); err != nil {
+	if err := json.Unmarshal([]byte(os.Getenv("SCAR_E2E_ARGS")), &args); err != nil {
 		panic(err)
 	}
-	os.Args = append([]string{"hs"}, args...)
+	os.Args = append([]string{"scar"}, args...)
 	main()
 }
 
@@ -259,7 +259,7 @@ func calledFrom(name string) bool {
 	}
 }
 
-// child is hs in r with args, the seam named, and TMPDIR the repo's.
+// child is scar in r with args, the seam named, and TMPDIR the repo's.
 func (r *e2eRepo) child(t *testing.T, seam string, args ...string) *exec.Cmd {
 	t.Helper()
 	exe, err := os.Executable()
@@ -271,7 +271,7 @@ func (r *e2eRepo) child(t *testing.T, seam string, args ...string) *exec.Cmd {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestFillEndToEndSignals$")
-	cmd.Env = append(os.Environ(), "HS_E2E_CHILD=1", "HS_E2E_SEAM="+seam, "HS_E2E_OUT="+r.out, "HS_E2E_ARGS="+string(a))
+	cmd.Env = append(os.Environ(), "SCAR_E2E_CHILD=1", "SCAR_E2E_SEAM="+seam, "SCAR_E2E_OUT="+r.out, "SCAR_E2E_ARGS="+string(a))
 	return cmd
 }
 
@@ -316,19 +316,19 @@ func e2eExit(t *testing.T, cmd *exec.Cmd, ended <-chan struct{}) int {
 	case <-time.After(2 * time.Minute):
 		cmd.Process.Kill()
 		<-ended
-		t.Error("hs did not end within 2 minutes of the signal")
+		t.Error("scar did not end within 2 minutes of the signal")
 	}
 	return cmd.ProcessState.ExitCode()
 }
 
-// cancelledRun checks what a cancel leaves: exit 130, the command's group gone, no fill, nothing saved, and after hs's own lines only the cancel's.
+// cancelledRun checks what a cancel leaves: exit 130, the command's group gone, no fill, nothing saved, and after scar's own lines only the cancel's.
 func (r *e2eRepo) cancelledRun(t *testing.T, code int, output string, before map[string]string, pgid int) {
 	t.Helper()
 	if code != 130 {
 		t.Errorf("exit %d, want 130:\n%s", code, output)
 	}
-	if output != "" && (!strings.HasSuffix(output, "\nCancelled. Nothing was written.\n") || strings.Contains(output, "HS0") || strings.Contains(output, "Saved")) {
-		t.Errorf("want hs's own lines, then only the cancel line:\n%s", output)
+	if output != "" && (!strings.HasSuffix(output, "\nCancelled. Nothing was written.\n") || strings.Contains(output, "SC0") || strings.Contains(output, "Saved")) {
+		t.Errorf("want scar's own lines, then only the cancel line:\n%s", output)
 	}
 	if pgid != 0 {
 		// the command loops for ever, so a group still there after 5 s outlived the cancel
@@ -344,13 +344,13 @@ func (r *e2eRepo) cancelledRun(t *testing.T, code int, output string, before map
 		t.Errorf("the cancel left %v", left)
 	}
 	if after := r.state(t); !maps.Equal(before, after) {
-		t.Errorf("the cancel saved something under .hindsight:\nbefore %q\nafter  %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+		t.Errorf("the cancel saved something under .scarline:\nbefore %q\nafter  %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
 	}
 }
 
 // Check 10: signals mid-command, in the writes, in the probe and between replays: exit 130, group and fill gone, nothing saved.
 func TestFillEndToEndSignals(t *testing.T) {
-	if os.Getenv("HS_E2E_CHILD") == "1" {
+	if os.Getenv("SCAR_E2E_CHILD") == "1" {
 		e2eChild()
 		return
 	}
@@ -411,9 +411,9 @@ func TestFillEndToEndSignals(t *testing.T) {
 		})
 	}
 
-	// A grep replay: the git that lists the commit, or the one that reads its files, dies of the Ctrl-C before hs's handler sets the flag, so no draft may be saved.
+	// A grep replay: the git that lists the commit, or the one that reads its files, dies of the Ctrl-C before scar's handler sets the flag, so no draft may be saved.
 	for _, seam := range []string{"list", "read"} {
-		t.Run("SIGINT kills the "+seam+" before hs sees it", func(t *testing.T) {
+		t.Run("SIGINT kills the "+seam+" before scar sees it", func(t *testing.T) {
 			r := newE2ERepo(t, 3000, nil)
 			before := r.state(t)
 			cmd := r.child(t, seam, "learn", "--from-commit", r.fix, "--rule", "No bad.", "--yes", "--check", "grep:bad")
@@ -423,7 +423,7 @@ func TestFillEndToEndSignals(t *testing.T) {
 			r.cancelledRun(t, e2eExit(t, cmd, ended), output.String(), before, 0)
 		})
 	}
-	// A cancel that came before a failed replay's draft is saved: hs blocks there, for the handler to exit 130.
+	// A cancel that came before a failed replay's draft is saved: scar blocks there, for the handler to exit 130.
 	t.Run("cancelled before the draft is saved", func(t *testing.T) {
 		r := newE2ERepo(t, 3000, nil)
 		before := r.state(t)
@@ -432,8 +432,8 @@ func TestFillEndToEndSignals(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = &output, &output
 		ended := e2eStart(t, cmd)
 		code := e2eExit(t, cmd, ended)
-		if code != 0 || !strings.Contains(output.String(), "check passes, but it must fail here") || strings.Contains(output.String(), "HS010") {
-			t.Errorf("exit %d, want the replay done and hs held after it (0):\n%s", code, output.String())
+		if code != 0 || !strings.Contains(output.String(), "check passes, but it must fail here") || strings.Contains(output.String(), "SC010") {
+			t.Errorf("exit %d, want the replay done and scar held after it (0):\n%s", code, output.String())
 		}
 		if after := r.state(t); !maps.Equal(before, after) {
 			t.Errorf("a draft was saved after the cancel:\nbefore %q\nafter  %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
@@ -461,7 +461,7 @@ func TestFillEndToEndSignals(t *testing.T) {
 		// this test is head -1: it reads one line, and leaves once the command runs
 		first, err := bufio.NewReader(pr).ReadString('\n')
 		if !strings.Contains(first, "Fix") {
-			t.Errorf("hs's first line is %q (%v)", first, err)
+			t.Errorf("scar's first line is %q (%v)", first, err)
 		}
 		got, ok := e2eWait(r.out+"/pgid", ended)
 		pr.Close()
@@ -522,7 +522,7 @@ func TestFillEndToEndWalkFindsTheRepoInAnotherCase(t *testing.T) {
 	r.fills = typed
 	command := "pwd -P >> '" + r.out + "/pwd'; exit 1"
 	_, se := r.hs(1, r.learn(command)...)
-	if ran := lines(readOut(t, r.out+"/pwd")); !strings.Contains(se, "HS011") || len(ran) != 2 {
+	if ran := lines(readOut(t, r.out+"/pwd")); !strings.Contains(se, "SC011") || len(ran) != 2 {
 		t.Fatalf("positive control: before outer is a repo, the command did not run before and after the fix (%q):\n%s", ran, se)
 	}
 	if out, err := exec.Command("git", "-C", outer, "init", "-q").CombinedOutput(); err != nil {
@@ -533,9 +533,9 @@ func TestFillEndToEndWalkFindsTheRepoInAnotherCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, se = r.hs(1, r.learn(command)...)
-	if !strings.Contains(se, "HS015") || !strings.Contains(se, "the temp folder is inside a repository: "+visible(real)) ||
+	if !strings.Contains(se, "SC015") || !strings.Contains(se, "the temp folder is inside a repository: "+visible(real)) ||
 		!strings.Contains(se, "Set TMPDIR to a folder outside any repository") {
-		t.Errorf("TMPDIR %s inside the repo %s: want HS015 naming the repo as on disk:\n%s", typed, real, se)
+		t.Errorf("TMPDIR %s inside the repo %s: want SC015 naming the repo as on disk:\n%s", typed, real, se)
 	}
 	if ran := lines(readOut(t, r.out+"/pwd")); len(ran) != 2 {
 		t.Errorf("the command ran in %q, want only the 2 replays before outer was a repo", ran)
@@ -545,7 +545,7 @@ func TestFillEndToEndWalkFindsTheRepoInAnotherCase(t *testing.T) {
 	}
 }
 
-// --- 8 and 12 through hs: a relative TMPDIR, the deadline at each step, the size caps ---
+// --- 8 and 12 through scar: a relative TMPDIR, the deadline at each step, the size caps ---
 
 // A relative TMPDIR: the command's GIT_CEILING_DIRECTORIES holds the fill and its parent as absolute real paths.
 func TestFillEndToEndRelativeTMPDIR(t *testing.T) {
@@ -577,7 +577,7 @@ func TestFillEndToEndRelativeTMPDIR(t *testing.T) {
 	}
 }
 
-// The deadline at any step k of a replay's fill: HS015 with its Fix, nothing done or made after k, no fill left.
+// The deadline at any step k of a replay's fill: SC015 with its Fix, nothing done or made after k, no fill left.
 func TestFillEndToEndDeadlineAtEachStep(t *testing.T) {
 	r := newE2ERepo(t, 3000, map[string]string{"b.txt": "b\n", "d/c.txt": "c\n", "d/e/f.sh": "f\n", "HEAD": "ref: x\n", "config": "[x]\n"})
 	r.hs(0, r.learn(`test "$(cat a.txt)" = good`)...)
@@ -610,8 +610,8 @@ func TestFillEndToEndDeadlineAtEachStep(t *testing.T) {
 		}
 		_, se := r.hs(1, "lessons", "verify", "L-001")
 		if !strings.Contains(se, "The replay could not fill its files: filling the files took longer than 60 s") ||
-			!strings.Contains(se, "› Use a smaller commit, or set TMPDIR to a folder on a faster disk") || !strings.Contains(se, "HS015") {
-			t.Errorf("the deadline at step %d: want HS015 with its own Fix:\n%s", k, se)
+			!strings.Contains(se, "› Use a smaller commit, or set TMPDIR to a folder on a faster disk") || !strings.Contains(se, "SC015") {
+			t.Errorf("the deadline at step %d: want SC015 with its own Fix:\n%s", k, se)
 		}
 		if n != k || atDone != atK {
 			t.Errorf("the deadline at step %d: %d steps after it, %d things made after it", k, n-k, atDone-atK)
@@ -640,7 +640,7 @@ func TestFillEndToEndBigFileIsNotRead(t *testing.T) {
 	}
 }
 
-// Over the size cap, HS002 comes before the temp folder: with TMPDIR a file, where not even root can make a folder, under the cap is HS015.
+// Over the size cap, SC002 comes before the temp folder: with TMPDIR a file, where not even root can make a folder, under the cap is SC015.
 func TestFillEndToEndSizeCapBeforeTheTempFolder(t *testing.T) {
 	r := newE2ERepo(t, 3000, map[string]string{"b.txt": strings.Repeat("b", 2048)})
 	notDir := filepath.Join(r.fills, "file")
@@ -652,8 +652,8 @@ func TestFillEndToEndSizeCapBeforeTheTempFolder(t *testing.T) {
 	}
 	limitSeam(t, &fillMaxBytes, 1024)
 	_, se = r.hs(3, "lessons", "verify", "L-001")
-	if !strings.Contains(se, "Hindsight does not replay this commit: more than 1 GB of files") || !strings.Contains(se, "HS002") {
-		t.Errorf("over the cap: want HS002 before the temp folder:\n%s", se)
+	if !strings.Contains(se, "Scarline does not replay this commit: more than 1 GB of files") || !strings.Contains(se, "SC002") {
+		t.Errorf("over the cap: want SC002 before the temp folder:\n%s", se)
 	}
 }
 
@@ -661,8 +661,8 @@ func TestFillEndToEndSizeCapBeforeTheTempFolder(t *testing.T) {
 
 // Check 14: times a 1 GB fill in 20 files and a 200 000 one-byte-file fill; it writes about 2.5 GB, so it is opt-in.
 func TestFillTiming(t *testing.T) {
-	if os.Getenv("HS_FILL_TIMING") != "1" {
-		t.Skip("set HS_FILL_TIMING=1 to time the fills of check 14 (needs 3 GB free)")
+	if os.Getenv("SCAR_FILL_TIMING") != "1" {
+		t.Skip("set SCAR_FILL_TIMING=1 to time the fills of check 14 (needs 3 GB free)")
 	}
 	tmpdir := t.TempDir()
 	if free, _, _, err := freeSpace(tmpdir); err != nil || free < 3<<30 {

@@ -14,7 +14,7 @@ import (
 
 const rulesLesson = "rule: Use dayjs, not moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'from \"moment\"'\n"
 
-// rulesRepo is a repo after hs init with targets and one verified lesson.
+// rulesRepo is a repo after scar init with targets and one verified lesson.
 func rulesRepo(t *testing.T, targets string) (*testRepo, *Repo) {
 	t.Helper()
 	tr := newTestRepo(t)
@@ -81,12 +81,12 @@ func wantHS(t *testing.T, what string, herr *HSError, code, msg string) {
 }
 
 // Check 2, compile: a rules file is written where its in-repo links lead, and a link out of the
-// repo, into git's folder or into .hindsight, a FIFO and a file over 1 MB are refused, nothing
-// written. Each positive control shows the write lands in the link's target without hs.
+// repo, into git's folder or into .scarline, a FIFO and a file over 1 MB are refused, nothing
+// written. Each positive control shows the write lands in the link's target without scar.
 func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 	cases := []struct {
 		name, target, msg string
-		plant             func(t *testing.T, tr *testRepo) // the link, after hs init
+		plant             func(t *testing.T, tr *testRepo) // the link, after scar init
 		keep              []string                         // repo files that keep their bytes
 		lands             string                           // where os.WriteFile through the name lands
 	}{
@@ -106,11 +106,11 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 				symlink(t, "lnk/../config", filepath.Join(tr.root, "CLAUDE.md"))
 			},
 			keep: []string{".git/config", "config"}, lands: ".git/config"},
-		{name: "a link into .hindsight", target: "claude-code", msg: "CLAUDE.md links into .hindsight",
+		{name: "a link into .scarline", target: "claude-code", msg: "CLAUDE.md links into .scarline",
 			plant: func(t *testing.T, tr *testRepo) {
-				symlink(t, ".hindsight/config.toml", filepath.Join(tr.root, "CLAUDE.md"))
+				symlink(t, ".scarline/config.toml", filepath.Join(tr.root, "CLAUDE.md"))
 			},
-			keep: []string{".hindsight/config.toml"}, lands: ".hindsight/config.toml"},
+			keep: []string{".scarline/config.toml"}, lands: ".scarline/config.toml"},
 		{name: "an absolute link inside the repo", target: "claude-code", msg: "CLAUDE.md cannot be read: is an absolute link; make it relative",
 			plant: func(t *testing.T, tr *testRepo) {
 				tr.write("AGENTS.md", "# agents\n")
@@ -125,7 +125,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 				os.MkdirAll(filepath.Join(filepath.Dir(tr.root), "rules"), 0o755)
 				symlink(t, "../rules", filepath.Join(tr.root, ".clinerules"))
 			},
-			keep: []string{"../rules/hindsight.md"}, lands: "../rules/hindsight.md"},
+			keep: []string{"../rules/scarline.md"}, lands: "../rules/scarline.md"},
 		{name: "a file over 1 MB", target: "claude-code", msg: "CLAUDE.md cannot be read: is over 1 MB",
 			plant: func(t *testing.T, tr *testRepo) { tr.write("CLAUDE.md", strings.Repeat("x", 1<<20+1)) },
 			keep:  []string{"CLAUDE.md"}},
@@ -139,7 +139,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 				before[k] = fileBytes(filepath.Join(tr.root, k))
 			}
 			_, herr := compileIn(r)
-			wantHS(t, "compile", herr, "HS020", c.msg)
+			wantHS(t, "compile", herr, "SC020", c.msg)
 			for _, k := range c.keep {
 				if got := fileBytes(filepath.Join(tr.root, k)); got != before[k] {
 					t.Errorf("%s changed: %q, was %q", k, got, before[k])
@@ -148,7 +148,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 			if c.lands == "" {
 				return
 			}
-			name := map[string]string{"claude-code": "CLAUDE.md", "cline": ".clinerules/hindsight.md"}[c.target]
+			name := map[string]string{"claude-code": "CLAUDE.md", "cline": ".clinerules/scarline.md"}[c.target]
 			if err := os.WriteFile(filepath.Join(tr.root, name), []byte("pc\n"), 0o644); err != nil {
 				t.Fatalf("positive control: %v", err)
 			}
@@ -162,7 +162,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 	t.Run("a link to a gitfile .git", func(t *testing.T) {
 		tr, _ := rulesRepo(t, "claude-code")
 		tr.git("add", "-A")
-		tr.git("commit", "-qm", "hs init")
+		tr.git("commit", "-qm", "scar init")
 		wt := filepath.Join(filepath.Dir(tr.root), "wt")
 		tr.git("worktree", "add", "-q", wt)
 		r, herr := openRepo(wt)
@@ -176,7 +176,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 		}
 		symlink(t, ".git", filepath.Join(wt, "CLAUDE.md"))
 		_, herr = compileIn(r)
-		wantHS(t, "compile", herr, "HS020", "CLAUDE.md links into the repo's git folder")
+		wantHS(t, "compile", herr, "SC020", "CLAUDE.md links into the repo's git folder")
 		if got := fileBytes(gitfile); got != before {
 			t.Errorf("the gitfile changed: %q", got)
 		}
@@ -195,7 +195,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 			t.Cleanup(func() { releaseFIFO(p) })
 			var herr *HSError
 			quick(t, "compile over a FIFO", func() { _, herr = compileIn(r) })
-			wantHS(t, "compile", herr, "HS020", c.name+" cannot be read: is not a regular file")
+			wantHS(t, "compile", herr, "SC020", c.name+" cannot be read: is not a regular file")
 			if fi, err := os.Lstat(p); err != nil || fi.Mode()&fs.ModeNamedPipe == 0 {
 				t.Errorf("%s is no longer the FIFO: %v %v", c.name, fi, err)
 			}
@@ -212,7 +212,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 		if herr != nil || !strings.Contains(out, "AGENTS.md") || !strings.Contains(out, "same file as CLAUDE.md") {
 			t.Fatalf("compile through CLAUDE.md -> AGENTS.md: %+v\n%s", herr, out)
 		}
-		if got := tr.read("AGENTS.md"); !strings.HasPrefix(got, "# agents\n") || strings.Count(got, "hindsight:start") != 1 || !strings.Contains(got, "L-001") {
+		if got := tr.read("AGENTS.md"); !strings.HasPrefix(got, "# agents\n") || strings.Count(got, "scarline:start") != 1 || !strings.Contains(got, "L-001") {
 			t.Errorf("AGENTS.md:\n%s", got)
 		}
 		if l, err := os.Readlink(filepath.Join(tr.root, "CLAUDE.md")); err != nil || l != "AGENTS.md" {
@@ -252,10 +252,10 @@ func TestCompileWritesInTheFolderItOpened(t *testing.T) {
 	if _, herr := compileIn(r); herr != nil {
 		t.Fatalf("compile: %+v", herr)
 	}
-	if !strings.Contains(fileBytes(filepath.Join(rules+"-old", "hindsight.mdc")), "L-001") {
+	if !strings.Contains(fileBytes(filepath.Join(rules+"-old", "scarline.mdc")), "L-001") {
 		t.Errorf("the rules file is not in the folder the walk opened (swapped %v): %v", swapped, entriesUnder(t, filepath.Join(tr.root, ".cursor")))
 	}
-	if fileExists(filepath.Join(tr.root, ".git", "hooks", "hindsight.mdc")) {
+	if fileExists(filepath.Join(tr.root, ".git", "hooks", "scarline.mdc")) {
 		t.Error("compile wrote into .git/hooks")
 	}
 	// Positive control: a write by path now goes through the link.
@@ -275,7 +275,7 @@ func TestCompileWritesTargetsInOrder(t *testing.T) {
 		tr.write("AGENTS.md", "# agents\n")
 		symlink(t, "nd/.git/x", filepath.Join(tr.root, "CLAUDE.md"))
 		_, herr := compileIn(r)
-		wantHS(t, "compile", herr, "HS020", "CLAUDE.md links into the repo's git folder")
+		wantHS(t, "compile", herr, "SC020", "CLAUDE.md links into the repo's git folder")
 		if got := tr.read("AGENTS.md"); got != "# agents\n" {
 			t.Errorf("AGENTS.md changed: %q", got)
 		}
@@ -300,7 +300,7 @@ func TestCompileWritesTargetsInOrder(t *testing.T) {
 		// one run in eight.
 		for i := 0; i < 100; i++ {
 			_, herr := compileIn(r)
-			wantHS(t, "compile", herr, "HS020", "CLAUDE.md cannot be")
+			wantHS(t, "compile", herr, "SC020", "CLAUDE.md cannot be")
 			if herr != nil && strings.Contains(herr.Why, "Written before it") {
 				t.Fatalf("run %d names files written before CLAUDE.md: %q", i, herr.Why)
 			}
@@ -310,7 +310,7 @@ func TestCompileWritesTargetsInOrder(t *testing.T) {
 		}
 		// AGENTS.md first: it is written, and the error for CLAUDE.md says so.
 		_, herr := compileIn(r, "codex", "claude-code")
-		wantHS(t, "compile codex,claude-code", herr, "HS020", "CLAUDE.md cannot be")
+		wantHS(t, "compile codex,claude-code", herr, "SC020", "CLAUDE.md cannot be")
 		if herr == nil || !strings.HasSuffix(herr.Why, "Written before it: AGENTS.md.") {
 			t.Errorf("the error does not name AGENTS.md as written: %+v", herr)
 		}

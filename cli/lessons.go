@@ -23,7 +23,7 @@ func cmdLessons(g *Global, args []string) (any, *HSError) {
 	switch sub {
 	case "ls", "list", "show", "verify", "archive", "restore":
 	case "edit", "export", "import":
-		return nil, notBuilt("hs lessons " + sub)
+		return nil, notBuilt("scar lessons " + sub)
 	default:
 		return nil, usageErr("Unknown subcommand lessons "+visible(sub), closest(sub, []string{"ls", "show", "edit", "verify", "archive", "restore", "export", "import"}))
 	}
@@ -99,7 +99,7 @@ func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 	counts := map[string]int{}
 	if len(out) == 0 {
 		u.Result("No lessons yet")
-		u.Hint("hs learn --from-commit <sha> records the first one")
+		u.Hint("scar learn --from-commit <sha> records the first one")
 		return []map[string]any{}, nil
 	}
 	u.Result("%-6s %-11s %-9s %6s  %s", "ID", "STATE", "SCOPE", "CAUGHT", "RULE")
@@ -143,7 +143,7 @@ func lessonsShow(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError
 		return nil, perr
 	}
 	if len(f.pos) != 1 {
-		return nil, usageErr("hs lessons show needs a lesson id", "hs lessons show L-142")
+		return nil, usageErr("scar lessons show needs a lesson id", "scar lessons show L-142")
 	}
 	l, herr := findLesson(ls, f.pos[0], r)
 	if herr != nil {
@@ -254,7 +254,7 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 		return nil, perr
 	}
 	if len(f.pos) != 1 {
-		return nil, usageErr("hs lessons "+sub+" needs a lesson id", "hs lessons "+sub+" L-142")
+		return nil, usageErr("scar lessons "+sub+" needs a lesson id", "scar lessons "+sub+" L-142")
 	}
 	l, herr := findLesson(ls, f.pos[0], r)
 	if herr != nil {
@@ -264,7 +264,7 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 	if sub == "archive" {
 		reason := f.str("reason", "")
 		if reason == "" {
-			return nil, usageErr("hs lessons archive needs a reason", "hs lessons archive "+l.ID+" --reason \"<text>\"")
+			return nil, usageErr("scar lessons archive needs a reason", "scar lessons archive "+l.ID+" --reason \"<text>\"")
 		}
 		l.Status, l.ArchivedReason = "archived", reason
 		if err := r.saveLesson(l); err != nil {
@@ -272,7 +272,7 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 		}
 		u.Out("%s Archived %s %s", u.sym("✓"), l.ID, visibleSource(l.Rule))
 		u.Out("  Leaves rules files at the next compile, checks stop.")
-		u.Hint("Undo: hs lessons restore %s", l.ID)
+		u.Hint("Undo: scar lessons restore %s", l.ID)
 		return lessonData(l), nil
 	}
 	if l.Status != "archived" {
@@ -288,11 +288,11 @@ func lessonsArchive(g *Global, r *Repo, ls []*Lesson, sub string, args []string)
 		return nil, repoWriteErr(err)
 	}
 	u.Out("%s Restored %s as %s", u.sym("✓"), l.ID, l.Status)
-	u.Hint("hs compile to put it back in rules files")
+	u.Hint("scar compile to put it back in rules files")
 	return lessonData(l), nil
 }
 
-// --- hs init ---
+// --- scar init ---
 
 var agentFiles = []struct {
 	target, name string
@@ -306,7 +306,7 @@ var agentFiles = []struct {
 }
 
 // detectAgents lists the agents whose files exist in the repo (links followed inside it) or the
-// home folder, with display names. A file the layer refuses does not count. hs init and hs hooks
+// home folder, with display names. A file the layer refuses does not count. scar init and scar hooks
 // install both use it.
 func detectAgents(root string) (targets, names []string) {
 	d, _ := (&Repo{Root: root}).files()
@@ -337,13 +337,13 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	local := f.has("local")
 	// A worktree that borrows its main checkout's home is set up: every worktree uses that home.
 	if h, err := findHome(g.dir); err != nil {
-		return nil, refusalErr("HS030", "", err)
+		return nil, refusalErr("SC030", "", err)
 	} else if h.way == borrowedHome {
 		if _, herr := openRepo(g.dir); herr != nil {
 			return nil, herr
 		}
 		u.Out("%s Already set up: %s (this worktree uses it)", u.sym("✓"), visible(tilde(h.home)))
-		u.Hint("Missing a hook? hs hooks status")
+		u.Hint("Missing a hook? scar hooks status")
 		return map[string]any{"created": false}, nil
 	}
 	root, herr := repoRoot(g.dir)
@@ -359,20 +359,20 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		}
 	}
 	d, _ := (&Repo{Root: root}).files()
-	if _, err := d.statIn(".hindsight/config.toml", noLinks); err == nil {
+	if _, err := d.statIn(".scarline/config.toml", noLinks); err == nil {
 		r, herr := openRepo(root)
 		if herr != nil {
 			return nil, herr
 		}
 		files, err := r.lessonFiles()
 		if err != nil {
-			return nil, refusalErr("HS020", ".hindsight/lessons", err)
+			return nil, refusalErr("SC020", ".scarline/lessons", err)
 		}
-		u.Out("%s Already set up: %s has .hindsight/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(files), "lesson", "lessons"))
-		u.Hint("Missing a hook? hs hooks status")
+		u.Out("%s Already set up: %s has .scarline/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(files), "lesson", "lessons"))
+		u.Hint("Missing a hook? scar hooks status")
 		return map[string]any{"created": false}, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, refusalErr("HS020", "", err)
+		return nil, refusalErr("SC020", "", err)
 	}
 	if local {
 		if herr := localOnlyChecks(root, !f.has("no-hooks")); herr != nil {
@@ -411,7 +411,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	if local {
 		ws, err := workspaceOf(&Repo{Root: root, Home: root})
 		if err != nil {
-			return nil, refusalErr("HS030", "", err)
+			return nil, refusalErr("SC030", "", err)
 		}
 		switch {
 		case ws != "":
@@ -432,7 +432,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	for i, t := range compiled {
 		quoted[i] = fmt.Sprintf("%q", t)
 	}
-	cfg := fmt.Sprintf(`# Hindsight config. Docs: hs config --help
+	cfg := fmt.Sprintf(`# Scarline config. Docs: scar config --help
 version = 1
 repo = %q
 
@@ -448,36 +448,36 @@ precommit_commands = false
 suggest = "on"         # "off" stops lesson suggestions at the end of agent turns
 
 [guards]
-fail = "open"          # "closed" blocks agent commands when hs cannot check them
+fail = "open"          # "closed" blocks agent commands when scar cannot check them
 agent_allow = false
 `, repoName, strings.Join(quoted, ", "))
 	// Every target is judged before the first write, so a refused one leaves nothing half set up.
 	for _, t := range initTargets {
 		if err := initTarget(d, t.rel, t.dir); err != nil {
-			return nil, refusalErr("HS020", "", err)
+			return nil, refusalErr("SC020", "", err)
 		}
 	}
 	if initSeam != nil {
 		initSeam()
 	}
-	if err := d.mkdirIn(".hindsight/lessons", 0o755); err != nil {
+	if err := d.mkdirIn(".scarline/lessons", 0o755); err != nil {
 		return nil, repoWriteErr(err)
 	}
-	d.writeIn(".hindsight/lessons/.gitkeep", nil, 0o644, noLinks)
-	if err := d.writeIn(".hindsight/config.toml", []byte(cfg), 0o644, noLinks); err != nil {
+	d.writeIn(".scarline/lessons/.gitkeep", nil, 0o644, noLinks)
+	if err := d.writeIn(".scarline/config.toml", []byte(cfg), 0o644, noLinks); err != nil {
 		return nil, repoWriteErr(err)
 	}
 	ignore := "state/\ncache/\nconfig.local.toml\n"
 	if local {
-		ignore = "*\n" // all of .hindsight/, this file too: nothing in it reaches the team
+		ignore = "*\n" // all of .scarline/, this file too: nothing in it reaches the team
 	}
-	if err := d.writeIn(".hindsight/.gitignore", []byte(ignore), 0o644, noLinks); err != nil {
+	if err := d.writeIn(".scarline/.gitignore", []byte(ignore), 0o644, noLinks); err != nil {
 		return nil, repoWriteErr(err) // without it, prompts and commands in state/ could be committed
 	}
-	if err := ensureDir(&Repo{Root: root}, ".hindsight/state"); err != nil {
+	if err := ensureDir(&Repo{Root: root}, ".scarline/state"); err != nil {
 		return nil, repoWriteErr(err)
 	}
-	u.Out("%s %-12s .hindsight/config.toml, .hindsight/lessons/", u.sym("✓"), "Created")
+	u.Out("%s %-12s .scarline/config.toml, .scarline/lessons/", u.sym("✓"), "Created")
 	r, herr := openRepo(root)
 	if herr != nil {
 		return nil, herr
@@ -494,7 +494,7 @@ agent_allow = false
 			if ok {
 				n, err := nextLessonNumber(r)
 				if err != nil {
-					return nil, refusalErr("HS020", "", err)
+					return nil, refusalErr("SC020", "", err)
 				}
 				if n+len(found)-1 > maxLessonNum {
 					return nil, idCapErr()
@@ -507,7 +507,7 @@ agent_allow = false
 					drafts[i], room[l.ID+".md"] = l, len(l.Marshal())
 				}
 				if err := r.lessonRoom(room); err != nil {
-					return nil, refusalErr("HS020", "", err)
+					return nil, refusalErr("SC020", "", err)
 				}
 				for _, l := range drafts {
 					if _, err := createLesson(r, l); err != nil {
@@ -524,7 +524,7 @@ agent_allow = false
 		if h := f.str("hooks", ""); h != "" {
 			for _, t := range strings.Split(h, ",") {
 				if t = strings.TrimSpace(t); t == "ci" {
-					u.Warn("Skipped the ci hook: it is not built yet", "Add hs check --ci to your CI workflow by hand")
+					u.Warn("Skipped the ci hook: it is not built yet", "Add scar check --ci to your CI workflow by hand")
 				} else if t != "" {
 					hooks = append(hooks, t)
 				}
@@ -542,7 +542,7 @@ agent_allow = false
 			// The line is for a Codex that was named or detected, not one the fallback list assumed.
 			hooks = slices.DeleteFunc(hooks, func(t string) bool { return t == "codex" })
 			if !assumed || f.str("hooks", "") != "" {
-				u.Warn("Installed no Codex hooks: Codex reads them from your user folder, which --local does not change", "Install them yourself: hs hooks install codex")
+				u.Warn("Installed no Codex hooks: Codex reads them from your user folder, which --local does not change", "Install them yourself: scar hooks install codex")
 			}
 		}
 		ok := f.has("yes") || f.str("hooks", "") != ""
@@ -573,19 +573,19 @@ agent_allow = false
 				return nil, herr
 			}
 		default:
-			later := "hs hooks install " + strings.Join(hooks, " ")
+			later := "scar hooks install " + strings.Join(hooks, " ")
 			if local {
-				later = "hs hooks install claude-code --scope local, and hs hooks install pre-commit"
+				later = "scar hooks install claude-code --scope local, and scar hooks install pre-commit"
 			}
 			u.Hint("Install hooks later: %s", later)
 		}
 	}
 	u.Line("")
 	if local {
-		u.Out("%s Local only: git ignores .hindsight/. Its lessons stay on this machine.", u.sym("✓"))
+		u.Out("%s Local only: git ignores .scarline/. Its lessons stay on this machine.", u.sym("✓"))
 		return map[string]any{"created": true, "targets": nonNil(compiled), "repo": repoName, "local": true}, nil
 	}
-	u.Hint("Commit .hindsight/ so your team gets the same lessons")
+	u.Hint("Commit .scarline/ so your team gets the same lessons")
 	return map[string]any{"created": true, "targets": targets, "repo": repoName}, nil
 }
 
@@ -602,34 +602,34 @@ func mainCheckoutOf(root string) string {
 	return filepath.Dir(gr.common)
 }
 
-// localOnlyChecks are hs init --local's checks, all before anything is written: git tracks no file
-// under .hindsight/, and, when the local Claude Code hooks go in, git ignores the file they go in.
+// localOnlyChecks are scar init --local's checks, all before anything is written: git tracks no file
+// under .scarline/, and, when the local Claude Code hooks go in, git ignores the file they go in.
 func localOnlyChecks(root string, hooks bool) *HSError {
 	tracked, err := trackedHome(root)
 	if herr := gitHSError(err); herr != nil {
 		return herr
 	}
 	if tracked != "" {
-		return &HSError{Code: "HS001", Exit: 2, Message: "This repo shares .hindsight/ through git, so it cannot be local only",
-			Why: "git tracks " + visible(tracked) + ".", Fix: []string{"Run hs init without --local"}}
+		return &HSError{Code: "SC001", Exit: 2, Message: "This repo shares .scarline/ through git, so it cannot be local only",
+			Why: "git tracks " + visible(tracked) + ".", Fix: []string{"Run scar init without --local"}}
 	}
 	if !hooks {
 		return nil
 	}
-	return checkIgnored(root) // the error hs hooks install claude-code --scope local gives
+	return checkIgnored(root) // the error scar hooks install claude-code --scope local gives
 }
 
-// initSeam is a test seam: called once hs init judged its targets, before its first write.
+// initSeam is a test seam: called once scar init judged its targets, before its first write.
 var initSeam func()
 
-// initTargets are what hs init makes, each a folder or a file.
+// initTargets are what scar init makes, each a folder or a file.
 var initTargets = []struct {
 	rel string
 	dir bool
-}{{".hindsight", true}, {".hindsight/lessons", true}, {".hindsight/lessons/.gitkeep", false}, {".hindsight/config.toml", false},
-	{".hindsight/.gitignore", false}, {".hindsight/state", true}, {".hindsight/state/.gitignore", false}}
+}{{".scarline", true}, {".scarline/lessons", true}, {".scarline/lessons/.gitkeep", false}, {".scarline/config.toml", false},
+	{".scarline/.gitignore", false}, {".scarline/state", true}, {".scarline/state/.gitignore", false}}
 
-// initTarget: rel, by noLinks, is missing or already the kind hs init makes there.
+// initTarget: rel, by noLinks, is missing or already the kind scar init makes there.
 func initTarget(d *repoDir, rel string, dir bool) error {
 	fi, err := d.statIn(rel, noLinks)
 	switch {
@@ -647,7 +647,7 @@ func initTarget(d *repoDir, rel string, dir bool) error {
 
 type foundRule struct{ rule, where string }
 
-// existingRules finds bullet lines in rules files, outside the Hindsight block. Each is read with
+// existingRules finds bullet lines in rules files, outside the Scarline block. Each is read with
 // inRepoLinks, up to 1 MB; a folder (.clinerules can be one) is skipped silently, a refused file
 // with a warning.
 // shortcut: bullets only; upgrade to headings and paragraphs if imports miss real rules.
@@ -667,7 +667,7 @@ func existingRules(root string) []foundRule {
 		in := false
 		for i, ln := range strings.Split(string(data), "\n") {
 			switch {
-			case strings.HasPrefix(strings.TrimSpace(ln), "<!-- hindsight:start"):
+			case strings.HasPrefix(strings.TrimSpace(ln), "<!-- scarline:start"):
 				in = true
 				continue
 			case strings.HasPrefix(strings.TrimSpace(ln), endMark):

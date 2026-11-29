@@ -1,4 +1,4 @@
-//go:build !hstest
+//go:build !scartest
 
 package main
 
@@ -8,10 +8,10 @@ import (
 	"strconv"
 )
 
-const hstestBuild = false
+const scartestBuild = false
 
 // homeDir is the home folder of the user record for the real user id, or "" when the lookup
-// fails. $HOME is not read: whoever starts hs can point it anywhere.
+// fails. $HOME is not read: whoever starts scar can point it anywhere.
 func homeDir() string {
 	u, err := user.LookupId(strconv.Itoa(os.Getuid()))
 	if err != nil {

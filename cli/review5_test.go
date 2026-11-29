@@ -141,33 +141,33 @@ func TestLearnRefusesHiddenRule(t *testing.T) {
 	}
 }
 
-// R3-S1: letter case does not get an agent's Write past the allow key or .hindsight/state.
+// R3-S1: letter case does not get an agent's Write past the allow key or .scarline/state.
 func TestAgentCannotWriteKeyAnyCase(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	for _, p := range []string{
-		filepath.Join(filepath.Dir(filepath.Dir(allowKeyPath())), "Hindsight", "Allow.key"),
-		filepath.Join(tr.root, ".Hindsight", "State", "x.jsonl"),
+		filepath.Join(filepath.Dir(filepath.Dir(allowKeyPath())), "Scarline", "Allow.key"),
+		filepath.Join(tr.root, ".Scarline", "State", "x.jsonl"),
 	} {
 		var out, errb bytes.Buffer
 		if code := runHook("claude-code", "pre-tool-use", strings.NewReader(hookIn(tr, "Write", `{"file_path":`+jsonStr(p)+`,"content":"{}"}`)), &out, &errb, false); code != 2 {
 			t.Errorf("not blocked: %s", p)
 		}
 	}
-	if !touchesState("cat .Hindsight/State/events.jsonl") {
+	if !touchesState("cat .Scarline/State/events.jsonl") {
 		t.Error("shell spelling with capitals")
 	}
 }
 
-// R5-N6: a link at .hindsight itself counts as a link in the state path.
-func TestStateLinkAtHindsightDir(t *testing.T) {
+// R5-N6: a link at .scarline itself counts as a link in the state path.
+func TestStateLinkAtScarlineDir(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	cp := t.TempDir()
-	os.Rename(filepath.Join(tr.root, ".hindsight"), filepath.Join(cp, "h"))
-	os.Symlink(filepath.Join(cp, "h"), filepath.Join(tr.root, ".hindsight"))
-	if err := appendJSONL(&Repo{Root: tr.root}, ".hindsight/state/trusted.jsonl", trustRecord{"x"}); err == nil {
-		t.Fatal("wrote through a .hindsight link")
+	os.Rename(filepath.Join(tr.root, ".scarline"), filepath.Join(cp, "h"))
+	os.Symlink(filepath.Join(cp, "h"), filepath.Join(tr.root, ".scarline"))
+	if err := appendJSONL(&Repo{Root: tr.root}, ".scarline/state/trusted.jsonl", trustRecord{"x"}); err == nil {
+		t.Fatal("wrote through a .scarline link")
 	}
 	if _, err := os.Stat(filepath.Join(cp, "h", "state", "trusted.jsonl")); err == nil {
 		t.Fatal("file created in the link target")

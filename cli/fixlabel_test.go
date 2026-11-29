@@ -30,7 +30,7 @@ func commitFix(t *testing.T, subject string) *testRepo {
 func learnSubject(t *testing.T, subject string) (*testRepo, *Lesson) {
 	tr := commitFix(t, subject)
 	tr.hs(0, "learn", "--from-commit", "HEAD", "--check", `grep:moment\(@*.js`, "--yes")
-	p := ".hindsight/lessons/L-001.md"
+	p := ".scarline/lessons/L-001.md"
 	l, err := parseLesson(p, []byte(tr.read(p)))
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestEmptyRuleRefused(t *testing.T) {
 	if !strings.Contains(se, "The rule is empty") {
 		t.Fatal(se)
 	}
-	if _, err := os.Stat(filepath.Join(tr.root, ".hindsight/lessons/L-001.md")); err == nil {
+	if _, err := os.Stat(filepath.Join(tr.root, ".scarline/lessons/L-001.md")); err == nil {
 		t.Fatal("lesson written with an empty rule")
 	}
 }

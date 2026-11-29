@@ -52,7 +52,7 @@ func crashReports(t *testing.T) []string {
 	return out
 }
 
-// hsRun runs hs in-process in dir and returns its exit code, stdout and stderr.
+// hsRun runs scar in-process in dir and returns its exit code, stdout and stderr.
 func hsRun(dir string, args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
 	code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
@@ -119,15 +119,15 @@ func TestCheckTreesAgree(t *testing.T) {
 	tr.lesson("L-001", "rule: Use dayjs, not moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'from \"moment\"'\n    paths: ['*.js']\n")
 	tr.lesson("L-002", "rule: No left-pad.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'left-pad'\n    paths: ['*.js']\n")
 	tr.write("lib/c.js", "import m from \"moment\"\n")
-	tr.write(".hindsight/notes.js", "import m from \"moment\"\n")
+	tr.write(".scarline/notes.js", "import m from \"moment\"\n")
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "base")
 	base := tr.git("rev-parse", "HEAD")
 
 	// Staged, not committed: a link out, an in-repo link to a new file with a match, a file one
 	// byte over 64 MB, a link to a committed file with a match, a dangling link, a link to a submodule,
-	// a link into .hindsight. The lessons' paths ['*.js'] name that link and the committed
-	// .hindsight/notes.js, so each is counted unread where the check lists it (slice 6).
+	// a link into .scarline. The lessons' paths ['*.js'] name that link and the committed
+	// .scarline/notes.js, so each is counted unread where the check lists it (slice 6).
 	link := func(target, name string) { symlink(t, target, filepath.Join(tr.root, name)) }
 	link("/dev/zero", "a.js")
 	tr.write("lib/b.js", "import m from \"moment\"\n")
@@ -137,24 +137,24 @@ func TestCheckTreesAgree(t *testing.T) {
 	link("nothere.js", "d.js")
 	os.MkdirAll(filepath.Join(tr.root, "sub"), 0o755)
 	link("sub", "s.js")
-	link(".hindsight/notes.js", "h.js")
+	link(".scarline/notes.js", "h.js")
 	tr.git("add", "a.js", "b.js", "lib/b.js", "big.js", "c.js", "d.js", "s.js", "h.js")
 	tr.git("update-index", "--add", "--cacheinfo", "160000,"+base+",sub")
 	if out := tr.git("ls-files", "-s", "a.js"); !strings.HasPrefix(out, "120000 ") {
 		t.Fatalf("positive control: a.js is not staged as a link: %q", out)
 	}
 
-	inHS := skippedFile{".hindsight/notes.js", reasonInHS}
+	inHS := skippedFile{".scarline/notes.js", reasonInHS}
 	refused := []skippedFile{{"a.js", reasonAbsLink}, {"big.js", reasonOver(64 << 20)}, {"h.js", reasonHS}}
 	for _, form := range []struct {
 		flag, line string
 		want       []skippedFile
 	}{
-		{"--all", "! 4 files skipped (in .hindsight, an absolute link, over 64 MB, a link into .hindsight): .hindsight/notes.js, a.js, big.js, h.js\n",
+		{"--all", "! 4 files skipped (in .scarline, an absolute link, over 64 MB, a link into .scarline): .scarline/notes.js, a.js, big.js, h.js\n",
 			append([]skippedFile{inHS}, refused...)},
-		{"--staged", "! 3 files skipped (an absolute link, over 64 MB, a link into .hindsight): a.js, big.js, h.js\n", refused},
+		{"--staged", "! 3 files skipped (an absolute link, over 64 MB, a link into .scarline): a.js, big.js, h.js\n", refused},
 	} {
-		what := "hs check " + form.flag
+		what := "scar check " + form.flag
 		code, so, se := hsRun(tr.root, "check", "--lesson", "L-001", form.flag)
 		if code != 1 || !strings.Contains(se, form.line) {
 			t.Errorf("%s: exit %d, want 1 with the skip line %q:\n%s%s", what, code, form.line, so, se)
@@ -177,13 +177,13 @@ func TestCheckTreesAgree(t *testing.T) {
 	// In CI a counted skip fails the check with its own code; --allow-skip lets it pass.
 	ci := []string{"check", "--ci", "--base", base, "--lesson", "L-002"}
 	code, so, se := hsRun(tr.root, ci...)
-	if code != 1 || !strings.Contains(se, "3 files could not be checked") || !strings.Contains(se, "HS016") ||
-		!strings.Contains(se, "3 files skipped (an absolute link, over 64 MB, a link into .hindsight): a.js, big.js, h.js") || !strings.Contains(se, "--allow-skip") {
-		t.Errorf("hs check --ci --base: exit %d, want 1 with HS016:\n%s%s", code, so, se)
+	if code != 1 || !strings.Contains(se, "3 files could not be checked") || !strings.Contains(se, "SC016") ||
+		!strings.Contains(se, "3 files skipped (an absolute link, over 64 MB, a link into .scarline): a.js, big.js, h.js") || !strings.Contains(se, "--allow-skip") {
+		t.Errorf("scar check --ci --base: exit %d, want 1 with SC016:\n%s%s", code, so, se)
 	}
 	code, so, se = hsRun(tr.root, append(ci, "--allow-skip")...)
-	if code != 0 || !strings.Contains(se, "3 files skipped") || strings.Contains(se, "HS016") {
-		t.Errorf("hs check --ci --base --allow-skip: exit %d, want 0 with the skip line:\n%s%s", code, so, se)
+	if code != 0 || !strings.Contains(se, "3 files skipped") || strings.Contains(se, "SC016") {
+		t.Errorf("scar check --ci --base --allow-skip: exit %d, want 0 with the skip line:\n%s%s", code, so, se)
 	}
 }
 
@@ -206,16 +206,16 @@ func TestSkipLine(t *testing.T) {
 func TestWarnOnce(t *testing.T) {
 	var errb bytes.Buffer
 	warn := warnOnce(&UI{out: io.Discard, err: &errb})
-	warn(".hindsight/state/events.jsonl", reasonHSLink)
-	warn(".hindsight/state/events.jsonl", reasonHSLink)
+	warn(".scarline/state/events.jsonl", reasonHSLink)
+	warn(".scarline/state/events.jsonl", reasonHSLink)
 	warn("CLAUDE.md", reasonLeaves)
 	if n := strings.Count(errb.String(), "events.jsonl was not read"); n != 1 || !strings.Contains(errb.String(), "CLAUDE.md was not read") {
 		t.Errorf("warnOnce: %d warnings for events.jsonl, want 1, and one for CLAUDE.md:\n%s", n, errb.String())
 	}
 	// A link the layer does not follow is the name given, maybe a folder: the fix deletes the link.
 	errb.Reset()
-	warn(".hindsight/state", reasonHSLink)
-	if s := errb.String(); !strings.Contains(s, ".hindsight/state was not read: it "+reasonHSLink) || !strings.Contains(s, "Delete the link, then run this again") ||
+	warn(".scarline/state", reasonHSLink)
+	if s := errb.String(); !strings.Contains(s, ".scarline/state was not read: it "+reasonHSLink) || !strings.Contains(s, "Delete the link, then run this again") ||
 		strings.Contains(s, "regular file") {
 		t.Errorf("warnOnce of a linked folder:\n%s", s)
 	}
@@ -223,17 +223,17 @@ func TestWarnOnce(t *testing.T) {
 
 // withRel names a refusal of the top itself, which names no file, by the file the caller wanted.
 func TestWithRelNamesTheTop(t *testing.T) {
-	herr := refusalErr("HS020", "", withRel(".hindsight/lessons", &fileRefused{"", reasonOpen(syscall.EACCES)}))
-	if !strings.Contains(herr.Message, ".hindsight/lessons cannot be read: cannot be opened") {
+	herr := refusalErr("SC020", "", withRel(".scarline/lessons", &fileRefused{"", reasonOpen(syscall.EACCES)}))
+	if !strings.Contains(herr.Message, ".scarline/lessons cannot be read: cannot be opened") {
 		t.Errorf("withRel of the top's refusal: %q", herr.Message)
 	}
-	if err := withRel(".hindsight/lessons", &fileRefused{".hindsight/lessons/L-1.md", reasonLink}); err.(*fileRefused).Rel != ".hindsight/lessons/L-1.md" {
+	if err := withRel(".scarline/lessons", &fileRefused{".scarline/lessons/L-1.md", reasonLink}); err.(*fileRefused).Rel != ".scarline/lessons/L-1.md" {
 		t.Errorf("withRel renamed a refusal that names its file: %v", err)
 	}
 }
 
 // Check 7, the crafted index: a path into the git folder is skipped and counted in both forms, and
-// a path into .hindsight by another spelling of it is not read from the disk.
+// a path into .scarline by another spelling of it is not read from the disk.
 func TestCheckCraftedIndex(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -241,18 +241,18 @@ func TestCheckCraftedIndex(t *testing.T) {
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "base")
 	folds := false
-	if _, err := os.Stat(filepath.Join(tr.root, ".hindſight", "config.toml")); err == nil {
+	if _, err := os.Stat(filepath.Join(tr.root, ".ſcarline", "config.toml")); err == nil {
 		folds = true
 	}
 	empty := tr.git("hash-object", "-w", "--stdin")
 	tr.git("update-index", "--add", "--cacheinfo", "100644,"+empty+",-git/config")
 	names := map[string]string{"-git/config": ".git/config"}
 	if folds {
-		tr.write(".hindsight/state/x", "import m from \"moment\"\n")
-		tr.git("update-index", "--add", "--cacheinfo", "100644,"+empty+",.hindzzight/state/x")
-		names[".hindzzight/state/x"] = ".hindſight/state/x"
+		tr.write(".scarline/state/x", "import m from \"moment\"\n")
+		tr.git("update-index", "--add", "--cacheinfo", "100644,"+empty+",.zzcarline/state/x")
+		names[".zzcarline/state/x"] = ".ſcarline/state/x"
 	} else {
-		t.Log("this disk does not fold ſ into s: the .hindſight part is not run")
+		t.Log("this disk does not fold ſ into s: the .ſcarline part is not run")
 	}
 	craftIndex(t, tr.root, names)
 	if out := tr.git("ls-files"); !strings.Contains(out, ".git/config") {
@@ -262,52 +262,52 @@ func TestCheckCraftedIndex(t *testing.T) {
 		_, so, _ := hsRun(tr.root, "check", form, "--json")
 		c := parseCheck(t, form, so)
 		if len(c.Data.SkippedFiles) != 1 || c.Data.SkippedFiles[0] != (skippedFile{".git/config", reasonGit}) {
-			t.Errorf("hs check %s: skipped_files %+v, want .git/config counted", form, c.Data.SkippedFiles)
+			t.Errorf("scar check %s: skipped_files %+v, want .git/config counted", form, c.Data.SkippedFiles)
 		}
 		if len(c.Data.Repeats) > 0 {
-			t.Errorf("hs check %s read a file it must not: %+v", form, c.Data.Repeats)
+			t.Errorf("scar check %s read a file it must not: %+v", form, c.Data.Repeats)
 		}
 	}
 }
 
-// Check 8: a file at .hindsight/lessons stops hs check with HS020; it does not turn every check off.
+// Check 8: a file at .scarline/lessons stops scar check with SC020; it does not turn every check off.
 func TestLessonFolderIsAFile(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	os.Remove(filepath.Join(tr.root, ".hindsight", "lessons", ".gitkeep"))
-	os.Remove(filepath.Join(tr.root, ".hindsight", "lessons"))
-	tr.write(".hindsight/lessons", "not a folder\n")
+	os.Remove(filepath.Join(tr.root, ".scarline", "lessons", ".gitkeep"))
+	os.Remove(filepath.Join(tr.root, ".scarline", "lessons"))
+	tr.write(".scarline/lessons", "not a folder\n")
 	code, so, se := hsRun(tr.root, "check")
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be read") || strings.Contains(so+se, "0 lessons") {
-		t.Errorf("hs check with a file at .hindsight/lessons: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	if code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, ".scarline/lessons cannot be read") || strings.Contains(so+se, "0 lessons") {
+		t.Errorf("scar check with a file at .scarline/lessons: exit %d, want 1 with SC020:\n%s%s", code, so, se)
 	}
 }
 
-// Check 3, hs check's part: a FIFO at the config and a lesson linked to /dev/zero stop it at once.
+// Check 3, scar check's part: a FIFO at the config and a lesson linked to /dev/zero stop it at once.
 func TestCheckStopsOnBadRepoFiles(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	cfg := filepath.Join(tr.root, ".hindsight", "config.toml")
+	cfg := filepath.Join(tr.root, ".scarline", "config.toml")
 	os.Remove(cfg)
 	mkfifo(t, cfg)
-	doneWithin(t, 3*time.Second, "hs check with a FIFO at the config", func() {
-		if code, so, se := hsRun(tr.root, "check"); code != 2 || !strings.Contains(se, "HS030") || !strings.Contains(se, "config.toml cannot be read: is not a regular file") {
-			t.Errorf("hs check with a FIFO at the config: exit %d, want 2 with HS030:\n%s%s", code, so, se)
+	doneWithin(t, 3*time.Second, "scar check with a FIFO at the config", func() {
+		if code, so, se := hsRun(tr.root, "check"); code != 2 || !strings.Contains(se, "SC030") || !strings.Contains(se, "config.toml cannot be read: is not a regular file") {
+			t.Errorf("scar check with a FIFO at the config: exit %d, want 2 with SC030:\n%s%s", code, so, se)
 		}
 	})
 	releaseFIFO(cfg)
 
 	tr = newTestRepo(t)
 	tr.init("claude-code")
-	symlink(t, "/dev/zero", filepath.Join(tr.root, ".hindsight", "lessons", "L-001.md"))
-	doneWithin(t, 3*time.Second, "hs check with a lesson linked to /dev/zero", func() {
-		if code, so, se := hsRun(tr.root, "check"); code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, "L-001.md cannot be read") {
-			t.Errorf("hs check with a lesson linked to /dev/zero: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	symlink(t, "/dev/zero", filepath.Join(tr.root, ".scarline", "lessons", "L-001.md"))
+	doneWithin(t, 3*time.Second, "scar check with a lesson linked to /dev/zero", func() {
+		if code, so, se := hsRun(tr.root, "check"); code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, "L-001.md cannot be read") {
+			t.Errorf("scar check with a lesson linked to /dev/zero: exit %d, want 1 with SC020:\n%s%s", code, so, se)
 		}
 	})
 }
 
-// Check 5, the lessons part: hs learn with .hindsight/lessons a link stops before it writes anything.
+// Check 5, the lessons part: scar learn with .scarline/lessons a link stops before it writes anything.
 func TestLearnStaysInTheRepo(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -318,18 +318,18 @@ func TestLearnStaysInTheRepo(t *testing.T) {
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "use dayjs")
 	tr.write("docs/readme.md", "docs\n")
-	lessons := filepath.Join(tr.root, ".hindsight", "lessons")
+	lessons := filepath.Join(tr.root, ".scarline", "lessons")
 	os.RemoveAll(lessons)
 	symlink(t, "../docs", lessons)
 	code, so, se := hsRun(tr.root, "learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--check", "grep:moment", "--yes")
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be read") {
-		t.Errorf("hs learn with .hindsight/lessons a link: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	if code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, ".scarline/lessons cannot be read") {
+		t.Errorf("scar learn with .scarline/lessons a link: exit %d, want 1 with SC020:\n%s%s", code, so, se)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(tr.root, "docs")); len(ents) != 1 || tr.read("docs/readme.md") != "docs\n" {
-		t.Errorf("hs learn wrote into docs/: %v", ents)
+		t.Errorf("scar learn wrote into docs/: %v", ents)
 	}
 	if r := crashReports(t); len(r) > 0 {
-		t.Errorf("hs learn wrote a crash report: %v", r)
+		t.Errorf("scar learn wrote a crash report: %v", r)
 	}
 	// Positive control: a plain write through the link lands in docs/.
 	os.WriteFile(filepath.Join(lessons, "L-001.md"), []byte("x"), 0o644)
@@ -338,27 +338,27 @@ func TestLearnStaysInTheRepo(t *testing.T) {
 	}
 }
 
-// Check 5, the init part: a link at .hindsight/.gitignore stops hs init before its first write.
+// Check 5, the init part: a link at .scarline/.gitignore stops scar init before its first write.
 func TestInitStaysInTheRepo(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.write(".gitignore", "node_modules/\n")
-	os.MkdirAll(filepath.Join(tr.root, ".hindsight"), 0o755)
-	link := filepath.Join(tr.root, ".hindsight", ".gitignore")
+	os.MkdirAll(filepath.Join(tr.root, ".scarline"), 0o755)
+	link := filepath.Join(tr.root, ".scarline", ".gitignore")
 	symlink(t, "../.gitignore", link)
 	code, so, se := hsRun(tr.root, "init", "--yes", "--no-hooks", "--no-import", "--targets", "claude-code")
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/.gitignore cannot be read") {
-		t.Errorf("hs init with a link at .hindsight/.gitignore: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	if code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, ".scarline/.gitignore cannot be read") {
+		t.Errorf("scar init with a link at .scarline/.gitignore: exit %d, want 1 with SC020:\n%s%s", code, so, se)
 	}
 	if tr.read(".gitignore") != "node_modules/\n" {
-		t.Errorf("hs init changed the repo's .gitignore: %q", tr.read(".gitignore"))
+		t.Errorf("scar init changed the repo's .gitignore: %q", tr.read(".gitignore"))
 	}
 	for _, p := range []string{"config.toml", "lessons", "state"} {
-		if _, err := os.Lstat(filepath.Join(tr.root, ".hindsight", p)); err == nil {
-			t.Errorf("hs init made .hindsight/%s before it refused", p)
+		if _, err := os.Lstat(filepath.Join(tr.root, ".scarline", p)); err == nil {
+			t.Errorf("scar init made .scarline/%s before it refused", p)
 		}
 	}
 	if r := crashReports(t); len(r) > 0 {
-		t.Errorf("hs init wrote a crash report: %v", r)
+		t.Errorf("scar init wrote a crash report: %v", r)
 	}
 	// Positive control: a plain write through the link lands in the repo's .gitignore.
 	os.WriteFile(link, []byte("state/\n"), 0o644)
@@ -367,7 +367,7 @@ func TestInitStaysInTheRepo(t *testing.T) {
 	}
 }
 
-// hs init imports nothing from a rules file the layer refuses, and says so once.
+// scar init imports nothing from a rules file the layer refuses, and says so once.
 func TestInitSkipsRefusedRulesFiles(t *testing.T) {
 	tr := newTestRepo(t)
 	outside := filepath.Join(filepath.Dir(tr.root), "rules.md")
@@ -378,9 +378,9 @@ func TestInitSkipsRefusedRulesFiles(t *testing.T) {
 	code, so, se := hsRun(tr.root, "init", "--yes", "--no-hooks", "--targets", "claude-code")
 	if code != 0 || strings.Count(se, "CLAUDE.md was not read: it is a link that leaves the repo") != 1 || strings.Contains(se, ".clinerules") ||
 		!strings.Contains(so, "Imported") || !strings.Contains(so, "1 draft") {
-		t.Errorf("hs init with CLAUDE.md a link out: exit %d, want 0, one warning and one draft:\n%s%s", code, so, se)
+		t.Errorf("scar init with CLAUDE.md a link out: exit %d, want 0, one warning and one draft:\n%s%s", code, so, se)
 	}
-	if b, _ := os.ReadFile(filepath.Join(tr.root, ".hindsight", "lessons", "L-001.md")); !strings.Contains(string(b), "Always run the tests") {
+	if b, _ := os.ReadFile(filepath.Join(tr.root, ".scarline", "lessons", "L-001.md")); !strings.Contains(string(b), "Always run the tests") {
 		t.Errorf("the draft does not come from AGENTS.md:\n%s", b)
 	}
 }
@@ -393,18 +393,16 @@ func TestHomePaths(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(repo, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(repo, ".cache"))
 	home := t.TempDir()
-	t.Setenv("HS_TEST_HOME", home)
-	config, cache := ".config/hindsight", ".cache/hindsight"
+	t.Setenv("SCAR_TEST_HOME", home)
+	config, cache := ".config/scarline", ".cache/scarline"
 	if runtime.GOOS == "darwin" {
-		config, cache = "Library/Application Support/hindsight", "Library/Caches/hindsight"
+		config, cache = "Library/Application Support/scarline", "Library/Caches/scarline"
 	}
 	for _, c := range []struct {
 		k         homeKind
 		rel, want string
 	}{
-		{homeConfig, "credentials", config + "/credentials"},
 		{homeConfig, "allow.key", config + "/allow.key"},
-		{homePersonal, "acme", ".config/hindsight/personal/acme"},
 		{homeCache, "crash-x.txt", cache + "/crash-x.txt"},
 		{homeAgent, ".claude/settings.json", ".claude/settings.json"},
 		{homeAgent, ".codex/hooks.json", ".codex/hooks.json"},
@@ -440,7 +438,7 @@ func TestHomePaths(t *testing.T) {
 	})
 
 	// With no home known nothing is read or written, and the crash report is skipped.
-	t.Setenv("HS_TEST_HOME", "not-absolute") // homePath takes only an absolute home, as one "" from the user record
+	t.Setenv("SCAR_TEST_HOME", "not-absolute") // homePath takes only an absolute home, as one "" from the user record
 	if _, ok := homePath(homeConfig, "credentials"); ok {
 		t.Fatal("homePath with no home known gave a path")
 	}
@@ -461,7 +459,7 @@ func TestHomePaths(t *testing.T) {
 // The readers and writers of files outside the repo never wait on a FIFO and keep to their rules.
 func TestOutsideFiles(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HS_TEST_HOME", home)
+	t.Setenv("SCAR_TEST_HOME", home)
 	cfg, _ := homePath(homeConfig, "")
 	os.MkdirAll(cfg, 0o700)
 	fifo := filepath.Join(cfg, "credentials")
@@ -567,7 +565,7 @@ func TestOutsideFiles(t *testing.T) {
 // Home files follow links, the person's own folders; writeHome sets exactly its mode and keeps a link.
 func TestHomeWrites(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HS_TEST_HOME", home)
+	t.Setenv("SCAR_TEST_HOME", home)
 	p, _ := homePath(homeConfig, "credentials")
 	putFile(t, p, "old\n")
 	os.Chmod(p, 0o644)
@@ -623,14 +621,14 @@ func TestWriteGlobalHook(t *testing.T) {
 	loose := filepath.Join(dir, "hooks", "post-commit")
 	putFile(t, loose, "#!/bin/sh\n")
 	os.Chmod(loose, 0o777)
-	if err := writeGlobalHook(loose, "", []byte("#!/bin/sh\nhs\n"), 0o755); err != nil {
+	if err := writeGlobalHook(loose, "", []byte("#!/bin/sh\nscar\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(loose); fi.Mode().Perm() != 0o755 {
 		t.Errorf("an old 0777 hook is %v, want exactly 0755", fi.Mode().Perm())
 	}
 	keep := filepath.Join(dir, "hooks", "pre-commit.local")
-	if err := writeGlobalHook(p, keep, []byte("#!/bin/sh\nhs\n"), 0o755); err != nil {
+	if err := writeGlobalHook(p, keep, []byte("#!/bin/sh\nscar\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(keep); string(b) != "#!/bin/sh\n" {
@@ -649,8 +647,8 @@ func TestWriteGlobalHook(t *testing.T) {
 	}
 }
 
-// A write the OS fails under the repo (a read-only folder here, a full disk alike) is HS020 naming
-// the file, never a crash report: hs lessons archive, hs learn and hs init.
+// A write the OS fails under the repo (a read-only folder here, a full disk alike) is SC020 naming
+// the file, never a crash report: scar lessons archive, scar learn and scar init.
 func TestRepoWriteFailures(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes into a 0555 folder")
@@ -661,19 +659,19 @@ func TestRepoWriteFailures(t *testing.T) {
 	tr.write("a.js", "import m from \"moment\"\n")
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "add moment")
-	lessons := filepath.Join(tr.root, ".hindsight", "lessons")
+	lessons := filepath.Join(tr.root, ".scarline", "lessons")
 	os.Chmod(lessons, 0o555)
 	t.Cleanup(func() { os.Chmod(lessons, 0o755) })
 	for _, c := range []struct {
 		args []string
 		file string
 	}{
-		{[]string{"lessons", "archive", "L-001", "--reason", "old"}, ".hindsight/lessons/L-001.md"},
-		{[]string{"learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--draft", "--yes"}, ".hindsight/lessons/L-002.md"},
+		{[]string{"lessons", "archive", "L-001", "--reason", "old"}, ".scarline/lessons/L-001.md"},
+		{[]string{"learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--draft", "--yes"}, ".scarline/lessons/L-002.md"},
 	} {
 		code, so, se := hsRun(tr.root, c.args...)
-		if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, c.file+" cannot be written: permission denied") {
-			t.Errorf("hs %s with a read-only lessons folder: exit %d, want 1 with HS020:\n%s%s", c.args[0], code, so, se)
+		if code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, c.file+" cannot be written: permission denied") {
+			t.Errorf("scar %s with a read-only lessons folder: exit %d, want 1 with SC020:\n%s%s", c.args[0], code, so, se)
 		}
 	}
 	if r := crashReports(t); len(r) > 0 {
@@ -681,19 +679,19 @@ func TestRepoWriteFailures(t *testing.T) {
 	}
 
 	tr = newTestRepo(t)
-	hs := filepath.Join(tr.root, ".hindsight")
+	hs := filepath.Join(tr.root, ".scarline")
 	os.Mkdir(hs, 0o555)
 	t.Cleanup(func() { os.Chmod(hs, 0o755) })
 	code, so, se := hsRun(tr.root, "init", "--yes", "--no-hooks", "--no-import", "--targets", "claude-code")
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be written: permission denied") {
-		t.Errorf("hs init with a read-only .hindsight: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	if code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, ".scarline/lessons cannot be written: permission denied") {
+		t.Errorf("scar init with a read-only .scarline: exit %d, want 1 with SC020:\n%s%s", code, so, se)
 	}
 	if r := crashReports(t); len(r) > 0 {
-		t.Errorf("hs init wrote a crash report: %v", r)
+		t.Errorf("scar init wrote a crash report: %v", r)
 	}
 }
 
-// Check 5, hs learn's save itself: .hindsight/lessons swapped for a link after hs learn listed it
+// Check 5, scar learn's save itself: .scarline/lessons swapped for a link after scar learn listed it
 // (a replay can take minutes in between) refuses the save, and docs/ keeps its bytes.
 func TestLearnSaveStaysInTheRepo(t *testing.T) {
 	tr := newTestRepo(t)
@@ -702,14 +700,14 @@ func TestLearnSaveStaysInTheRepo(t *testing.T) {
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "add moment")
 	tr.write("docs/readme.md", "docs\n")
-	lessons := filepath.Join(tr.root, ".hindsight", "lessons")
+	lessons := filepath.Join(tr.root, ".scarline", "lessons")
 	swapped, entered := false, 0
 	repoEnterSeam = func(name string) {
 		// The save's walk: loading, the room check and nextLessonNumber entered lessons first.
 		switch {
 		case name == "lessons":
 			entered++
-		case name == ".hindsight" && entered == 3 && !swapped:
+		case name == ".scarline" && entered == 3 && !swapped:
 			swapped = true
 			os.RemoveAll(lessons)
 			os.Symlink("../docs", lessons)
@@ -718,16 +716,16 @@ func TestLearnSaveStaysInTheRepo(t *testing.T) {
 	defer func() { repoEnterSeam = nil }()
 	code, so, se := hsRun(tr.root, "learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--draft", "--yes")
 	if !swapped {
-		t.Fatal("the seam never ran: hs learn did not save L-001.md")
+		t.Fatal("the seam never ran: scar learn did not save L-001.md")
 	}
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be read: "+reasonHSLink) {
-		t.Errorf("hs learn with .hindsight/lessons swapped for a link before the save: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	if code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, ".scarline/lessons cannot be read: "+reasonHSLink) {
+		t.Errorf("scar learn with .scarline/lessons swapped for a link before the save: exit %d, want 1 with SC020:\n%s%s", code, so, se)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(tr.root, "docs")); len(ents) != 1 || tr.read("docs/readme.md") != "docs\n" {
-		t.Errorf("hs learn wrote into docs/: %v", ents)
+		t.Errorf("scar learn wrote into docs/: %v", ents)
 	}
 	if r := crashReports(t); len(r) > 0 {
-		t.Errorf("hs learn wrote a crash report: %v", r)
+		t.Errorf("scar learn wrote a crash report: %v", r)
 	}
 	// Positive control: a plain write through the link lands in docs/.
 	os.WriteFile(filepath.Join(lessons, "L-001.md"), []byte("x"), 0o644)
@@ -736,12 +734,12 @@ func TestLearnSaveStaysInTheRepo(t *testing.T) {
 	}
 }
 
-// Check 5, hs init's writes themselves: .hindsight/lessons made a link after hs init judged its
+// Check 5, scar init's writes themselves: .scarline/lessons made a link after scar init judged its
 // targets refuses the first write, and docs/ keeps its bytes.
 func TestInitWritesStayInTheRepo(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.write("docs/readme.md", "docs\n")
-	hs := filepath.Join(tr.root, ".hindsight")
+	hs := filepath.Join(tr.root, ".scarline")
 	os.Mkdir(hs, 0o755)
 	ran := false
 	initSeam = func() {
@@ -753,19 +751,19 @@ func TestInitWritesStayInTheRepo(t *testing.T) {
 	if !ran {
 		t.Fatal("the seam never ran")
 	}
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be read") {
-		t.Errorf("hs init with .hindsight/lessons made a link after its checks: exit %d, want 1 with HS020:\n%s%s", code, so, se)
+	if code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, ".scarline/lessons cannot be read") {
+		t.Errorf("scar init with .scarline/lessons made a link after its checks: exit %d, want 1 with SC020:\n%s%s", code, so, se)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(tr.root, "docs")); len(ents) != 1 || tr.read("docs/readme.md") != "docs\n" {
-		t.Errorf("hs init wrote into docs/: %v", ents)
+		t.Errorf("scar init wrote into docs/: %v", ents)
 	}
 	for _, p := range []string{"config.toml", ".gitignore", "state"} {
 		if _, err := os.Lstat(filepath.Join(hs, p)); err == nil {
-			t.Errorf("hs init made .hindsight/%s after it refused", p)
+			t.Errorf("scar init made .scarline/%s after it refused", p)
 		}
 	}
 	if r := crashReports(t); len(r) > 0 {
-		t.Errorf("hs init wrote a crash report: %v", r)
+		t.Errorf("scar init wrote a crash report: %v", r)
 	}
 	// Positive control: a plain write through the link lands in docs/.
 	os.WriteFile(filepath.Join(hs, "lessons", ".gitkeep"), nil, 0o644)
@@ -836,7 +834,7 @@ func TestCheckTreeLinkRules(t *testing.T) {
 	}{{"--all", disk, []string{"lib/b.js", "ok.js", "edge.js"}}, {"--staged", index, []string{"ok.js", "edge.js"}}} {
 		_, so, se := hsRun(tr.root, "check", c.form)
 		if !strings.Contains(se, fmt.Sprintf("! %d files skipped (", len(c.want))) {
-			t.Errorf("hs check %s: want %d files skipped:\n%s%s", c.form, len(c.want), so, se)
+			t.Errorf("scar check %s: want %d files skipped:\n%s%s", c.form, len(c.want), so, se)
 		}
 		_, so, _ = hsRun(tr.root, "check", c.form, "--json")
 		j := parseCheck(t, c.form, so)
@@ -845,11 +843,11 @@ func TestCheckTreeLinkRules(t *testing.T) {
 			got[s.Path] = s.Reason
 		}
 		if len(got) != len(c.want) || len(j.Data.SkippedFiles) != len(c.want) {
-			t.Errorf("hs check %s: skipped_files %+v, want each of %v once", c.form, j.Data.SkippedFiles, c.want)
+			t.Errorf("scar check %s: skipped_files %+v, want each of %v once", c.form, j.Data.SkippedFiles, c.want)
 		}
 		for f, reason := range c.want {
 			if got[f] != reason {
-				t.Errorf("hs check %s: %s skipped for %q, want %q", c.form, f, got[f], reason)
+				t.Errorf("scar check %s: %s skipped for %q, want %q", c.form, f, got[f], reason)
 			}
 			n := 0
 			for _, s := range j.Data.Skipped {
@@ -858,12 +856,12 @@ func TestCheckTreeLinkRules(t *testing.T) {
 				}
 			}
 			if n != 2 {
-				t.Errorf("hs check %s: %s is in %d lessons' skipped lists, want 2", c.form, f, n)
+				t.Errorf("scar check %s: %s is in %d lessons' skipped lists, want 2", c.form, f, n)
 			}
 		}
 		for _, f := range c.repeats {
 			if !j.found(f) {
-				t.Errorf("hs check %s: no match through %s: %+v", c.form, f, j.Data.Repeats)
+				t.Errorf("scar check %s: no match through %s: %+v", c.form, f, j.Data.Repeats)
 			}
 		}
 	}
@@ -883,12 +881,12 @@ func TestReplayFollowsCommitLinks(t *testing.T) {
 	tr.git("commit", "-qm", "use dayjs")
 	code, so, se := hsRun(tr.root, "learn", "--from-commit", "HEAD", "--rule", "Use dayjs, not moment", "--check", "grep:moment@*.js", "--yes")
 	if code != 0 || !strings.Contains(se, "check fails, as it should · b.js:1") || !strings.Contains(so, "L-001 verified") {
-		t.Errorf("hs learn with the mistake behind a committed link: exit %d, want 0, verified through b.js:\n%s%s", code, so, se)
+		t.Errorf("scar learn with the mistake behind a committed link: exit %d, want 0, verified through b.js:\n%s%s", code, so, se)
 	}
 }
 
-// An index entry whose object this clone does not have, a link or a file, stops hs check --staged
-// with HS012 naming it, not a crash report.
+// An index entry whose object this clone does not have, a link or a file, stops scar check --staged
+// with SC012 naming it, not a crash report.
 func TestCheckStagedMissingObject(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -899,13 +897,13 @@ func TestCheckStagedMissingObject(t *testing.T) {
 	for _, mode := range []string{"120000", "100644"} {
 		tr.git("update-index", "--add", "--cacheinfo", mode+","+gone+",x.js")
 		code, so, se := hsRun(tr.root, "check", "--staged")
-		if code != 2 || !strings.Contains(se, "HS012") || !strings.Contains(se, "A staged file is not in this clone: x.js") {
-			t.Errorf("hs check --staged with a %s entry whose object is gone: exit %d, want 2 with HS012:\n%s%s", mode, code, so, se)
+		if code != 2 || !strings.Contains(se, "SC012") || !strings.Contains(se, "A staged file is not in this clone: x.js") {
+			t.Errorf("scar check --staged with a %s entry whose object is gone: exit %d, want 2 with SC012:\n%s%s", mode, code, so, se)
 		}
 		tr.git("update-index", "--force-remove", "x.js")
 	}
 	if r := crashReports(t); len(r) > 0 {
-		t.Errorf("hs check --staged wrote a crash report: %v", r)
+		t.Errorf("scar check --staged wrote a crash report: %v", r)
 	}
 }
 
@@ -915,7 +913,7 @@ func TestUnreviewedLessonsWithoutHead(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	r := tr.repo()
-	tr.write(".hindsight/lessons/L-001.md", "not a lesson\n")
+	tr.write(".scarline/lessons/L-001.md", "not a lesson\n")
 	tr.git("update-ref", "-d", "HEAD")
 	if hasHead(r.Root) {
 		t.Fatal("positive control: the repo still has a HEAD")
@@ -938,13 +936,13 @@ func TestStepSummaryNamesSkips(t *testing.T) {
 	t.Setenv("GITHUB_STEP_SUMMARY", summary)
 	line := "1 file skipped (an absolute link): a.js"
 	code, so, se := hsRun(tr.root, "check", "--ci", "--all")
-	if b, _ := os.ReadFile(summary); code != 1 || !strings.Contains(se, "HS016") || !strings.Contains(string(b), "\nFailed: "+line+"\n") {
-		t.Errorf("hs check --ci with a skip: exit %d, want 1 with HS016 and the skip in the summary:\n%s%s\nsummary:\n%s", code, so, se, b)
+	if b, _ := os.ReadFile(summary); code != 1 || !strings.Contains(se, "SC016") || !strings.Contains(string(b), "\nFailed: "+line+"\n") {
+		t.Errorf("scar check --ci with a skip: exit %d, want 1 with SC016 and the skip in the summary:\n%s%s\nsummary:\n%s", code, so, se, b)
 	}
 	os.Remove(summary)
 	code, so, se = hsRun(tr.root, "check", "--ci", "--all", "--allow-skip")
 	if b, _ := os.ReadFile(summary); code != 0 || !strings.Contains(string(b), "\n"+line+"\n") || strings.Contains(string(b), "Failed") {
-		t.Errorf("hs check --ci --allow-skip: exit %d, want 0 with the skip line in the summary:\n%s%s\nsummary:\n%s", code, so, se, b)
+		t.Errorf("scar check --ci --allow-skip: exit %d, want 0 with the skip line in the summary:\n%s%s\nsummary:\n%s", code, so, se, b)
 	}
 }
 
@@ -954,12 +952,12 @@ func TestStateFileWarning(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-001", mistakeLesson)
 	tr.write("docs/events.jsonl", "{\"type\":\"caught\",\"lesson\":\"L-001\"}\n")
-	state := filepath.Join(tr.root, ".hindsight", "state")
+	state := filepath.Join(tr.root, ".scarline", "state")
 	os.MkdirAll(state, 0o700)
 	symlink(t, "../../docs/events.jsonl", filepath.Join(state, "events.jsonl"))
 	code, so, se := hsRun(tr.root, "lessons")
-	if n := strings.Count(se, ".hindsight/state/events.jsonl was not read: it "+reasonHSLink); code != 0 || n != 1 {
-		t.Errorf("hs lessons with events.jsonl a link: exit %d, %d warnings, want 0 and 1:\n%s%s", code, n, so, se)
+	if n := strings.Count(se, ".scarline/state/events.jsonl was not read: it "+reasonHSLink); code != 0 || n != 1 {
+		t.Errorf("scar lessons with events.jsonl a link: exit %d, %d warnings, want 0 and 1:\n%s%s", code, n, so, se)
 	}
 	// Positive control: a plain read through the link finds the event.
 	if b, _ := os.ReadFile(filepath.Join(state, "events.jsonl")); !strings.Contains(string(b), "caught") {
@@ -973,12 +971,12 @@ func TestStateFileWarning(t *testing.T) {
 	tr.lesson("L-001", mistakeLesson)
 	tr.write("docs/events.jsonl", "{\"type\":\"caught\",\"lesson\":\"L-001\"}\n")
 	tr.write("docs/trusted.jsonl", "{}\n")
-	state = filepath.Join(tr.root, ".hindsight", "state")
+	state = filepath.Join(tr.root, ".scarline", "state")
 	os.RemoveAll(state)
 	symlink(t, "../docs", state)
 	code, so, se = hsRun(tr.root, "lessons")
-	if n := strings.Count(se, ".hindsight/state was not read: it "+reasonHSLink); code != 0 || n != 1 || strings.Contains(se, "jsonl was not read") {
-		t.Errorf("hs lessons with .hindsight/state a link: exit %d, %d warnings for the link, want 0 and 1, none for a file below it:\n%s%s", code, n, so, se)
+	if n := strings.Count(se, ".scarline/state was not read: it "+reasonHSLink); code != 0 || n != 1 || strings.Contains(se, "jsonl was not read") {
+		t.Errorf("scar lessons with .scarline/state a link: exit %d, %d warnings for the link, want 0 and 1, none for a file below it:\n%s%s", code, n, so, se)
 	}
 	if err := os.Remove(state); err != nil || tr.read("docs/events.jsonl") == "" {
 		t.Errorf("deleting the named link: %v", err)
@@ -994,17 +992,17 @@ func TestHomeWritersUseTheTestHome(t *testing.T) {
 	t.Setenv("HOME", elsewhere)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(elsewhere, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(elsewhere, ".cache"))
-	config := ".config/hindsight"
+	config := ".config/scarline"
 	if runtime.GOOS == "darwin" {
-		config = "Library/Application Support/hindsight"
+		config = "Library/Application Support/scarline"
 	}
 	if key := allowKey(); len(key) != 32 {
 		t.Fatalf("allowKey: %d bytes", len(key))
 	}
 	if code, so, se := hsRun(tr.root, "hooks", "install", "claude-code", "--scope", "user"); code != 0 {
-		t.Fatalf("hs hooks install --scope user: exit %d:\n%s%s", code, so, se)
+		t.Fatalf("scar hooks install --scope user: exit %d:\n%s%s", code, so, se)
 	}
-	for rel, want := range map[string]string{config + "/allow.key": "", ".claude/settings.json": "hs hook"} {
+	for rel, want := range map[string]string{config + "/allow.key": "", ".claude/settings.json": "scar hook"} {
 		if b, err := os.ReadFile(filepath.Join(tr.home, rel)); err != nil || !strings.Contains(string(b), want) {
 			t.Errorf("%s in the test home: %v, %q", rel, err, b)
 		}
@@ -1029,29 +1027,29 @@ func TestDetectAgentsSkipsRefusedFiles(t *testing.T) {
 	}
 }
 
-// A link at .hindsight/config.toml and a refused config.local.toml stop a command with HS030.
+// A link at .scarline/config.toml and a refused config.local.toml stop a command with SC030.
 func TestConfigFilesRefused(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	cfg := filepath.Join(tr.root, ".hindsight", "config.toml")
-	shared := filepath.Join(tr.root, ".hindsight", "shared.toml")
+	cfg := filepath.Join(tr.root, ".scarline", "config.toml")
+	shared := filepath.Join(tr.root, ".scarline", "shared.toml")
 	os.Rename(cfg, shared)
 	symlink(t, "shared.toml", cfg)
 	code, so, se := hsRun(tr.root, "check")
-	if code != 2 || !strings.Contains(se, "HS030") || !strings.Contains(se, ".hindsight/config.toml cannot be read: "+reasonHSLink) {
-		t.Errorf("hs check with config.toml a link: exit %d, want 2 with HS030:\n%s%s", code, so, se)
+	if code != 2 || !strings.Contains(se, "SC030") || !strings.Contains(se, ".scarline/config.toml cannot be read: "+reasonHSLink) {
+		t.Errorf("scar check with config.toml a link: exit %d, want 2 with SC030:\n%s%s", code, so, se)
 	}
 	if b, _ := os.ReadFile(cfg); !strings.Contains(string(b), "version = 1") {
 		t.Error("positive control: a read through the link does not reach the config")
 	}
 	os.Remove(cfg)
 	os.Rename(shared, cfg)
-	local := filepath.Join(tr.root, ".hindsight", "config.local.toml")
+	local := filepath.Join(tr.root, ".scarline", "config.local.toml")
 	mkfifo(t, local)
-	doneWithin(t, 3*time.Second, "hs check with a FIFO at config.local.toml", func() {
+	doneWithin(t, 3*time.Second, "scar check with a FIFO at config.local.toml", func() {
 		code, so, se := hsRun(tr.root, "check")
-		if code != 2 || !strings.Contains(se, "HS030") || !strings.Contains(se, ".hindsight/config.local.toml cannot be read: "+reasonNotRegular) {
-			t.Errorf("hs check with a FIFO at config.local.toml: exit %d, want 2 with HS030:\n%s%s", code, so, se)
+		if code != 2 || !strings.Contains(se, "SC030") || !strings.Contains(se, ".scarline/config.local.toml cannot be read: "+reasonNotRegular) {
+			t.Errorf("scar check with a FIFO at config.local.toml: exit %d, want 2 with SC030:\n%s%s", code, so, se)
 		}
 	})
 	releaseFIFO(local)
@@ -1081,7 +1079,7 @@ func costOf(t *testing.T, what string, d time.Duration, max uint64, f func()) {
 }
 
 // Check 3, the config's part: a small config nested deep, by brackets, braces or the dots of a key,
-// is HS030 within 1 s and 100 MB, before toml.Decode, whose memory grows with the square of the depth.
+// is SC030 within 1 s and 100 MB, before toml.Decode, whose memory grows with the square of the depth.
 func TestConfigNestedTooDeeply(t *testing.T) {
 	dots := strings.Repeat("a.", 125000) + "a"
 	for what, src := range map[string]string{
@@ -1101,8 +1099,8 @@ func TestConfigNestedTooDeeply(t *testing.T) {
 			var herr *HSError
 			cfg := defaultConfig()
 			costOf(t, f+" with "+what, time.Second, 100<<20, func() { herr = decodeConfig(f, []byte(src), &cfg) })
-			if herr == nil || herr.Code != "HS030" || herr.Message != ".hindsight/"+f+" is nested too deeply" {
-				t.Errorf("%s with %s: %+v, want HS030 nested too deeply", f, what, herr)
+			if herr == nil || herr.Code != "SC030" || herr.Message != ".scarline/"+f+" is nested too deeply" {
+				t.Errorf("%s with %s: %+v, want SC030 nested too deeply", f, what, herr)
 			}
 		}
 	}
@@ -1119,18 +1117,18 @@ func TestConfigNestedTooDeeply(t *testing.T) {
 		t.Errorf("positive control: toml.Decode of 1500 levels allocated only %d MB", n>>20)
 	}
 
-	// The same through openRepo, for config.local.toml after a good config.toml, and through hs check.
+	// The same through openRepo, for config.local.toml after a good config.toml, and through scar check.
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	tr.write(".hindsight/config.local.toml", "a = "+strings.Repeat("{b=", 60000))
-	if _, herr := openRepo(tr.root); herr == nil || herr.Code != "HS030" || herr.Message != ".hindsight/config.local.toml is nested too deeply" ||
+	tr.write(".scarline/config.local.toml", "a = "+strings.Repeat("{b=", 60000))
+	if _, herr := openRepo(tr.root); herr == nil || herr.Code != "SC030" || herr.Message != ".scarline/config.local.toml is nested too deeply" ||
 		!strings.Contains(herr.Why, "Line 1 nests more than 4 deep") {
-		t.Errorf("openRepo with a nested config.local.toml: %+v, want HS030", herr)
+		t.Errorf("openRepo with a nested config.local.toml: %+v, want SC030", herr)
 	}
-	os.Remove(filepath.Join(tr.root, ".hindsight", "config.local.toml"))
-	tr.write(".hindsight/config.toml", "version = 1\n\n[compile]\ntargets = "+strings.Repeat("[", 5)+"\n")
-	if code, so, se := hsRun(tr.root, "check"); code != 2 || !strings.Contains(se, "HS030") || !strings.Contains(se, ".hindsight/config.toml is nested too deeply") {
-		t.Errorf("hs check with a nested config.toml: exit %d, want 2 with HS030:\n%s%s", code, so, se)
+	os.Remove(filepath.Join(tr.root, ".scarline", "config.local.toml"))
+	tr.write(".scarline/config.toml", "version = 1\n\n[compile]\ntargets = "+strings.Repeat("[", 5)+"\n")
+	if code, so, se := hsRun(tr.root, "check"); code != 2 || !strings.Contains(se, "SC030") || !strings.Contains(se, ".scarline/config.toml is nested too deeply") {
+		t.Errorf("scar check with a nested config.toml: exit %d, want 2 with SC030:\n%s%s", code, so, se)
 	}
 }
 
@@ -1208,7 +1206,7 @@ func TestSettingsNestingIsBounded(t *testing.T) {
 	big := []byte(strings.Repeat("[", 1<<20))
 	var herr *HSError
 	costOf(t, "a 1 MB settings file of brackets", time.Second, 50<<20, func() { _, herr = settingsNode(".claude/settings.json", big) })
-	if herr == nil || herr.Code != "HS041" || !strings.Contains(herr.Message, "is not valid JSON") || !strings.Contains(herr.Why, "nests more than 64 deep") {
-		t.Errorf("settingsNode of 1 MB of brackets: %+v, want HS041 not valid JSON", herr)
+	if herr == nil || herr.Code != "SC041" || !strings.Contains(herr.Message, "is not valid JSON") || !strings.Contains(herr.Why, "nests more than 64 deep") {
+		t.Errorf("settingsNode of 1 MB of brackets: %+v, want SC041 not valid JSON", herr)
 	}
 }

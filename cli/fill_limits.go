@@ -191,7 +191,7 @@ func fillStep(f *fill) error {
 	return nil
 }
 
-// stopIfCancelled never returns once a signal came: the writer stops, done removes tmp, and only the signal handler ends hs.
+// stopIfCancelled never returns once a signal came: the writer stops, done removes tmp, and only the signal handler ends scar.
 func stopIfCancelled(f *fill) {
 	if !cancelled() {
 		return
@@ -203,7 +203,7 @@ func stopIfCancelled(f *fill) {
 	select {}
 }
 
-// cancelSignals are the signals that cancel hs and also reach git: a terminal sends its Ctrl-C, Ctrl-\ and hangup to hs's whole process group.
+// cancelSignals are the signals that cancel scar and also reach git: a terminal sends its Ctrl-C, Ctrl-\ and hangup to scar's whole process group.
 var cancelSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 
 // watchSignals relays the cancelSignals that come during a fill, but not one ignored at start, which main's handler leaves alone too.

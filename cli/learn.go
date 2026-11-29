@@ -132,9 +132,9 @@ const (
 )
 
 // contentCoverage records every file's content id. A file the check read is in readID.
-// A file it did not read, including one needs() skips (.hindsight, a managed file), is hidden.
+// A file it did not read, including one needs() skips (.scarline, a managed file), is hidden.
 // held is each hidden blob. When prior is set, a blob that is new or changed is read by id
-// (a path under .hindsight is refused by Read). One this replay cannot read is unseen: that is
+// (a path under .scarline is refused by Read). One this replay cannot read is unseen: that is
 // not a pass. An unchanged hidden blob is not a new place for the match, and is not read.
 func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, command bool, prior *evalled) (blob map[string]string, readID map[string]bool, hideAt map[string]string, held []heldBytes) {
 	blob, readID, hideAt = map[string]string{}, map[string]bool{}, map[string]string{}
@@ -204,7 +204,7 @@ func blobLen(tree *objTree, p string) (int64, bool) {
 }
 
 // blobID is the content id of p. A link uses the file it lands on. A path this tree will not
-// follow (.hindsight) still has its own blob, which is the content a move would hide.
+// follow (.scarline) still has its own blob, which is the content a move would hide.
 func blobID(tree *objTree, p string) (string, bool) {
 	i, ok := tree.find(p)
 	if !ok || tree.ents[i].mode == modeSubmodule {
@@ -525,7 +525,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		if len(bf.findings) == 0 {
 			u.Line("  %s %-9s check passes, but it must fail here", u.sym("✗"), rp.label)
 			noted(before, bf.fill)
-			return nil, replays, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the check does not catch the mistake",
+			return nil, replays, &HSError{Code: "SC010", Exit: 1, Message: "Not verified: the check does not catch the mistake",
 				Why: "Before the fix it finds nothing, so it would miss a repeat too."}
 		}
 		u.Line("  %s %-9s check fails, as it should · %s", u.sym("✗"), rp.label, visible(firstPlace(bf.findings)))
@@ -538,7 +538,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		if len(af.findings) > 0 {
 			u.Line("  %s %-9s check fails, but it must pass here", u.sym("✗"), short(rp.after))
 			noted(after, af.fill)
-			return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
+			return nil, replays, &HSError{Code: "SC011", Exit: 1, Message: "Not verified: the check also flags the fixed code",
 				Why: fmt.Sprintf("It matches %s the fix kept, like %s.\nA check that fails on good code would block your team for nothing.",
 					plural(len(af.findings), "place", "places"), visible(firstPlace(af.findings)))}
 		}
@@ -563,12 +563,12 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 				what = fmt.Sprintf("it does not match %q, the command the agent ran", rp.bad)
 			}
 			u.Line("  %s %-9s %s", u.sym("✗"), "guard", what)
-			return nil, replays, &HSError{Code: "HS010", Exit: 1, Message: "Not verified: the guard does not catch the mistake",
+			return nil, replays, &HSError{Code: "SC010", Exit: 1, Message: "Not verified: the guard does not catch the mistake",
 				Why: "A guard must match the bad command recorded in the session (" + what + ")."}
 		}
 		if rp.good != "" && re.MatchString(rp.good) {
 			u.Line("  %s %-9s also blocks %q", u.sym("✗"), "guard", rp.good)
-			return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the guard also blocks the fix",
+			return nil, replays, &HSError{Code: "SC011", Exit: 1, Message: "Not verified: the guard also blocks the fix",
 				Why: fmt.Sprintf("It matches %q, the command that replaced the mistake.", rp.good)}
 		}
 		allows := ""
@@ -613,7 +613,7 @@ func verify(g *Global, r *Repo, l *Lesson, checks []Check, rp replay) (*Proof, [
 		if guardOK {
 			why += "\nThe guard matched the recorded command. That is not a replay of this file."
 		}
-		return nil, replays, &HSError{Code: "HS011", Exit: 1, Message: "Not verified: the check did not read " + visible(unreadPath) + " in " + short(rp.after),
+		return nil, replays, &HSError{Code: "SC011", Exit: 1, Message: "Not verified: the check did not read " + visible(unreadPath) + " in " + short(rp.after),
 			Why: why,
 			Fix: []string{"Make that file a regular file inside the repo, or delete it, and run this again"}}
 	}
@@ -633,7 +633,7 @@ func parentOf(root, full string) (string, *HSError) {
 	if p, err := git(root, "rev-parse", "--verify", "-q", full+"^"); err == nil && p != "" {
 		return p, nil
 	}
-	e := &HSError{Code: "HS012", Exit: 2, Message: short(full) + " has no parent to compare with",
+	e := &HSError{Code: "SC012", Exit: 2, Message: short(full) + " has no parent to compare with",
 		Why: "Verification needs the commit before the fix.", Fix: []string{"Pick the commit that fixed the mistake"}}
 	if s, _ := git(root, "rev-parse", "--is-shallow-repository"); s == "true" {
 		e.Why = "Verification needs the commit before the fix, and the checkout is shallow, so it is missing."
@@ -652,11 +652,11 @@ func cantRunErr(l *Lesson, err error) *HSError {
 	if errors.Is(err, errCantRun) {
 		why = visibleSource(err.Error()) // a command
 	}
-	return &HSError{Code: "HS015", Exit: 1, Message: l.ID + " could not run its check", Why: why, Fix: []string{toolFix}}
+	return &HSError{Code: "SC015", Exit: 1, Message: l.ID + " could not run its check", Why: why, Fix: []string{toolFix}}
 }
 
 // toolFix is cantRunErr's Fix for a check that could not run: its tool is missing or it timed out.
-const toolFix = "Install the tool or raise check.timeout_ms in .hindsight/config.toml"
+const toolFix = "Install the tool or raise check.timeout_ms in .scarline/config.toml"
 
 // saveUncancelled saves l unless a signal came: then it blocks and the handler exits 130, so nothing is saved after a cancel.
 func saveUncancelled(r *Repo, l *Lesson) error {
@@ -700,7 +700,7 @@ func draftGuard(bad, good string) *Check {
 func ruleFromText(s string) string { return tidyRule(stripRuleLabels(s)) }
 
 // stripRuleLabels drops a leading "no,"/"wrong:" and commit labels like "fix(scope):".
-// hs learn masks secrets between this and tidyRule: after the labels are gone, so a
+// scar learn masks secrets between this and tidyRule: after the labels are gone, so a
 // secret-looking scope does not garble them, and before tidyRule capitalizes and folds spaces.
 func stripRuleLabels(s string) string {
 	const sp = `[\s\v\x{85}\p{Z}]` // what strings.TrimSpace counts as space
@@ -775,7 +775,7 @@ func parseCheckFlag(s string) (Check, *HSError) {
 	return c, nil
 }
 
-// --- hs learn ---
+// --- scar learn ---
 
 func cmdLearn(g *Global, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{"from-session": false, "from-commit": true, "from-pr": true, "test": true,
@@ -785,7 +785,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		return nil, perr
 	}
 	if f.has("from-pr") {
-		return nil, notBuilt("hs learn --from-pr")
+		return nil, notBuilt("scar learn --from-pr")
 	}
 	finding, herr := reviewText(f, "finding")
 	if herr != nil {
@@ -809,7 +809,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			u.Out("No lesson candidate to dismiss")
 			return nil, nil
 		}
-		appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: c.ID, Dismissed: true})
+		appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: c.ID, Dismissed: true})
 		u.Out("%s Dismissed candidate %s · it is not suggested again", u.sym("✓"), c.ID)
 		return map[string]any{"dismissed": c.ID}, nil
 	}
@@ -862,16 +862,16 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			return nil, herr
 		}
 		if cand == nil {
-			return nil, &HSError{Code: "HS070", Exit: 2, Message: "No lesson candidate from your agent hooks",
-				Why: "Candidates come from corrections in Claude Code or Codex sessions (hs hooks install).",
-				Fix: []string{"Name the evidence: hs learn --from-commit <sha> --rule \"<text>\""}}
+			return nil, &HSError{Code: "SC070", Exit: 2, Message: "No lesson candidate from your agent hooks",
+				Why: "Candidates come from corrections in Claude Code or Codex sessions (scar hooks install).",
+				Fix: []string{"Name the evidence: scar learn --from-commit <sha> --rule \"<text>\""}}
 		}
 		if tree := worktreeOf(r); cand.Tree != tree {
 			where := "the main checkout"
 			if cand.Tree != "" {
 				where = "worktree " + visible(cand.Tree)
 			}
-			return nil, &HSError{Code: "HS070", Exit: 2, Message: "This candidate came from " + where + "; run hs learn --from-session there",
+			return nil, &HSError{Code: "SC070", Exit: 2, Message: "This candidate came from " + where + "; run scar learn --from-session there",
 				Why: "Its fix commit is on that work tree's branch, and its edited files are that work tree's.",
 				Fix: []string{sessionFix("cd to that work tree, then ", cand.ID, "")}}
 		}
@@ -899,8 +899,8 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 				if d := lines(dirty); len(d) > 0 {
 					why = "A code check compares the commit before the fix with the fix, and\n" + visible(strings.TrimSpace(d[0][2:])) + " still has uncommitted changes."
 				}
-				return nil, &HSError{Code: "HS014", Exit: 1, Message: "The fix is not committed yet", Why: why,
-					Fix:  []string{"Commit the fix, then name it: hs learn --from-commit <sha> --rule \"<text>\""},
+				return nil, &HSError{Code: "SC014", Exit: 1, Message: "The fix is not committed yet", Why: why,
+					Fix:  []string{"Commit the fix, then name it: scar learn --from-commit <sha> --rule \"<text>\""},
 					Note: "The candidate is kept for 14 days"}
 			}
 			if full, herr = resolveCommit(r.Root, sha); herr != nil {
@@ -913,11 +913,11 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 						"The rule comes from the correction or the commit subject: pass --rule \"<text>\"")
 				}
 			}
-			// HEAD moving is not a record of who committed. Replay of trees is hs learn --from-commit.
-			return nil, &HSError{Code: "HS014", Exit: 1, Message: "This session did not record " + short(full),
-				Why:  "Commit " + short(full) + " is on this branch after the correction.\nHindsight does not treat a commit as this session's because HEAD moved.\nA terminal commit and another session's commit look the same, so this command will not mark a code check verified from it.",
-				Fix:  []string{"If that commit is the one you mean: hs learn --from-commit " + short(full) + " --rule \"<text>\""},
-				Note: "The candidate is kept. A guard is separate: hs learn --from-session --guard '<regex>' checks the recorded command and does not replay files."}
+			// HEAD moving is not a record of who committed. Replay of trees is scar learn --from-commit.
+			return nil, &HSError{Code: "SC014", Exit: 1, Message: "This session did not record " + short(full),
+				Why:  "Commit " + short(full) + " is on this branch after the correction.\nScarline does not treat a commit as this session's because HEAD moved.\nA terminal commit and another session's commit look the same, so this command will not mark a code check verified from it.",
+				Fix:  []string{"If that commit is the one you mean: scar learn --from-commit " + short(full) + " --rule \"<text>\""},
+				Note: "The candidate is kept. A guard is separate: scar learn --from-session --guard '<regex>' checks the recorded command and does not replay files."}
 		}
 	} else {
 		ref := f.str("from-commit", "HEAD")
@@ -1002,7 +1002,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	n, err := nextLessonNumber(r) // before the prompt: no point approving a lesson that cannot be saved
 	if err != nil {
-		return nil, refusalErr("HS020", "", err)
+		return nil, refusalErr("SC020", "", err)
 	}
 	if n > maxLessonNum {
 		return nil, idCapErr()
@@ -1010,7 +1010,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	l.ID = fmt.Sprintf("L-%03d", n)
 	l.ReviewAfter = time.Now().AddDate(0, 0, days).Format("2006-01-02")
 	if err := r.lessonRoom(map[string]int{l.ID + ".md": len(l.Marshal())}); err != nil {
-		return nil, refusalErr("HS020", "", err)
+		return nil, refusalErr("SC020", "", err)
 	}
 	if !f.has("yes") {
 		if !u.interactive() {
@@ -1030,17 +1030,17 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 		why := "Saved without verifying (--draft)."
 		if len(checks) == 0 {
-			why = "Hindsight could not draft a check from this evidence."
+			why = "Scarline could not draft a check from this evidence."
 		}
 		u.Line("%s Saved as draft %s · %s%s", u.sym("○"), l.ID, relTo(r.home(), l.Path), takenNote(l, taken))
 		if len(checks) == 0 {
-			return lessonData(l), &HSError{Code: "HS010", Exit: 1, Message: "Not verified: there is no check", Why: why,
-				Fix: []string{"Add one, like --check grep:<regex> or --check file-absent:<path>, then hs lessons verify " + l.ID}}
+			return lessonData(l), &HSError{Code: "SC010", Exit: 1, Message: "Not verified: there is no check", Why: why,
+				Fix: []string{"Add one, like --check grep:<regex> or --check file-absent:<path>, then scar lessons verify " + l.ID}}
 		}
 		return lessonData(l), nil
 	}
 	// A guard needs the session's bad command to replay; without one it stays proposed
-	// and the other checks verify on their own (as hs lessons verify does).
+	// and the other checks verify on their own (as scar lessons verify does).
 	var unproven []Check
 	if rp.bad == "" {
 		var code []Check
@@ -1054,7 +1054,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		if len(code) > 0 {
 			checks = code
 		} else {
-			unproven = nil // only guards: verify reports HS010
+			unproven = nil // only guards: verify reports SC010
 		}
 	}
 	proof, replays, herr := verify(g, r, l, checks, rp)
@@ -1064,11 +1064,11 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		if err != nil {
 			return nil, repoWriteErr(err)
 		}
-		fix := slices.Clone(herr.Fix) // a replay or a check that could not run keeps its own way out (a fill's HS002, HS012, HS015, the tool's)
+		fix := slices.Clone(herr.Fix) // a replay or a check that could not run keeps its own way out (a fill's SC002, SC012, SC015, the tool's)
 		if len(fix) == 0 {
 			fix = []string{"Fix the check in " + relTo(r.home(), l.Path)}
 		}
-		fix[len(fix)-1] += ", then hs lessons verify " + l.ID
+		fix[len(fix)-1] += ", then scar lessons verify " + l.ID
 		herr.Fix = append([]string{"Saved as draft " + l.ID + takenNote(l, taken) + ". Drafts stay out of rules files and never block."}, fix...)
 		return replayData(l, replays), herr
 	}
@@ -1082,13 +1082,13 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	trustReplayed(u, r, l.ID, checks, f.has("yes"))
 	if cand != nil {
-		appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
+		appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
 	}
 	u.Out("%s %s verified · %s%s", u.sym("✓"), l.ID, relTo(r.home(), l.Path), takenNote(l, taken))
 	if f.has("compile") {
 		return replayData(l, replays), runCompile(g, r, compileOpts{budget: r.Cfg.Compile.Budget})
 	}
-	u.Hint("hs compile to write it into %s", plural(len(r.Cfg.Compile.Targets), "rules file", "rules files"))
+	u.Hint("scar compile to write it into %s", plural(len(r.Cfg.Compile.Targets), "rules file", "rules files"))
 	return replayData(l, replays), nil
 }
 
@@ -1102,20 +1102,20 @@ func onlyGuards(checks []Check) bool {
 	return true
 }
 
-// learnsFromSession: hs learn takes a session's candidate, not a named commit.
+// learnsFromSession: scar learn takes a session's candidate, not a named commit.
 func learnsFromSession(f *flags) bool {
 	return f.has("from-session") || (f.str("from-commit", "") == "" && f.str("test", "") == "")
 }
 
 // reviewText is --finding or --verified-by (section 11 of docs/specs/workspace.md): one line of at
-// most 200 runes after redact, with no hidden character, and only with --from-commit. hs checks
+// most 200 runes after redact, with no hidden character, and only with --from-commit. scar checks
 // its form, never its truth: the proof is the replay.
 func reviewText(f *flags, name string) (string, *HSError) {
 	if !f.has(name) {
 		return "", nil
 	}
 	if !f.has("from-commit") {
-		return "", usageErr("--"+name+" needs --from-commit", "hs learn --from-commit <sha> --"+name+" \"<text>\"")
+		return "", usageErr("--"+name+" needs --from-commit", "scar learn --from-commit <sha> --"+name+" \"<text>\"")
 	}
 	v := strings.TrimSpace(f.str(name, ""))
 	switch {
@@ -1134,22 +1134,22 @@ func reviewText(f *flags, name string) (string, *HSError) {
 	return v, nil
 }
 
-// sessionFix is a Fix line that runs hs learn --from-session arg between the plain texts before
+// sessionFix is a Fix line that runs scar learn --from-session arg between the plain texts before
 // and after, built as fixLine builds one: arg quoted with shQuote, the line shown through
 // visibleSource. An arg visible would escape gets no runnable line: <id> stands in, and the line
 // names the arg through visible.
 func sessionFix(before, arg, after string) string {
 	if visible(arg) != arg {
-		return before + "hs learn --from-session <id>" + after + ", where <id> is " + visible(arg)
+		return before + "scar learn --from-session <id>" + after + ", where <id> is " + visible(arg)
 	}
-	return visibleSource(before + "hs learn --from-session " + shQuote(arg) + after)
+	return visibleSource(before + "scar learn --from-session " + shQuote(arg) + after)
 }
 
 // commitID is what --from-commit takes at a workspace root: a commit's sha of 12 to 64 hex
 // characters, never a ref name. A 7-character id is cheap to match in a clone someone else controls.
 var commitID = regexp.MustCompile(`^[0-9a-fA-F]{12,64}$`)
 
-// learnRepo is the repo hs learn works in. At a folder with no home (section 6 of
+// learnRepo is the repo scar learn works in. At a folder with no home (section 6 of
 // docs/specs/workspace.md), --from-commit names a sha, and the one set-up home below that holds
 // it is the repo, as with -C <repo>; --from-session keeps the folder's error.
 func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
@@ -1158,9 +1158,9 @@ func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
 		return openRepo(g.dir)
 	}
 	if h.way == outerHome {
-		// Step 2 decides an outer candidate: an outer index that does not track the folder (HS003)
+		// Step 2 decides an outer candidate: an outer index that does not track the folder (SC003)
 		// leaves it with no home.
-		if r, herr := openRepo(g.dir); herr == nil || herr.Code != "HS003" {
+		if r, herr := openRepo(g.dir); herr == nil || herr.Code != "SC003" {
 			return r, herr
 		}
 	}
@@ -1200,7 +1200,7 @@ func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
 			}
 			fix = append(fix, fixLine(byHome[id].tree, typedLine))
 		}
-		return nil, &HSError{Code: "HS070", Exit: 2, Message: "At a workspace root, pass at least 12 characters of the commit's sha, or run it with -C <repo>",
+		return nil, &HSError{Code: "SC070", Exit: 2, Message: "At a workspace root, pass at least 12 characters of the commit's sha, or run it with -C <repo>",
 			Why: "A ref name such as HEAD or a branch names a commit in every repo below " + visible(tilde(root)) + ", and a shorter id can match a commit in a repo someone else controls.", Fix: fix}
 	}
 	type holder struct {
@@ -1224,7 +1224,7 @@ func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
 	}
 	switch len(held) {
 	case 0:
-		return nil, &HSError{Code: "HS012", Exit: 2, Message: "Cannot find " + sha + " in any set-up repo below " + visible(tilde(root)),
+		return nil, &HSError{Code: "SC012", Exit: 2, Message: "Cannot find " + sha + " in any set-up repo below " + visible(tilde(root)),
 			Why: "No set-up repo below this folder holds that commit.", Fix: []string{"git fetch in the repo that should hold it, or check the sha"}}
 	case 1:
 		g.ui.Line("%s Found %s in %s", g.ui.sym("✓"), short(held[0].full), visible(filepath.ToSlash(relTo(root, held[0].tree))))
@@ -1235,7 +1235,7 @@ func learnRepo(g *Global, f *flags) (*Repo, *HSError) {
 		paths = append(paths, visible(filepath.ToSlash(relTo(root, h.tree))))
 		fix = append(fix, fixLine(h.tree, typedLine))
 	}
-	return nil, &HSError{Code: "HS070", Exit: 2, Message: short(held[0].full) + " is in " + plural(len(held), "repo", "repos") + " here",
+	return nil, &HSError{Code: "SC070", Exit: 2, Message: short(held[0].full) + " is in " + plural(len(held), "repo", "repos") + " here",
 		Why: "Pick the repo whose history holds the fix:\n" + strings.Join(paths, "\n"), Fix: fix}
 }
 
@@ -1245,7 +1245,7 @@ func createUncancelled(r *Repo, l *Lesson) (taken string, err error) {
 	return createLesson(r, l)
 }
 
-// maxIDTries is how many ids a new lesson tries before HS001.
+// maxIDTries is how many ids a new lesson tries before SC001.
 const maxIDTries = 50
 
 // createLesson saves the new lesson l under its id without replacing a file (section 9 of
@@ -1280,8 +1280,8 @@ func createLesson(r *Repo, l *Lesson) (taken string, err error) {
 		}
 		l.ID = fmt.Sprintf("L-%03d", n)
 	}
-	return "", &HSError{Code: "HS001", Exit: 2, Message: fmt.Sprintf("No free lesson id after %d tries", maxIDTries),
-		Why: "Other runs kept taking the next lesson id while this one saved.", Fix: []string{"Run it again once the other hs learn runs are done"}}
+	return "", &HSError{Code: "SC001", Exit: 2, Message: fmt.Sprintf("No free lesson id after %d tries", maxIDTries),
+		Why: "Other runs kept taking the next lesson id while this one saved.", Fix: []string{"Run it again once the other scar learn runs are done"}}
 }
 
 // takenNote is the done line's note when l's id changed while it was saved.
@@ -1310,7 +1310,7 @@ func trustReplayed(u *UI, r *Repo, id string, checks []Check, yes bool) {
 			continue
 		}
 		u.Warn(id+" has a command check that is not trusted on this machine: "+visibleSource(c.Command),
-			"A person trusts it by running hs lessons verify "+id+" in a terminal outside the agent app.")
+			"A person trusts it by running scar lessons verify "+id+" in a terminal outside the agent app.")
 	}
 }
 
@@ -1386,13 +1386,13 @@ func pickCandidate(r *Repo, pos []string) (*Candidate, *HSError) {
 			ids = append(ids, shortSession(s))
 		}
 		sort.Strings(ids)
-		return nil, &HSError{Code: "HS070", Exit: 2, Message: visible(pos[0]) + " matches candidates from " + plural(len(sessions), "session", "sessions"),
-			Why: "Sessions " + visible(strings.Join(ids, ", ")) + " start with it.", Fix: []string{"Pass more of the session id, or a candidate id from hs status"}}
+		return nil, &HSError{Code: "SC070", Exit: 2, Message: visible(pos[0]) + " matches candidates from " + plural(len(sessions), "session", "sessions"),
+			Why: "Sessions " + visible(strings.Join(ids, ", ")) + " start with it.", Fix: []string{"Pass more of the session id, or a candidate id from scar status"}}
 	}
 	return hit, nil
 }
 
-// --- hs lessons verify ---
+// --- scar lessons verify ---
 
 func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{"commit": true, "search-history": false})
@@ -1400,10 +1400,10 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 		return nil, perr
 	}
 	if f.has("search-history") {
-		return nil, notBuilt("hs lessons verify --search-history")
+		return nil, notBuilt("scar lessons verify --search-history")
 	}
 	if len(f.pos) != 1 {
-		return nil, usageErr("hs lessons verify needs a lesson id", "hs lessons verify L-142")
+		return nil, usageErr("scar lessons verify needs a lesson id", "scar lessons verify L-142")
 	}
 	l, herr := findLesson(ls, f.pos[0], r)
 	if herr != nil {
@@ -1421,7 +1421,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 		sha, _, _ = strings.Cut(l.Evidence[0].Commit, " ")
 	}
 	if sha == "" {
-		return nil, usageErr(l.ID+" has no fix commit to replay", "hs lessons verify "+l.ID+" --commit <sha>")
+		return nil, usageErr(l.ID+" has no fix commit to replay", "scar lessons verify "+l.ID+" --commit <sha>")
 	}
 	full, herr := resolveCommit(r.Root, sha)
 	if herr != nil {
@@ -1467,7 +1467,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	proof, replays, herr := verify(g, r, l, toVerify, rp)
 	if herr != nil {
 		if l.Status == "draft" && len(herr.Fix) == 0 { // a replay or a check that could not run keeps its own way out
-			herr.Fix = []string{"Some rules have no reliable check. " + l.ID + " stays a draft: out of rules files, never blocks. Or archive it: hs lessons archive " + l.ID}
+			herr.Fix = []string{"Some rules have no reliable check. " + l.ID + " stays a draft: out of rules files, never blocks. Or archive it: scar lessons archive " + l.ID}
 		}
 		return replayData(l, replays), herr
 	}
@@ -1497,17 +1497,17 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 // idCapErr: a lesson here reached L-999999, the id rule's last number.
 // shortcut: no automatic way out; upgrade by renumbering into unused lower ids.
 func idCapErr() *HSError {
-	return &HSError{Code: "HS001", Exit: 2, Message: "No free lesson id below L-999999",
+	return &HSError{Code: "SC001", Exit: 2, Message: "No free lesson id below L-999999",
 		Why: "Lesson ids are L- and up to 6 digits, and a lesson here is at L-999999.",
-		Fix: []string{"Write the lesson file by hand in .hindsight/lessons/ with an id no lesson uses (file name and id:)"}}
+		Fix: []string{"Write the lesson file by hand in .scarline/lessons/ with an id no lesson uses (file name and id:)"}}
 }
 
-// learnedFrom is the body line hs learn --from-commit writes; it holds the commit subject.
+// learnedFrom is the body line scar learn --from-commit writes; it holds the commit subject.
 var learnedFrom = regexp.MustCompile(`(?m)^Learned from [0-9a-f]+: .*\n*`)
 
 // bodyNoSubjects is the lesson text without commit subjects in the body. It drops the
 // "Learned from <sha>: <subject>" line and a line that is only a subject (the Fix: line of
-// hs learn --from-commit). A line that only mentions the subject (a "wip" in the why text)
+// scar learn --from-commit). A line that only mentions the subject (a "wip" in the why text)
 // stays, and so does a fix text the user wrote.
 func bodyNoSubjects(l *Lesson) string {
 	body := learnedFrom.ReplaceAllString(l.Body, "")

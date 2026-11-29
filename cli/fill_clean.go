@@ -1,6 +1,6 @@
 package main
 
-// The fill's temp folder: its lock, done with its own walk, and the sweep of fills a dead hs left.
+// The fill's temp folder: its lock, done with its own walk, and the sweep of fills a dead scar left.
 
 import (
 	"errors"
@@ -19,7 +19,7 @@ var fillAge = 10 * time.Minute
 // Test seams: walkSeam runs before a walk opens a folder, rootSeam between that open and the root made from it, attrSeam between an entry's check and the change of its flags or mode (macOS), sweepSeam once a fill passed every sweep rule.
 var walkSeam, rootSeam, attrSeam, sweepSeam func(name string)
 
-// sweepFills removes fills that earlier hs runs left behind and nothing holds any more.
+// sweepFills removes fills that earlier scar runs left behind and nothing holds any more.
 func sweepFills() {
 	dir, err := filepath.Abs(os.TempDir())
 	if err != nil {
@@ -41,7 +41,7 @@ func sweepFills() {
 	}
 	defer d.Close()
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), "hs-verify-") {
+		if strings.HasPrefix(e.Name(), "scar-verify-") {
 			sweepOne(r, d, e.Name())
 		}
 	}
@@ -70,7 +70,7 @@ func sweepOne(r *os.Root, d *os.File, name string) {
 	}
 	err = look()
 	if errors.Is(err, fs.ErrPermission) {
-		// the command can take its fill's own rights away (chmod 000 .., chmod 600 ..) before hs is killed
+		// the command can take its fill's own rights away (chmod 000 .., chmod 600 ..) before scar is killed
 		clearFlags(int(d.Fd()), name)
 		chmodDir(int(d.Fd()), name, fi, 0o700)
 		err = look()
@@ -107,7 +107,7 @@ func sweepable(fi fs.FileInfo, now time.Time) bool {
 	return ok && fi.IsDir() && int(st.Uid) == os.Getuid() && !changeTime(st).After(now.Add(-fillAge))
 }
 
-// makeTemp makes the temp folder and its lock, which keeps the sweep away while hs or the command lives.
+// makeTemp makes the temp folder and its lock, which keeps the sweep away while scar or the command lives.
 func makeTemp(f *fill) error {
 	parent, err := filepath.Abs(os.TempDir())
 	if err != nil {
@@ -120,7 +120,7 @@ func makeTemp(f *fill) error {
 		select {} // only the signal handler exits
 	}
 	defer cancelReg.Unlock()
-	tmp, err := os.MkdirTemp(parent, "hs-verify-")
+	tmp, err := os.MkdirTemp(parent, "scar-verify-")
 	if err != nil {
 		return fillMachine("the temp folder cannot be made: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 	}
@@ -135,7 +135,7 @@ func makeTemp(f *fill) error {
 		removeTemp(tmp, made)
 		return fillMachine("the temp folder's lock cannot be made: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 	}
-	// Shared: the command gets its own shared lock (commandLock), so dropping its lock never drops hs's; the sweep needs LOCK_EX.
+	// Shared: the command gets its own shared lock (commandLock), so dropping its lock never drops scar's; the sweep needs LOCK_EX.
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		lock.Close()
 		removeTemp(tmp, made)

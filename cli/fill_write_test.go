@@ -108,20 +108,20 @@ func isHS(t *testing.T, how string, err error, code, msg string) {
 	}
 }
 
-const refused = "Hindsight does not replay this commit: "
+const refused = "Scarline does not replay this commit: "
 
-func TestTreeListErrPromisorIsHS012(t *testing.T) {
+func TestTreeListErrPromisorIsSC012(t *testing.T) {
 	id := strings.Repeat("ab", 20)
 	var ee *exec.ExitError
 	if !errors.As(exec.Command("sh", "-c", "exit 128").Run(), &ee) {
 		t.Fatal("sh did not exit 128")
 	}
 	err := treeListErr(fmt.Errorf("git ls-tree: %w: warning: lazy fetching disabled; some objects may not be available fatal: could not fetch %s from promisor remote", ee, id))
-	isHS(t, "promisor", err, "HS012", "A file of this commit is not in this clone: a git object this clone does not hold "+id)
+	isHS(t, "promisor", err, "SC012", "A file of this commit is not in this clone: a git object this clone does not hold "+id)
 }
 
-// Check 9: a blob or tree this clone does not hold is HS012 with the path, from the list alone.
-func TestFillMissingObjectsAreHS012(t *testing.T) {
+// Check 9: a blob or tree this clone does not hold is SC012 with the path, from the list alone.
+func TestFillMissingObjectsAreSC012(t *testing.T) {
 	f := newFixture(t)
 	src := filepath.Join(t.TempDir(), "src")
 	f.repo(src, map[string]string{"a.txt": "hi\n", "d/b.txt": "deep\n"})
@@ -139,9 +139,9 @@ func TestFillMissingObjectsAreHS012(t *testing.T) {
 		}
 		_, err := fillTree(clone, rev)
 		var herr *HSError
-		held := errors.As(err, &herr) && herr.Code == "HS012" && strings.Contains(herr.Message, "a git object this clone does not hold ")
+		held := errors.As(err, &herr) && herr.Code == "SC012" && strings.Contains(herr.Message, "a git object this clone does not hold ")
 		if !held {
-			isHS(t, c.filter+" clone", err, "HS012", c.want) // newer git names the path or the top folder
+			isHS(t, c.filter+" clone", err, "SC012", c.want) // newer git names the path or the top folder
 		}
 	}
 
@@ -156,10 +156,10 @@ func TestFillMissingObjectsAreHS012(t *testing.T) {
 	blob := f.gitStdin(dir, "hi\n", "hash-object", "-w", "--stdin")
 	tree := f.gitStdin(dir, "100644 blob "+gone+"\tgone\n.txt\x00100644 blob "+blob+"\ta.txt\x00", "mktree", "-z", "--missing")
 	_, err = fillTree(dir, f.git(dir, "commit-tree", tree, "-m", "c"))
-	isHS(t, "a blob mktree --missing named", err, "HS012", `A file of this commit is not in this clone: gone\n.txt`)
+	isHS(t, "a blob mktree --missing named", err, "SC012", `A file of this commit is not in this clone: gone\n.txt`)
 	tree = f.gitStdin(dir, "040000 tree "+gone+"\td\x00100644 blob "+blob+"\ta.txt\x00", "mktree", "-z", "--missing")
 	_, err = fillTree(dir, f.git(dir, "commit-tree", tree, "-m", "c"))
-	isHS(t, "a folder mktree --missing named", err, "HS012", "A file of this commit is not in this clone: the folder with git object "+gone)
+	isHS(t, "a folder mktree --missing named", err, "SC012", "A file of this commit is not in this clone: the folder with git object "+gone)
 	leftInBox(t, "a missing object", box)
 }
 
@@ -182,20 +182,20 @@ func TestFillRefusesUnsafeNames(t *testing.T) {
 		if slices.Contains(escapes, p) {
 			reason = "it holds a path with an empty, . or .. part: "
 		}
-		isHS(t, p, err, "HS002", refused+reason+visible(p))
+		isHS(t, p, err, "SC002", refused+reason+visible(p))
 		leftInBox(t, p, box)
 	}
 	// git 2.54 will not list a tree holding an empty name; the name rule keeps one out where a git does.
 	_, err := fillTree(dir, f.commitOf(dir, tfile{"ok.txt", "100644", "ok\n"}, tfile{"a//b", "100644", "x"}))
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || herr.Message != refused+"git cannot list its files: fatal: empty filename in tree entry" &&
+	if !errors.As(err, &herr) || herr.Code != "SC002" || herr.Message != refused+"git cannot list its files: fatal: empty filename in tree entry" &&
 		herr.Message != refused+"it holds a path with an empty, . or .. part: a//b" {
-		t.Errorf("a//b: %#v, want HS002 from git or the name rule", err)
+		t.Errorf("a//b: %#v, want SC002 from git or the name rule", err)
 	}
 	leftInBox(t, "a//b", box)
 	for _, p := range []string{"a//b", "/x", "x/", ""} {
 		_, err := checkNames([]fillEntry{{mode: "100644", path: "ok"}, {mode: "100644", path: p}}, &fillSkips{})
-		isHS(t, "the name rule on "+p, err, "HS002", refused+"it holds a path with an empty, . or .. part: "+p)
+		isHS(t, "the name rule on "+p, err, "SC002", refused+"it holds a path with an empty, . or .. part: "+p)
 	}
 	blob := f.gitStdin(dir, "x", "hash-object", "-w", "--stdin")
 	byGit := func(p string) bool {
@@ -257,7 +257,7 @@ func TestFillSkipsHgFolders(t *testing.T) {
 	}
 }
 
-// Check 2: a name the disk refuses is the commit's fault, HS002 on one line with the name
+// Check 2: a name the disk refuses is the commit's fault, SC002 on one line with the name
 // escaped (macOS: APFS refuses a newline and a 0xFF byte), and nothing is left.
 func TestFillNameTheDiskRefuses(t *testing.T) {
 	f := newFixture(t)
@@ -277,7 +277,7 @@ func TestFillNameTheDiskRefuses(t *testing.T) {
 	for _, c := range cases {
 		p := c.path
 		_, err := fillTree(dir, f.commitOf(dir, tfile{"ok.txt", "100644", "ok\n"}, tfile{p, "100644", "x"}))
-		isHS(t, visible(p), err, "HS002", refused+"this disk refuses a name in it ("+c.errno.Error()+"): "+visible(c.named))
+		isHS(t, visible(p), err, "SC002", refused+"this disk refuses a name in it ("+c.errno.Error()+"): "+visible(c.named))
 		var herr *HSError
 		if errors.As(err, &herr) {
 			lines := func(e *HSError) int {
@@ -364,7 +364,7 @@ func TestFillSameNameOnThisDisk(t *testing.T) {
 			continue
 		}
 		_, err := fillTree(dir, f.commitOf(dir, c.files...))
-		isHS(t, c.why, err, "HS002", refused+"two names in this commit are the same on this disk: "+visible(c.named))
+		isHS(t, c.why, err, "SC002", refused+"two names in this commit are the same on this disk: "+visible(c.named))
 		leftInBox(t, c.why, box)
 	}
 	// The same entry name twice in one tree, which any disk merges.
@@ -375,7 +375,7 @@ func TestFillSameNameOnThisDisk(t *testing.T) {
 	} {
 		_, err := fillTree(dir, f.commitOf(dir, files...))
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.HasPrefix(herr.Message, refused+"two names in this commit are the same on this disk: ") {
+		if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.HasPrefix(herr.Message, refused+"two names in this commit are the same on this disk: ") {
 			t.Errorf("%v: %v, want the same-name refusal", files, err)
 		}
 		leftInBox(t, "a name twice", box)
@@ -413,8 +413,8 @@ func TestListTreeListsEveryEntry(t *testing.T) {
 	}
 }
 
-// Step 1: a record that does not parse is HS002, a mode the fill does not write is HS002 by
-// name, BAD is HS012, and a last record without its NUL was cut short.
+// Step 1: a record that does not parse is SC002, a mode the fill does not write is SC002 by
+// name, BAD is SC012, and a last record without its NUL was cut short.
 func TestParseTreeListRefusesOddRecords(t *testing.T) {
 	sha := strings.Repeat("ab", 20)
 	rec := func(mode, typ, size, path string) string {
@@ -428,10 +428,10 @@ func TestParseTreeListRefusesOddRecords(t *testing.T) {
 		t.Errorf("sizes padded or not: %v, %v", es, err)
 	}
 	_, err = parseTreeList(rec("100644", "blob", "    BAD", "gone\n") + "\x00")
-	isHS(t, "BAD", err, "HS012", `A file of this commit is not in this clone: gone\n`)
+	isHS(t, "BAD", err, "SC012", `A file of this commit is not in this clone: gone\n`)
 	for _, mode := range []string{"100664", "040000", "120755", "1006440"} {
 		_, err := parseTreeList(rec(mode, "blob", "3", "x\ty") + "\x00")
-		isHS(t, "mode "+mode, err, "HS002", refused+"it holds an entry of a kind Hindsight does not write (mode "+mode+`): x\ty`)
+		isHS(t, "mode "+mode, err, "SC002", refused+"it holds an entry of a kind Scarline does not write (mode "+mode+`): x\ty`)
 	}
 	for _, r := range []string{
 		rec("100644", "commit", "3", "x"), rec("160000", "commit", "3", "x"), rec("160000", "blob", "-", "x"), rec("100644", "blob", "-", "x"),
@@ -441,10 +441,10 @@ func TestParseTreeListRefusesOddRecords(t *testing.T) {
 		"100644 blob " + sha + "3\tx", "", "\n",
 	} {
 		_, err := parseTreeList(rec("100644", "blob", "1", "ok") + "\x00" + r + "\x00")
-		isHS(t, visible(r), err, "HS002", refused+"git listed an entry Hindsight cannot read: "+visible(r))
+		isHS(t, visible(r), err, "SC002", refused+"git listed an entry Scarline cannot read: "+visible(r))
 	}
 	_, err = parseTreeList(rec("100644", "blob", "1", "ok") + "\x00" + rec("100644", "blob", "1", "cut"))
-	isHS(t, "a last record cut short", err, "HS002", refused+"git listed an entry Hindsight cannot read: "+visible(rec("100644", "blob", "1", "cut")))
+	isHS(t, "a last record cut short", err, "SC002", refused+"git listed an entry Scarline cannot read: "+visible(rec("100644", "blob", "1", "cut")))
 }
 
 // Steps 3 and 4: fillStep runs before each disk call that makes something, so the deadline or a
@@ -484,7 +484,7 @@ func TestWriteFillStepsBeforeEachWrite(t *testing.T) {
 	}
 }
 
-// Step 4: a write the disk refuses for rights is this machine's HS015, with the path escaped
+// Step 4: a write the disk refuses for rights is this machine's SC015, with the path escaped
 // and only the error number's text, and nothing is left.
 func TestFillWriteRefusedForRights(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -503,31 +503,31 @@ func TestFillWriteRefusedForRights(t *testing.T) {
 	_, err := fillTree(dir, rev)
 	fillStepSeam = nil
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS015" || herr.Message != `The replay could not fill its files: writing d\n/x failed: `+syscall.EACCES.Error() ||
+	if !errors.As(err, &herr) || herr.Code != "SC015" || herr.Message != `The replay could not fill its files: writing d\n/x failed: `+syscall.EACCES.Error() ||
 		!slices.Equal(herr.Fix, []string{"Free some disk space, or set TMPDIR to a folder you can write to"}) {
 		t.Errorf("a write refused for rights: %#v", err)
 	}
-	if left, _ := filepath.Glob(filepath.Join(box, "tmp", "hs-verify-*")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(box, "tmp", "scar-verify-*")); len(left) > 0 {
 		os.Chmod(filepath.Join(left[0], "wt", "d\n"), 0o755) // so t.TempDir can remove it
 		t.Errorf("the refused write left %q", left)
 	}
 }
 
-// Step 4: room, rights and any other write error are this machine's HS015; a name the disk
-// merges or refuses is the commit's HS002. The path is escaped, the OS error never shown whole.
+// Step 4: room, rights and any other write error are this machine's SC015; a name the disk
+// merges or refuses is the commit's SC002. The path is escaped, the OS error never shown whole.
 func TestFillWriteErrorsNameTheirCause(t *testing.T) {
 	for _, c := range []struct {
 		errno      syscall.Errno
 		code, text string
 	}{
-		{syscall.ENOSPC, "HS015", `The replay could not fill its files: writing a\nb failed: ` + syscall.ENOSPC.Error()},
-		{syscall.EDQUOT, "HS015", `The replay could not fill its files: writing a\nb failed: ` + syscall.EDQUOT.Error()},
-		{syscall.EPERM, "HS015", `The replay could not fill its files: writing a\nb failed: ` + syscall.EPERM.Error()},
-		{syscall.EIO, "HS015", `The replay could not fill its files: writing a\nb failed: ` + syscall.EIO.Error()},
-		{syscall.EEXIST, "HS002", refused + `two names in this commit are the same on this disk: a\nb`},
-		{syscall.EILSEQ, "HS002", refused + "this disk refuses a name in it (" + syscall.EILSEQ.Error() + `): a\nb`},
-		{syscall.ENAMETOOLONG, "HS002", refused + "this disk refuses a name in it (" + syscall.ENAMETOOLONG.Error() + `): a\nb`},
-		{syscall.EINVAL, "HS002", refused + "this disk refuses a name in it (" + syscall.EINVAL.Error() + `): a\nb`},
+		{syscall.ENOSPC, "SC015", `The replay could not fill its files: writing a\nb failed: ` + syscall.ENOSPC.Error()},
+		{syscall.EDQUOT, "SC015", `The replay could not fill its files: writing a\nb failed: ` + syscall.EDQUOT.Error()},
+		{syscall.EPERM, "SC015", `The replay could not fill its files: writing a\nb failed: ` + syscall.EPERM.Error()},
+		{syscall.EIO, "SC015", `The replay could not fill its files: writing a\nb failed: ` + syscall.EIO.Error()},
+		{syscall.EEXIST, "SC002", refused + `two names in this commit are the same on this disk: a\nb`},
+		{syscall.EILSEQ, "SC002", refused + "this disk refuses a name in it (" + syscall.EILSEQ.Error() + `): a\nb`},
+		{syscall.ENAMETOOLONG, "SC002", refused + "this disk refuses a name in it (" + syscall.ENAMETOOLONG.Error() + `): a\nb`},
+		{syscall.EINVAL, "SC002", refused + "this disk refuses a name in it (" + syscall.EINVAL.Error() + `): a\nb`},
 	} {
 		isHS(t, c.errno.Error(), writeErr(&os.PathError{Op: "open", Path: "a\nb", Err: c.errno}, "a\nb"), c.code, c.text)
 	}
@@ -568,8 +568,8 @@ func countIn(dir string) int {
 }
 
 // Step 1: git's own words sort a list that fails, after an exit or a crash. A commit or tree git
-// will not read, one past core.maxTreeDepth, or a list past the runner's output cap is HS002; an
-// object this clone lacks or holds damaged is HS012 (the id from git's last line), and so is a name
+// will not read, one past core.maxTreeDepth, or a list past the runner's output cap is SC002; an
+// object this clone lacks or holds damaged is SC012 (the id from git's last line), and so is a name
 // git finds no object for; any other failure is the runner's error as it came, never blamed on the commit.
 func TestListTreeErrorKinds(t *testing.T) {
 	f := newFixture(t)
@@ -623,23 +623,23 @@ func TestListTreeErrorKinds(t *testing.T) {
 		deep = tree("40000 d\x00" + raw(deep))
 	}
 	rows := []struct{ how, rev, code, msg string }{
-		{"the commit's own tree not zlib", commit(notZlibTop), "HS012", missing + "a damaged git object " + notZlibTop},
-		{"a folder's tree cut short", commit(tree("40000 d\x00" + raw(cutFolder))), "HS012", missing + "a damaged git object " + cutFolder},
-		{"a folder this clone lacks", commit(tree("40000 d\x00" + raw(gone))), "HS012", missing + "the folder with git object " + gone},
-		{"a commit this clone lacks", strings.Repeat("cd", 20), "HS012", missing + "the commit or its top folder"},
-		{"a folder entry that names a file", commit(tree("40000 d\x00" + raw(blob))), "HS002", listErr + "error: Object " + blob + " not a tree"},
-		{"a tree cut short", commit(tree("100644 x\x00abc")), "HS002", listErr + "fatal: too-short tree object"},
-		{"a mode that is not octal", commit(tree("1x0644 x\x00" + raw(blob))), "HS002", listErr + "fatal: malformed mode in tree entry"},
-		{"an empty name", commit(tree("100644 \x00" + raw(blob))), "HS002", listErr + "fatal: empty filename in tree entry"},
-		{"a commit whose tree line names a file", treeIsBlob, "HS002", listErr + "error: object " + blob + " is a tree, not a blob fatal: not a tree object"},
-		{"a commit holding garbage", garbage, "HS002", listErr + "error: bogus commit object " + garbage + " fatal: not a tree object"},
-		{"a commit whose tree line is not an id", badTreeLine, "HS002", listErr + "error: bad tree pointer in commit " + badTreeLine + " fatal: not a tree object"},
-		{"a commit whose parent line is not an id", badParentLine, "HS002", listErr + "error: bad parents in commit " + badParentLine + " fatal: not a tree object"},
+		{"the commit's own tree not zlib", commit(notZlibTop), "SC012", missing + "a damaged git object " + notZlibTop},
+		{"a folder's tree cut short", commit(tree("40000 d\x00" + raw(cutFolder))), "SC012", missing + "a damaged git object " + cutFolder},
+		{"a folder this clone lacks", commit(tree("40000 d\x00" + raw(gone))), "SC012", missing + "the folder with git object " + gone},
+		{"a commit this clone lacks", strings.Repeat("cd", 20), "SC012", missing + "the commit or its top folder"},
+		{"a folder entry that names a file", commit(tree("40000 d\x00" + raw(blob))), "SC002", listErr + "error: Object " + blob + " not a tree"},
+		{"a tree cut short", commit(tree("100644 x\x00abc")), "SC002", listErr + "fatal: too-short tree object"},
+		{"a mode that is not octal", commit(tree("1x0644 x\x00" + raw(blob))), "SC002", listErr + "fatal: malformed mode in tree entry"},
+		{"an empty name", commit(tree("100644 \x00" + raw(blob))), "SC002", listErr + "fatal: empty filename in tree entry"},
+		{"a commit whose tree line names a file", treeIsBlob, "SC002", listErr + "error: object " + blob + " is a tree, not a blob fatal: not a tree object"},
+		{"a commit holding garbage", garbage, "SC002", listErr + "error: bogus commit object " + garbage + " fatal: not a tree object"},
+		{"a commit whose tree line is not an id", badTreeLine, "SC002", listErr + "error: bad tree pointer in commit " + badTreeLine + " fatal: not a tree object"},
+		{"a commit whose parent line is not an id", badParentLine, "SC002", listErr + "error: bad parents in commit " + badParentLine + " fatal: not a tree object"},
 		// git has parsed the parent as a commit, then segfaults on the folder entry naming it
-		{"a folder entry that names the parent commit", f.git(dir, "commit-tree", tree("40000 d\x00"+raw(seed)), "-p", seed, "-m", "c"), "HS002", listErr + "error: object " + seed + " is a commit, not a tree"},
-		{"a tree deeper than core.maxTreeDepth", commit(deep), "HS002", refused + "a path in this commit is deeper than git's core.maxTreeDepth allows"},
-		{"a name git cannot resolve", "nope", "HS012", missing + "the commit nope"},
-		{"a root commit's parent", seed + "^", "HS012", missing + "the commit " + seed + "^"},
+		{"a folder entry that names the parent commit", f.git(dir, "commit-tree", tree("40000 d\x00"+raw(seed)), "-p", seed, "-m", "c"), "SC002", listErr + "error: object " + seed + " is a commit, not a tree"},
+		{"a tree deeper than core.maxTreeDepth", commit(deep), "SC002", refused + "a path in this commit is deeper than git's core.maxTreeDepth allows"},
+		{"a name git cannot resolve", "nope", "SC012", missing + "the commit nope"},
+		{"a root commit's parent", seed + "^", "SC012", missing + "the commit " + seed + "^"},
 	}
 	f.git(dir, "config", "core.maxTreeDepth", "3")
 	damage(notZlibTop, false)
@@ -656,7 +656,7 @@ func TestListTreeErrorKinds(t *testing.T) {
 		}
 		isHS(t, c.how, err, c.code, c.msg)
 		var herr *HSError
-		if c.code == "HS002" && errors.As(err, &herr) {
+		if c.code == "SC002" && errors.As(err, &herr) {
 			want := []string{"Use a grep or file-absent check for this lesson: they read the commit without writing its files"}
 			if c.how == "a tree deeper than core.maxTreeDepth" {
 				want = []string{"Find the setting with git config --show-origin core.maxTreeDepth"}
@@ -692,11 +692,11 @@ func TestListTreeErrorKinds(t *testing.T) {
 	if err := os.WriteFile(pack[0], b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// git 2.47 reads the damaged type byte as an unknown type and says only "Could not read <id>": the same HS012, also naming the id
+	// git 2.47 reads the damaged type byte as an unknown type and says only "Could not read <id>": the same SC012, also naming the id
 	_, err = listTree(packed, f.git(packed, "rev-parse", "HEAD"))
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS012" || herr.Message != missing+"a damaged git object "+sub && herr.Message != missing+"the folder with git object "+sub {
-		t.Errorf("a packed tree damaged: %#v, want HS012 naming %s", err, sub)
+	if !errors.As(err, &herr) || herr.Code != "SC012" || herr.Message != missing+"a damaged git object "+sub && herr.Message != missing+"the folder with git object "+sub {
+		t.Errorf("a packed tree damaged: %#v, want SC012 naming %s", err, sub)
 	}
 	for _, c := range []struct{ how, repo, rev string }{
 		{"a folder that is no repo", t.TempDir(), gone},
@@ -704,7 +704,7 @@ func TestListTreeErrorKinds(t *testing.T) {
 		_, want := runGit(c.repo, "ls-tree", "-r", "-z", "-l", "--full-tree", c.rev)
 		_, err := listTree(c.repo, c.rev)
 		var herr *HSError
-		if want == nil || err == nil || err.Error() != want.Error() || errors.As(err, &herr) && (herr.Code == "HS002" || herr.Code == "HS012") {
+		if want == nil || err == nil || err.Error() != want.Error() || errors.As(err, &herr) && (herr.Code == "SC002" || herr.Code == "SC012") {
 			t.Errorf("%s: %v, want the runner's own error %v", c.how, err, want)
 		}
 	}
@@ -715,7 +715,7 @@ func TestListTreeErrorKinds(t *testing.T) {
 		many[i] = fmt.Sprintf("100644 f%02d\x00%s", i, raw(blob))
 	}
 	_, err = listTree(dir, commit(tree(strings.Join(many, ""))))
-	isHS(t, "a list past the fill's count", err, "HS002", refused+"more than 39 files and folders")
+	isHS(t, "a list past the fill's count", err, "SC002", refused+"more than 39 files and folders")
 }
 
 // gitAtLeast says the git the runner uses is version major.minor or later.
@@ -755,11 +755,11 @@ func TestWriteFillMakesLinkFolders(t *testing.T) {
 		return
 	}
 	_, err = fillTree(dir, f.commitOf(dir, tfile{"D/ln", "120000", "../a"}, tfile{"a", "100644", "a"}, tfile{"d/f", "100644", "f"}))
-	isHS(t, "the link D/ln beside the file d/f", err, "HS002", refused+"two names in this commit are the same on this disk: d")
+	isHS(t, "the link D/ln beside the file d/f", err, "SC002", refused+"two names in this commit are the same on this disk: d")
 	leftInBox(t, "the link D/ln beside the file d/f", box)
 }
 
-// Step 3: the deadline met at any step stops the writes there: HS015, no further step, and nothing
+// Step 3: the deadline met at any step stops the writes there: SC015, no further step, and nothing
 // made after it.
 func TestWriteFillStopsAtTheDeadline(t *testing.T) {
 	f := newFixture(t)
@@ -789,7 +789,7 @@ func TestWriteFillStopsAtTheDeadline(t *testing.T) {
 			}
 		}
 		err := writeFill(fl, entries)
-		isHS(t, "the deadline at step "+strconv.Itoa(k), err, "HS015", "The replay could not fill its files: filling the files took longer than 60 s")
+		isHS(t, "the deadline at step "+strconv.Itoa(k), err, "SC015", "The replay could not fill its files: filling the files took longer than 60 s")
 		if left := countIn(fl.dir); n != k || left != atK {
 			t.Errorf("the deadline at step %d: %d steps and %d things made after it", k, n-k, left-atK)
 		}
@@ -800,7 +800,7 @@ func TestWriteFillStopsAtTheDeadline(t *testing.T) {
 // stopped, removes the fill with nothing made after that step, and never returns. The cancel
 // stays on for the whole process, so the fill runs in a child: this test binary re-run.
 func TestWriteFillStopsOnCancel(t *testing.T) {
-	if os.Getenv("HS_WRITE_CHILD") == "1" {
+	if os.Getenv("SCAR_WRITE_CHILD") == "1" {
 		writeCancelChild(t)
 		return
 	}
@@ -809,7 +809,7 @@ func TestWriteFillStopsOnCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestWriteFillStopsOnCancel$")
-	cmd.Env = append(os.Environ(), "HS_WRITE_CHILD=1", "TMPDIR="+t.TempDir())
+	cmd.Env = append(os.Environ(), "SCAR_WRITE_CHILD=1", "TMPDIR="+t.TempDir())
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
@@ -878,7 +878,7 @@ func writeCancelChild(t *testing.T) {
 }
 
 // Step 4: no write goes through a link: a link planted where a file of the commit goes, to a file
-// outside the fill, is "exists" (HS002), and the file it points to is untouched.
+// outside the fill, is "exists" (SC002), and the file it points to is untouched.
 func TestFillNeverWritesThroughALink(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -898,7 +898,7 @@ func TestFillNeverWritesThroughALink(t *testing.T) {
 	if !planted {
 		t.Fatal("the link was never planted")
 	}
-	isHS(t, "a link planted at a", err, "HS002", refused+"two names in this commit are the same on this disk: a")
+	isHS(t, "a link planted at a", err, "SC002", refused+"two names in this commit are the same on this disk: a")
 	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep\n" {
 		t.Errorf("the file outside holds %q (%v)", b, err)
 	}
@@ -907,13 +907,13 @@ func TestFillNeverWritesThroughALink(t *testing.T) {
 
 // Check 9 of docs/specs/hands-off-p1d-repo-files.md: a name is folded as APFS does, ligatures, ß, long s and the Kelvin sign included.
 func TestFoldNameAsTheDisk(t *testing.T) {
-	for _, c := range [][2]string{{"conﬁg", "config"}, {"hooKs", "hooks"}, {".hindſight", ".hindsight"}, {"straße", "strasse"},
-		{"STRAẞE", "strasse"}, {"strasse", "straße"}, {"STRASSE", "STRAẞE"}, {"ﬀﬂﬃﬄﬅﬆ", "fffl" + "ffiffl" + "stst"}, {".HINDSIGHT. :x", ".hindsight"}} {
+	for _, c := range [][2]string{{"conﬁg", "config"}, {"hooKs", "hooks"}, {".ſcarline", ".scarline"}, {"straße", "strasse"},
+		{"STRAẞE", "strasse"}, {"strasse", "straße"}, {"STRASSE", "STRAẞE"}, {"ﬀﬂﬃﬄﬅﬆ", "fffl" + "ffiffl" + "stst"}, {".SCARLINE. :x", ".scarline"}} {
 		if !likeName(c[0], c[1]) {
 			t.Errorf("%q is not taken as %q", c[0], c[1])
 		}
 	}
-	for _, c := range [][2]string{{"configs", "config"}, {"hook", "hooks"}, {".hindsigh", ".hindsight"}, {"strase", "strasse"}, {"x.git", ".git"}} {
+	for _, c := range [][2]string{{"configs", "config"}, {"hook", "hooks"}, {".hindsigh", ".scarline"}, {"strase", "strasse"}, {"x.git", ".git"}} {
 		if likeName(c[0], c[1]) {
 			t.Errorf("%q is taken as %q", c[0], c[1])
 		}

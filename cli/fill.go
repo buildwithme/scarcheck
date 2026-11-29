@@ -119,38 +119,38 @@ func (f *fill) blob(path string) ([]byte, error) {
 	if err == nil {
 		return b, nil
 	}
-	stopIfCancelled(f) // a read the cancel cut short fails; only the handler may end hs then
+	stopIfCancelled(f) // a read the cancel cut short fails; only the handler may end scar then
 	switch {
 	case errors.Is(err, errObjectMissing):
 		return nil, fillMissing(visible(path))
 	case !f.until.IsZero() && !time.Now().Before(f.until):
-		return nil, fillTimeErr() // the reader ends at until with the runner's HS002, which blames the repo
+		return nil, fillTimeErr() // the reader ends at until with the runner's SC002, which blames the repo
 	}
 	return nil, err
 }
 
-// fillRefused is HS002: the commit holds what a replay must not write. reason's paths are escaped.
+// fillRefused is SC002: the commit holds what a replay must not write. reason's paths are escaped.
 func fillRefused(reason string) *HSError {
-	return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not replay this commit: " + reason,
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline does not replay this commit: " + reason,
 		Why: "A replay writes the commit's files into a temp folder, and refuses what could act as a\ngit repo there or reach outside that folder.",
 		Fix: []string{"Use a grep or file-absent check for this lesson: they read the commit without writing its files"}}
 }
 
-// fillMissing is HS012: a file of the commit is not in this clone. Never git fetch, which would contact the repo's own remote.
+// fillMissing is SC012: a file of the commit is not in this clone. Never git fetch, which would contact the repo's own remote.
 func fillMissing(path string) *HSError {
-	return &HSError{Code: "HS012", Exit: 2, Message: "A file of this commit is not in this clone: " + path,
+	return &HSError{Code: "SC012", Exit: 2, Message: "A file of this commit is not in this clone: " + path,
 		Why: "A replay reads every file of the commit from this clone, and this one is missing\n(a partial or damaged clone).",
 		Fix: []string{"Re-clone the repo from a source you trust"}}
 }
 
-// fillMachine is HS015: this machine cannot hold the fill (space, inodes, temp path, time, a write error).
+// fillMachine is SC015: this machine cannot hold the fill (space, inodes, temp path, time, a write error).
 func fillMachine(reason, fix string) *HSError {
-	return &HSError{Code: "HS015", Exit: 1, Message: "The replay could not fill its files: " + reason,
+	return &HSError{Code: "SC015", Exit: 1, Message: "The replay could not fill its files: " + reason,
 		Why: "A replay writes the commit's files into a temp folder on this machine.",
 		Fix: []string{fix}}
 }
 
-// fillTimeErr is HS015 for the fill's 60 s deadline, which fillStep and blob both meet.
+// fillTimeErr is SC015 for the fill's 60 s deadline, which fillStep and blob both meet.
 func fillTimeErr() *HSError {
 	return fillMachine("filling the files took longer than 60 s", "Use a smaller commit, or set TMPDIR to a folder on a faster disk")
 }

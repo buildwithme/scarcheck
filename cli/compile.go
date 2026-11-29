@@ -18,16 +18,16 @@ import (
 
 type target struct {
 	name, file string
-	whole      bool   // Hindsight owns the whole file
+	whole      bool   // Scarline owns the whole file
 	header     string // written above the block in whole files
 }
 
 var allTargets = []target{
 	{name: "claude-code", file: "CLAUDE.md"},
 	{name: "codex", file: "AGENTS.md"},
-	{name: "cursor", file: ".cursor/rules/hindsight.mdc", whole: true,
-		header: "---\ndescription: Hindsight lessons for this repo. Managed by hs compile.\nalwaysApply: true\n---\n"},
-	{name: "cline", file: ".clinerules/hindsight.md", whole: true},
+	{name: "cursor", file: ".cursor/rules/scarline.mdc", whole: true,
+		header: "---\ndescription: Scarline lessons for this repo. Managed by scar compile.\nalwaysApply: true\n---\n"},
+	{name: "cline", file: ".clinerules/scarline.md", whole: true},
 	{name: "copilot", file: ".github/copilot-instructions.md"},
 }
 
@@ -86,33 +86,33 @@ func compileDestOf(r *Repo, targets []string) (compileDest, *HSError) {
 		}
 		if local {
 			if werr != nil {
-				return compileDest{}, refusalErr("HS030", "", werr)
+				return compileDest{}, refusalErr("SC030", "", werr)
 			}
 			if !blockNameOK(block) {
-				return compileDest{}, &HSError{Code: "HS001", Exit: 2, Message: "The repo's path cannot name a block: " + visible(block),
+				return compileDest{}, &HSError{Code: "SC001", Exit: 2, Message: "The repo's path cannot name a block: " + visible(block),
 					Why: "A block name holds only ASCII letters, digits, ., _, - and /, and no --.",
 					Fix: []string{"Set compile.targets = [] or move the repo"}}
 			}
 			d, err := rootFiles(w)
 			if err != nil {
-				return compileDest{}, refusalErr("HS020", "", err)
+				return compileDest{}, refusalErr("SC020", "", err)
 			}
 			return compileDest{top: w, block: block, d: d}, nil
 		}
 	}
 	d, err := r.files()
 	if err != nil {
-		return compileDest{}, refusalErr("HS020", "", err)
+		return compileDest{}, refusalErr("SC020", "", err)
 	}
 	return compileDest{top: r.Root, d: d}, nil
 }
 
 // localOnly: git ignores the home's config.toml in the home's own work tree and tracks no file
-// under .hindsight/, the rule hs init --local uses. git never counts a tracked file as ignored, so
+// under .scarline/, the rule scar init --local uses. git never counts a tracked file as ignored, so
 // a repo that shares its config, or will once it is committed, is not; nor is one that ignores its
 // config but commits lessons, whose publisher's lesson text would reach the workspace's files.
 func localOnly(r *Repo) (bool, *HSError) {
-	_, err := runGit(r.home(), "check-ignore", "-q", "--", ".hindsight/config.toml")
+	_, err := runGit(r.home(), "check-ignore", "-q", "--", ".scarline/config.toml")
 	switch {
 	case exitCode(err) == 1:
 		return false, nil
@@ -126,16 +126,16 @@ func localOnly(r *Repo) (bool, *HSError) {
 	return tracked == "", nil
 }
 
-// trackedHome is the first path git tracks under .hindsight/ in the work tree at dir, "" for none.
+// trackedHome is the first path git tracks under .scarline/ in the work tree at dir, "" for none.
 // It reads the index listing, since a pathspec is literal and so matches case, and counts any first
-// part a disk could open as .hindsight (likeName): .HINDSIGHT/lessons/L-001.md is read as
-// .hindsight/lessons/L-001.md where the disk ignores case. The listing is streamed and stops at the
+// part a disk could open as .scarline (likeName): .SCARLINE/lessons/L-001.md is read as
+// .scarline/lessons/L-001.md where the disk ignores case. The listing is streamed and stops at the
 // first such path, so no index is held whole.
 func trackedHome(dir string) (string, error) {
 	found := ""
 	errFound := errors.New("found")
 	err := gitEach(dir, func(rec []byte, cut bool) error {
-		if first, _, _ := bytes.Cut(rec, []byte{'/'}); likeName(string(first), ".hindsight") {
+		if first, _, _ := bytes.Cut(rec, []byte{'/'}); likeName(string(first), ".scarline") {
 			found = string(rec)
 			return errFound
 		}
@@ -164,7 +164,7 @@ func (dest compileDest) target(n string) (target, *HSError) {
 	if t.name == "cline" {
 		st, err := dest.d.statIn(".clinerules", inRepoLinks)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return t, refusalErr("HS020", dest.shown(".clinerules"), err)
+			return t, refusalErr("SC020", dest.shown(".clinerules"), err)
 		}
 		if err == nil && !st.IsDir() {
 			t = target{name: "cline", file: ".clinerules"} // the older single-file form: add a block to it
@@ -182,15 +182,15 @@ func (dest compileDest) shown(file string) string {
 	return tilde(filepath.Join(dest.top, file))
 }
 
-// rulesFile is one compile target's file, as hs compile writes it.
+// rulesFile is one compile target's file, as scar compile writes it.
 type rulesFile struct {
 	Target string // the target's name, as compile.targets names it
 	Path   string // the file's full path: in the workspace for a local-only repo that has one
 	Block  string // the block's name in it; "" for the repo's own block
 }
 
-// rulesFiles names the file each of r's compile targets writes, the way hs compile decides it.
-// hs hooks status reads the targets through it.
+// rulesFiles names the file each of r's compile targets writes, the way scar compile decides it.
+// scar hooks status reads the targets through it.
 func rulesFiles(r *Repo) ([]rulesFile, *HSError) {
 	dest, herr := compileDestOf(r, r.Cfg.Compile.Targets)
 	if herr != nil {
@@ -208,22 +208,22 @@ func rulesFiles(r *Repo) ([]rulesFile, *HSError) {
 }
 
 var (
-	startRe   = regexp.MustCompile(`(?m)^<!-- hindsight:start v1 sha=([0-9a-f]{12}) -->\n`)
-	anyMark   = regexp.MustCompile(`(?m)^<!-- hindsight:(start|end)\b.*$`)
-	startLine = regexp.MustCompile(`(?m)^<!-- hindsight:start\b.*$`)
-	endMark   = "<!-- hindsight:end -->"
+	startRe   = regexp.MustCompile(`(?m)^<!-- scarline:start v1 sha=([0-9a-f]{12}) -->\n`)
+	anyMark   = regexp.MustCompile(`(?m)^<!-- scarline:(start|end)\b.*$`)
+	startLine = regexp.MustCompile(`(?m)^<!-- scarline:start\b.*$`)
+	endMark   = "<!-- scarline:end -->"
 	lineID    = regexp.MustCompile(`(?m)^- \*\*(L-\d+)\*\* (.*)$`)
 
 	// A line is a marker only when the whole line is exactly one; a workspace block's name its repo.
-	plainStartRe = regexp.MustCompile(`^<!-- hindsight:start v1 sha=([0-9a-f]{12}) -->$`)
-	namedStartRe = regexp.MustCompile(`^<!-- hindsight:start v1 sha=([0-9a-f]{12}) repo=([A-Za-z0-9._/-]+) -->$`)
-	namedEndRe   = regexp.MustCompile(`^<!-- hindsight:end repo=([A-Za-z0-9._/-]+) -->$`)
+	plainStartRe = regexp.MustCompile(`^<!-- scarline:start v1 sha=([0-9a-f]{12}) -->$`)
+	namedStartRe = regexp.MustCompile(`^<!-- scarline:start v1 sha=([0-9a-f]{12}) repo=([A-Za-z0-9._/-]+) -->$`)
+	namedEndRe   = regexp.MustCompile(`^<!-- scarline:end repo=([A-Za-z0-9._/-]+) -->$`)
 )
 
 func namedStart(sha, name string) string {
-	return "<!-- hindsight:start v1 sha=" + sha + " repo=" + name + " -->"
+	return "<!-- scarline:start v1 sha=" + sha + " repo=" + name + " -->"
 }
-func namedEnd(name string) string { return "<!-- hindsight:end repo=" + name + " -->" }
+func namedEnd(name string) string { return "<!-- scarline:end repo=" + name + " -->" }
 
 // markLine is a line that starts like a marker: from and to are its bytes without the newline.
 type markLine struct {
@@ -311,7 +311,7 @@ func maskBlocks(old, name, inner string) blockMask {
 			switch {
 			case name == "":
 			case k.open:
-				put(k.from, k.to, "<!-- hindsight:start v1 sha="+k.sha+" -->")
+				put(k.from, k.to, "<!-- scarline:start v1 sha="+k.sha+" -->")
 			default:
 				put(k.from, k.to, endMark)
 			}
@@ -386,8 +386,8 @@ func blockSHA(inner string) string {
 // renderInner is the text between the markers.
 func renderInner(repo string, ls []*Lesson) string {
 	var b strings.Builder
-	b.WriteString("<!-- Managed by hs compile. Edit .hindsight/lessons/, not this block. -->\n")
-	b.WriteString("## Hindsight lessons\n\n")
+	b.WriteString("<!-- Managed by scar compile. Edit .scarline/lessons/, not this block. -->\n")
+	b.WriteString("## Scarline lessons\n\n")
 	b.WriteString("Verified lessons for " + oneLine(repo) + ". Each one has a check that runs in pre-commit and CI.\n\n")
 	for _, l := range ls {
 		b.WriteString(lessonLine(l) + "\n")
@@ -399,8 +399,8 @@ func renderInner(repo string, ls []*Lesson) string {
 // the workspace only: the config's repo value is not written there.
 func renderNamed(name string, ls []*Lesson) string {
 	var b strings.Builder
-	b.WriteString("Hindsight lessons for " + name + "/. Their paths are inside that folder.\n")
-	b.WriteString("<!-- Managed by hs compile. Edit " + name + "/.hindsight/lessons/, not this block. -->\n")
+	b.WriteString("Scarline lessons for " + name + "/. Their paths are inside that folder.\n")
+	b.WriteString("<!-- Managed by scar compile. Edit " + name + "/.scarline/lessons/, not this block. -->\n")
 	b.WriteString("Each one has a check that runs in pre-commit and CI.\n\n")
 	for _, l := range ls {
 		b.WriteString(lessonLine(l) + "\n")
@@ -421,7 +421,7 @@ func lessonLine(l *Lesson) string {
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func blockText(inner string) string {
-	return "<!-- hindsight:start v1 sha=" + blockSHA(inner) + " -->\n" + inner + endMark + "\n"
+	return "<!-- scarline:start v1 sha=" + blockSHA(inner) + " -->\n" + inner + endMark + "\n"
 }
 
 // splice returns the file with a fresh block. handEdited is true when the block's text
@@ -497,9 +497,9 @@ func forceSplice(old, inner string) string {
 	return old[:s] + block + after
 }
 
-var endLine = regexp.MustCompile(`(?m)^<!-- hindsight:end -->$`)
+var endLine = regexp.MustCompile(`(?m)^<!-- scarline:end -->$`)
 
-// handEditedLines names the lines of the block named name that changed, for the HS020 message.
+// handEditedLines names the lines of the block named name that changed, for the SC020 message.
 func handEditedLines(file, name string) string {
 	m := startRe.FindStringIndex(file)
 	if name != "" {
@@ -512,7 +512,7 @@ func handEditedLines(file, name string) string {
 		}
 	}
 	if m == nil {
-		return "The hindsight markers were changed or removed."
+		return "The scarline markers were changed or removed."
 	}
 	first := strings.Count(file[:m[1]], "\n") + 1
 	return fmt.Sprintf("The block starting at line %d changed after the last compile.", first)
@@ -701,9 +701,9 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	}
 	// Config text goes into the repo's own block through oneLine; a hidden character in it is refused.
 	if at := hiddenAt(oneLine(r.Cfg.Repo), false, false); at != "" && dest.block == "" && len(names) > 0 {
-		return &HSError{Code: "HS001", Exit: 2, Message: "The repo name in .hindsight/config.toml holds a hidden character (" + at + ")",
+		return &HSError{Code: "SC001", Exit: 2, Message: "The repo name in .scarline/config.toml holds a hidden character (" + at + ")",
 			Why: "It would be written into the rules files, where a reader cannot see it.",
-			Fix: []string{"Set repo in .hindsight/config.toml to plain text, then hs compile"}}
+			Fix: []string{"Set repo in .scarline/config.toml to plain text, then scar compile"}}
 	}
 	render := func(ls []*Lesson) string {
 		if dest.block != "" {
@@ -749,7 +749,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		// dangling link is keyed by the file it will create. The read and the write use the key.
 		key, err := d.resolveIn(t.file, inRepoLinks)
 		if err != nil {
-			return refusalErr("HS020", name, err)
+			return refusalErr("SC020", name, err)
 		}
 		if first, dup := seen[key]; dup {
 			rows = append(rows, row{file: visible(name), sameAs: first})
@@ -758,7 +758,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		seen[key] = visible(name)
 		oldB, err := d.readIn(key, maxRulesFile, inRepoLinks)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return refusalErr("HS020", name, err)
+			return refusalErr("SC020", name, err)
 		}
 		// CRLF files are spliced as LF and written back as CRLF, so the sha stays stable.
 		crlf := strings.Contains(string(oldB), "\r\n")
@@ -824,7 +824,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		}
 	}
 	heldLine := func(l *Lesson, sym string) string {
-		return fmt.Sprintf("%s Held back %s %s · hs lessons show %s", sym, l.ID, visible(l.Note), l.ID)
+		return fmt.Sprintf("%s Held back %s %s · scar lessons show %s", sym, l.ID, visible(l.Note), l.ID)
 	}
 
 	if o.dryRun {
@@ -854,13 +854,13 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			u.Out("%s %s  in %s", sym, id, plural(n, "file", "files"))
 		}
 		for _, l := range held {
-			u.Out("%s %s  held back    %s · hs lessons show %s", u.sym("⇄"), l.ID, visible(l.Note), l.ID)
+			u.Out("%s %s  held back    %s · scar lessons show %s", u.sym("⇄"), l.ID, visible(l.Note), l.ID)
 		}
 		overBudget()
 		nfiles := len(writes)
 		for _, rw := range rows {
 			if rw.edited {
-				u.Result("%s %s: the Hindsight block was edited by hand, it would be skipped", u.sym("✗"), rw.file)
+				u.Result("%s %s: the Scarline block was edited by hand, it would be skipped", u.sym("✗"), rw.file)
 			}
 		}
 		u.Out("Nothing written (dry run) · %s would change · %s / %s tokens", plural(nfiles, "file", "files"), thousands(used), thousands(budget))
@@ -873,7 +873,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			switch {
 			case rw.edited:
 				stale++
-				u.Result("%s %s: the Hindsight block was edited by hand", u.sym("✗"), rw.file)
+				u.Result("%s %s: the Scarline block was edited by hand", u.sym("✗"), rw.file)
 			case rw.changed:
 				stale++
 				u.Result("%s %s is out of date · %s", u.sym("✗"), rw.file, rw.change)
@@ -882,7 +882,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			}
 		}
 		if stale > 0 {
-			u.Hint("Run hs compile and commit the rules files")
+			u.Hint("Run scar compile and commit the rules files")
 			return &HSError{Exit: 1}
 		}
 		return nil
@@ -890,7 +890,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 
 	for i, w := range writes {
 		if err := d.writeIn(w.key, []byte(w.out), 0o644, inRepoLinks); err != nil {
-			herr := refusalErr("HS020", w.file, err)
+			herr := refusalErr("SC020", w.file, err)
 			if i == 0 {
 				return herr
 			}
@@ -927,10 +927,10 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		for _, e := range editedRows {
 			files = append(files, e.file)
 		}
-		return &HSError{Code: "HS020", Exit: 1, Message: rw.file + ": the Hindsight block was edited by hand",
+		return &HSError{Code: "SC020", Exit: 1, Message: rw.file + ": the Scarline block was edited by hand",
 			Why: rw.why + " Compiling\nwould overwrite that edit, so " + strings.Join(files, ", ") + " was skipped.",
-			Fix: []string{"Move your text above the hindsight:start line, then hs compile",
-				"Make it a lesson: hs learn --rule \"...\" · drop it: hs compile --force"}}
+			Fix: []string{"Move your text above the scarline:start line, then scar compile",
+				"Make it a lesson: scar learn --rule \"...\" · drop it: scar compile --force"}}
 	}
 	u.Out("%s written · budget %s / %s · %s", plural(len(writes), "file", "files"), thousands(used), thousands(budget), ms(time.Since(start)))
 	return nil
@@ -945,7 +945,7 @@ func fileCol(file string) string {
 }
 
 func unknownTarget(n string) *HSError {
-	return &HSError{Code: "HS001", Exit: 2, Message: "Unknown target " + visible(n),
+	return &HSError{Code: "SC001", Exit: 2, Message: "Unknown target " + visible(n),
 		Why: "Targets: " + strings.Join(targetNames, ", ") + ".", Fix: []string{closest(n, targetNames)}}
 }
 
@@ -955,7 +955,7 @@ func cmdCompile(g *Global, args []string) (any, *HSError) {
 		return nil, perr
 	}
 	if len(f.pos) > 0 {
-		return nil, usageErr("hs compile takes no arguments", "Pick files with --target <name>")
+		return nil, usageErr("scar compile takes no arguments", "Pick files with --target <name>")
 	}
 	r, herr := openRepo(g.dir)
 	if herr != nil {

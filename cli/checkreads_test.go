@@ -17,7 +17,7 @@ import (
 // checks, sizes first in a tree, at most checkReadCap of distinct content, and keeps at most
 // checkKeepCap findings and checkTextCap of their lines.
 
-// readsJSON is the part of hs check --json these tests read.
+// readsJSON is the part of scar check --json these tests read.
 type readsJSON struct {
 	Data struct {
 		Repeats []struct {
@@ -42,11 +42,11 @@ func readsCheck(t *testing.T, tr *testRepo, want int, args ...string) readsJSON 
 	t.Helper()
 	code, so, se := hsRun(tr.root, append([]string{"check", "--json"}, args...)...)
 	if code != want {
-		t.Fatalf("hs check %v: exit %d, want %d\n%s%s", args, code, want, so, se)
+		t.Fatalf("scar check %v: exit %d, want %d\n%s%s", args, code, want, so, se)
 	}
 	var c readsJSON
 	if err := json.Unmarshal([]byte(so), &c); err != nil {
-		t.Fatalf("hs check %v --json: %v\n%s", args, err, so)
+		t.Fatalf("scar check %v --json: %v\n%s", args, err, so)
 	}
 	return c
 }
@@ -67,7 +67,7 @@ func readsRepo(t *testing.T, grep string) *testRepo {
 	return tr
 }
 
-// paths names files of tr for hs check <paths>: by tr's real path, which the repo's top is.
+// paths names files of tr for scar check <paths>: by tr's real path, which the repo's top is.
 func (tr *testRepo) paths(names ...string) []string {
 	var out []string
 	for _, n := range names {
@@ -76,11 +76,11 @@ func (tr *testRepo) paths(names ...string) []string {
 	return out
 }
 
-// countOpens counts the opens of repo files outside .hindsight, by path, until the test ends.
+// countOpens counts the opens of repo files outside .scarline, by path, until the test ends.
 func countOpens(t *testing.T) map[string]int {
 	opens := map[string]int{}
 	limitSeam(t, &repoFileSeam, func(rel string) {
-		if !strings.HasPrefix(rel, ".hindsight") {
+		if !strings.HasPrefix(rel, ".scarline") {
 			opens[rel]++
 		}
 	})
@@ -123,11 +123,11 @@ func TestCheckReadsLinksReadOnce(t *testing.T) {
 	check := func(form string, c readsJSON) {
 		t.Helper()
 		if len(c.Data.Repeats) != len(paths) || c.Data.NotShown != 0 {
-			t.Fatalf("hs check %s: %d findings, %d not shown; want %d and none", form, len(c.Data.Repeats), c.Data.NotShown, len(paths))
+			t.Fatalf("scar check %s: %d findings, %d not shown; want %d and none", form, len(c.Data.Repeats), c.Data.NotShown, len(paths))
 		}
 		for i, r := range c.Data.Repeats {
 			if r.File != paths[i] || r.Line != 1 || r.Lesson != "L-001" {
-				t.Fatalf("hs check %s: finding %d is %+v, want %s:1", form, i, r, paths[i])
+				t.Fatalf("scar check %s: finding %d is %+v, want %s:1", form, i, r, paths[i])
 			}
 		}
 	}
@@ -138,7 +138,7 @@ func TestCheckReadsLinksReadOnce(t *testing.T) {
 		n += opens[p]
 	}
 	if n != 1 {
-		t.Errorf("hs check --all opened %d of its paths, want 1", n)
+		t.Errorf("scar check --all opened %d of its paths, want 1", n)
 	}
 	reads := countBatchReads(t)
 	check("--staged", readsCheck(t, tr, 1, "--staged"))
@@ -147,11 +147,11 @@ func TestCheckReadsLinksReadOnce(t *testing.T) {
 		n += k
 	}
 	if n > 2 || reads[tr.git("rev-parse", ":big.js")] != 1 {
-		t.Errorf("hs check --staged made %d batch reads, want at most 2 (the link text and big.js once): %v", n, reads)
+		t.Errorf("scar check --staged made %d batch reads, want at most 2 (the link text and big.js once): %v", n, reads)
 	}
 }
 
-// 5 grep lessons and 10 files: hs check opens each file once; markFailing and a replay ask the
+// 5 grep lessons and 10 files: scar check opens each file once; markFailing and a replay ask the
 // batch reader for each blob once.
 func TestCheckReadsLessonsShareReads(t *testing.T) {
 	tr := newTestRepo(t)
@@ -172,11 +172,11 @@ func TestCheckReadsLessonsShareReads(t *testing.T) {
 	tr.git("commit", "-qm", "files")
 	opens := countOpens(t)
 	if c := readsCheck(t, tr, 1, "--all"); len(c.Data.Repeats) != 10 {
-		t.Fatalf("hs check --all: %d findings, want 10", len(c.Data.Repeats))
+		t.Fatalf("scar check --all: %d findings, want 10", len(c.Data.Repeats))
 	}
 	for _, f := range files {
 		if opens[f] != 1 {
-			t.Errorf("hs check --all opened %s %d times, want once", f, opens[f])
+			t.Errorf("scar check --all opened %s %d times, want once", f, opens[f])
 		}
 	}
 	r := tr.repo()
@@ -252,7 +252,7 @@ func TestCheckReadsBigBlobsSkippedUnasked(t *testing.T) {
 	}
 }
 
-// The read cap set to 1 MB: staged blobs of 1 MB and one byte in all stop with the cap's HS002
+// The read cap set to 1 MB: staged blobs of 1 MB and one byte in all stop with the cap's SC002
 // before any batch read; the work tree stops before the read that would pass it, having read at
 // most 1 MB; exactly 1 MB passes; 200 paths to one 600 KB content pass, since the cap counts each
 // content once.
@@ -266,7 +266,7 @@ func TestCheckReadsReadCap(t *testing.T) {
 	forms := [][]string{{"--staged"}, tr.paths("a.js", "b.js")} // the index, and the work tree
 	for _, form := range forms {
 		if c := readsCheck(t, tr, 1, form...); len(c.Data.Repeats) != 2 {
-			t.Errorf("hs check %v at exactly 1 MB: %d findings, want 2", form, len(c.Data.Repeats))
+			t.Errorf("scar check %v at exactly 1 MB: %d findings, want 2", form, len(c.Data.Repeats))
 		}
 	}
 
@@ -275,23 +275,23 @@ func TestCheckReadsReadCap(t *testing.T) {
 	reads := countBatchReads(t)
 	for _, form := range forms {
 		c := readsCheck(t, tr, 3, form...)
-		if c.Error == nil || c.Error.Code != "HS002" || c.Error.Message != "Hindsight stopped this check: it would read more than 1 MB" || len(c.Data.Repeats) > 0 {
-			t.Errorf("hs check %v past the cap: %+v, want the cap's HS002 and no findings", form, c)
+		if c.Error == nil || c.Error.Code != "SC002" || c.Error.Message != "Scarline stopped this check: it would read more than 1 MB" || len(c.Data.Repeats) > 0 {
+			t.Errorf("scar check %v past the cap: %+v, want the cap's SC002 and no findings", form, c)
 		}
 		if form[0] == "--staged" && len(reads) > 0 {
-			t.Errorf("hs check --staged past the cap asked the batch reader for %v", reads)
+			t.Errorf("scar check --staged past the cap asked the batch reader for %v", reads)
 		}
 	}
 	_, se := tr.hs(3, append([]string{"check"}, tr.paths("a.js", "b.js")...)...)
-	if !strings.Contains(se, "Hindsight reads at most 1 MB of files in one check, so a repo cannot make it read without end.") ||
-		!strings.Contains(se, "Check fewer files: name them (hs check <paths>) or use --base <ref>") {
+	if !strings.Contains(se, "Scarline reads at most 1 MB of files in one check, so a repo cannot make it read without end.") ||
+		!strings.Contains(se, "Check fewer files: name them (scar check <paths>) or use --base <ref>") {
 		t.Errorf("the cap's Why and Fix:\n%s", se)
 	}
 	// In the work tree a.js is read, b.js is opened, and its size at the open stops the run before its read.
 	cr := &checkRun{tree: workTree{root: tr.root}, files: []string{"a.js", "b.js"}}
 	l := &Lesson{ID: "L-001", Rule: "Rule 1 stays."}
 	p := cr.add(l, Check{Grep: `moment\(`})
-	if herr := cr.pass(); herr == nil || herr.Code != "HS002" {
+	if herr := cr.pass(); herr == nil || herr.Code != "SC002" {
 		t.Fatalf("the work tree's pass past the cap: %v", herr)
 	}
 	if cr.read > 1<<20 || len(p.findings) != 1 || p.findings[0].File != "a.js" {
@@ -308,7 +308,7 @@ func TestCheckReadsReadCap(t *testing.T) {
 	tr.git("add", "-A")
 	for _, form := range []string{"--staged", "--all"} {
 		if c := readsCheck(t, tr, 1, form); len(c.Data.Repeats) != 200 {
-			t.Errorf("hs check %s with 200 paths to one 600 KB content: %d findings, want 200", form, len(c.Data.Repeats))
+			t.Errorf("scar check %s with 200 paths to one 600 KB content: %d findings, want 200", form, len(c.Data.Repeats))
 		}
 	}
 }
@@ -325,7 +325,7 @@ func TestCheckReadsFindingsCap(t *testing.T) {
 		t.Errorf("11 findings: %d kept, %d not shown; want 10 and 1", len(c.Data.Repeats), c.Data.NotShown)
 	}
 	out, _ := tr.hs(1, "check", tr.paths("a.js")[0])
-	if !strings.Contains(out, "\n1 more repeats not shown: Hindsight keeps at most 10 repeats and 1 KB of their lines per check\n") ||
+	if !strings.Contains(out, "\n1 more repeats not shown: Scarline keeps at most 10 repeats and 1 KB of their lines per check\n") ||
 		!strings.Contains(out, "11 repeats in 1 file") || strings.Count(out, "a.js:") != 10 {
 		t.Errorf("text output of 11 findings:\n%s", out)
 	}
@@ -385,9 +385,9 @@ func TestCheckReadsAllowedCap(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		want = append(want, fmt.Sprintf("a.js:%d", i))
 	}
-	tr.write("a.js", strings.Repeat("moment() // hs:allow L-001 legacy dates\n", 12)+"\nmoment()\n")
+	tr.write("a.js", strings.Repeat("moment() // scar:allow L-001 legacy dates\n", 12)+"\nmoment()\n")
 	symlink(t, "a.js", filepath.Join(tr.root, "b.js"))
-	tr.write("c.js", strings.Repeat("moment() // hs:allow L-001 legacy dates\n", 2))
+	tr.write("c.js", strings.Repeat("moment() // scar:allow L-001 legacy dates\n", 2))
 	symlink(t, "c.js", filepath.Join(tr.root, "d.js"))
 	c := readsCheck(t, tr, 1, tr.paths("a.js", "b.js", "c.js", "d.js")...)
 	if !slices.Equal(c.allowedAt(), want) || c.Data.AllowedNotShown != 18 {
@@ -412,7 +412,7 @@ func TestCheckReadsAllowedReasonsCap(t *testing.T) {
 	limitSeam(t, &checkTextCap, 100)
 	tr := readsRepo(t, `moment\(`)
 	reason := strings.Repeat("r", 30)
-	tr.write("a.js", strings.Repeat("moment() // hs:allow L-001 "+reason+"\n", 4)+"moment() // hs:allow L-001 ok\n\nmoment() "+strings.Repeat("x", 20)+"\n")
+	tr.write("a.js", strings.Repeat("moment() // scar:allow L-001 "+reason+"\n", 4)+"moment() // scar:allow L-001 ok\n\nmoment() "+strings.Repeat("x", 20)+"\n")
 	c := readsCheck(t, tr, 1, tr.paths("a.js")...)
 	if want := []string{"a.js:1", "a.js:2", "a.js:3"}; !slices.Equal(c.allowedAt(), want) || c.Data.AllowedNotShown != 2 {
 		t.Errorf("5 allowed lines: kept %v, %d not shown; want %v and 2", c.allowedAt(), c.Data.AllowedNotShown, want)
@@ -432,7 +432,7 @@ func TestCheckReadsAllowedReasonsCap(t *testing.T) {
 func TestCheckReadsAllowedLinks(t *testing.T) {
 	limitSeam(t, &checkKeepCap, 1000)
 	tr := readsRepo(t, `moment\(`)
-	tr.write("big.js", strings.Repeat("moment() // hs:allow L-001 legacy dates\n", 3))
+	tr.write("big.js", strings.Repeat("moment() // scar:allow L-001 legacy dates\n", 3))
 	paths := []string{"big.js"}
 	for i := range 2000 {
 		p := fmt.Sprintf("l%04d.js", i)
@@ -447,14 +447,14 @@ func TestCheckReadsAllowedLinks(t *testing.T) {
 	for _, form := range []string{"--all", "--staged"} {
 		c := readsCheck(t, tr, 0, form)
 		if got := c.allowedAt(); !slices.Equal(got, want) || c.Data.AllowedNotShown != 3*len(paths)-1000 {
-			t.Errorf("hs check %s: %d allowed lines kept, %d not shown; want the first 1000 in file order and %d", form, len(got), c.Data.AllowedNotShown, 3*len(paths)-1000)
+			t.Errorf("scar check %s: %d allowed lines kept, %d not shown; want the first 1000 in file order and %d", form, len(got), c.Data.AllowedNotShown, 3*len(paths)-1000)
 		}
 	}
 }
 
 // The cap set to 5: 3 grep lessons and 3 links out of the repo make 9 skipped entries; the run
 // keeps 5 in today's order (lesson, then file) and counts 4, while skipped_files still counts each
-// file once. Naming the paths is HS016, as --ci is. The parts' skips name each file once, in the
+// file once. Naming the paths is SC016, as --ci is. The parts' skips name each file once, in the
 // first part that skipped it.
 func TestCheckReadsSkippedCap(t *testing.T) {
 	limitSeam(t, &checkKeepCap, 5)
@@ -466,8 +466,8 @@ func TestCheckReadsSkippedCap(t *testing.T) {
 		symlink(t, "/etc/hosts", filepath.Join(tr.root, f))
 	}
 	c := readsCheck(t, tr, 1, tr.paths(files...)...)
-	if c.Error == nil || c.Error.Code != "HS016" {
-		t.Fatalf("a named unread file: error %+v, want HS016", c.Error)
+	if c.Error == nil || c.Error.Code != "SC016" {
+		t.Fatalf("a named unread file: error %+v, want SC016", c.Error)
 	}
 	var got []string
 	for _, s := range c.Data.Skipped {
@@ -482,7 +482,7 @@ func TestCheckReadsSkippedCap(t *testing.T) {
 		t.Errorf("skipped_files %+v, want %+v", c.Data.SkippedFiles, wantFiles)
 	}
 	if _, se := tr.hs(1, append([]string{"check", "--ci"}, tr.paths(files...)...)...); !strings.Contains(se, "3 files could not be checked") {
-		t.Errorf("hs check --ci: want HS016 for the 3 files:\n%s", se)
+		t.Errorf("scar check --ci: want SC016 for the 3 files:\n%s", se)
 	}
 
 	cr := &checkRun{tree: workTree{root: tr.root}, files: files}
@@ -498,7 +498,7 @@ func TestCheckReadsSkippedCap(t *testing.T) {
 	}
 }
 
-// HS_ALLOW entries, the command checks pre-commit skips, a grep check run alone (evalCheck) and
+// SCAR_ALLOW entries, the command checks pre-commit skips, a grep check run alone (evalCheck) and
 // the post-tool-use hook's grep go through the run's caps, first come first kept.
 func TestCheckReadsCapsOtherRoutes(t *testing.T) {
 	limitSeam(t, &checkKeepCap, 1)
@@ -510,13 +510,13 @@ func TestCheckReadsCapsOtherRoutes(t *testing.T) {
 		t.Fatal(herr)
 	}
 	if len(cr.allowed) != 1 || cr.allowed[0].Lesson != "L-001" || cr.allowedCap.notShown != 1 {
-		t.Errorf("HS_ALLOW for 2 lessons: kept %+v, %d not shown; want L-001 and 1", cr.allowed, cr.allowedCap.notShown)
+		t.Errorf("SCAR_ALLOW for 2 lessons: kept %+v, %d not shown; want L-001 and 1", cr.allowed, cr.allowedCap.notShown)
 	}
 	if len(cr.skipped) != 1 || cr.skipped[0].Lesson != "L-003" || cr.skippedCap.notShown != 1 {
 		t.Errorf("2 command checks pre-commit skips: kept %+v, %d not shown; want L-003 and 1", cr.skipped, cr.skippedCap.notShown)
 	}
 
-	allows := strings.Repeat("moment() // hs:allow L-005 ok\n", 3)
+	allows := strings.Repeat("moment() // scar:allow L-005 ok\n", 3)
 	dir := fakeRepo(t)
 	putFile(t, filepath.Join(dir, "a.js"), allows)
 	cr.tree, cr.files = workTree{root: dir}, []string{"a.js"}

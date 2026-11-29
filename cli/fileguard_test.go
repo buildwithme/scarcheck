@@ -60,7 +60,7 @@ var guardBanned = map[string][]string{"github.com/BurntSushi/toml": {"DecodeFile
 
 // guardExempt: the file layer and the home folder lookup. Nothing in them is scanned.
 func guardExempt(file string) bool {
-	return strings.HasPrefix(file, "repofile") || file == "home.go" || file == "home_hstest.go"
+	return strings.HasPrefix(file, "repofile") || file == "home.go" || file == "home_scartest.go"
 }
 
 // guardWhole: files named whole: piece 1c's fill, cleanup and lock code, the memory guard, and the
@@ -83,7 +83,7 @@ var guardNamed = map[string][]string{
 	"check.go": {"runCommand"},
 	// isTTY stats stdio. askTrust asks the trust question on /dev/tty.
 	"ui.go": {"isTTY", "UI.askTrust"},
-	// hooksFolder is piece 1b's hooks folder check. runningBinary resolves the hs binary's path.
+	// hooksFolder is piece 1b's hooks folder check. runningBinary resolves the scar binary's path.
 	"hooks.go": {"allowKey", "lockedFile", "hooksFolder", "runningBinary"},
 }
 

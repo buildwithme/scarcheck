@@ -23,7 +23,7 @@ func killPids(file string) {
 
 // R7-N5: only a glob in the state or config folder itself counts.
 func TestKeyGlobFolders(t *testing.T) {
-	if touchesState("ls /x/Hindsight/*.md") || !touchesState("cat ~/.config/hindsight/*") || !touchesState("cat .hindsight/s*/x") {
+	if touchesState("ls /x/Scarline/*.md") || !touchesState("cat ~/.config/scarline/*") || !touchesState("cat .scarline/s*/x") {
 		t.Fatal("keyGlob")
 	}
 	if !touchesState("cat " + filepath.Dir(allowKeyPath()) + "/*") {
@@ -56,7 +56,7 @@ func TestLearnZWJCorrection(t *testing.T) {
 	hook("post-tool-use", post)
 	tr.write("src/util.js", "log(1)\n")
 	tr.git("commit", "-qam", "use the logger")
-	if so := hook("stop", stop); !strings.Contains(so, "hs learn --from-commit") || !strings.Contains(so, "did not record") {
+	if so := hook("stop", stop); !strings.Contains(so, "scar learn --from-commit") || !strings.Contains(so, "did not record") {
 		t.Fatalf("no suggestion: %q", so)
 	}
 	if _, se := tr.hs(2, "learn", "--from-session", "--yes"); !strings.Contains(se, "pass --rule") {

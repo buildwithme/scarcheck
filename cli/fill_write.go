@@ -42,7 +42,7 @@ func listTree(repo, rev string) ([]fillEntry, error) {
 	var c listCount
 	err := gitEach(repo, func(rec []byte, cut bool) error {
 		if cut {
-			return fillRefused("git listed an entry Hindsight cannot read: " + visible(string(rec)))
+			return fillRefused("git listed an entry Scarline cannot read: " + visible(string(rec)))
 		}
 		if len(entries) == fillMaxCount {
 			return fillRefused(fmt.Sprintf("more than %d files and folders", fillMaxCount))
@@ -63,7 +63,7 @@ func listTree(repo, rev string) ([]fillEntry, error) {
 	return entries, nil
 }
 
-// treeListErr sorts a replay's failed ls-tree (listTree's, or commitTree's in evalAt) by git's words: HS002 for the commit, HS012 for the clone.
+// treeListErr sorts a replay's failed ls-tree (listTree's, or commitTree's in evalAt) by git's words: SC002 for the commit, SC012 for the clone.
 func treeListErr(err error) error {
 	var herr *HSError
 	if errors.As(err, &herr) && strings.HasPrefix(herr.Message, listCapPrefix) {
@@ -114,7 +114,7 @@ func treeListErr(err error) error {
 func parseTreeList(out string) ([]fillEntry, error) {
 	recs := strings.Split(out, "\x00")
 	if last := recs[len(recs)-1]; last != "" {
-		return nil, fillRefused("git listed an entry Hindsight cannot read: " + visible(last))
+		return nil, fillRefused("git listed an entry Scarline cannot read: " + visible(last))
 	}
 	entries := make([]fillEntry, 0, len(recs)-1)
 	for _, rec := range recs[:len(recs)-1] {
@@ -130,7 +130,7 @@ func parseTreeList(out string) ([]fillEntry, error) {
 // parseTreeRecord reads "<mode> SP <type> SP <object> SP+ <size> TAB <path>"; the path may hold any byte but NUL.
 func parseTreeRecord(rec string) (fillEntry, error) {
 	bad := func() (fillEntry, error) {
-		return fillEntry{}, fillRefused("git listed an entry Hindsight cannot read: " + visible(rec))
+		return fillEntry{}, fillRefused("git listed an entry Scarline cannot read: " + visible(rec))
 	}
 	meta, path, ok := strings.Cut(rec, "\t")
 	mode, rest, ok1 := strings.Cut(meta, " ")
@@ -155,7 +155,7 @@ func parseTreeRecord(rec string) (fillEntry, error) {
 		e.size = n
 		return e, nil
 	case mode != "100644" && mode != "100755" && mode != "120000" && mode != "160000":
-		return fillEntry{}, fillRefused("it holds an entry of a kind Hindsight does not write (mode " + visible(mode) + "): " + visible(path))
+		return fillEntry{}, fillRefused("it holds an entry of a kind Scarline does not write (mode " + visible(mode) + "): " + visible(path))
 	}
 	return bad()
 }

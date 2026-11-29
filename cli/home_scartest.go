@@ -1,4 +1,4 @@
-//go:build hstest
+//go:build scartest
 
 package main
 
@@ -8,11 +8,11 @@ import (
 	"strconv"
 )
 
-const hstestBuild = true
+const scartestBuild = true
 
-// homeDir in test builds is HS_TEST_HOME when it is set; otherwise as in home.go.
+// homeDir in test builds is SCAR_TEST_HOME when it is set; otherwise as in home.go.
 func homeDir() string {
-	if h := os.Getenv("HS_TEST_HOME"); h != "" {
+	if h := os.Getenv("SCAR_TEST_HOME"); h != "" {
 		return h
 	}
 	u, err := user.LookupId(strconv.Itoa(os.Getuid()))

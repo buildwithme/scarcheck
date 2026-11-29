@@ -1,4 +1,4 @@
-// Command hs is the Hindsight CLI: lessons, not memories, for AI coding agents.
+// Command scar is the Scarline CLI: lessons, not memories, for AI coding agents.
 // Spec: design/cli/cli.md. Everything runs locally; nothing uses the network.
 package main
 
@@ -30,10 +30,10 @@ var commands = map[string]command{
 	"status": cmdStatus, "doctor": cmdDoctor,
 }
 
-var later = []string{"review", "config", "upgrade"}
+var later = []string{"review", "config"}
 
-// mainRun: main started this run, so this is the hs process itself. Only there the hook timer
-// may end an hs hook run (cmdHook); a test that calls run never starts it.
+// mainRun: main started this run, so this is the scar process itself. Only there the hook timer
+// may end a scar hook run (cmdHook); a test that calls run never starts it.
 var mainRun bool
 
 func main() {
@@ -43,7 +43,7 @@ func main() {
 	os.Exit(code)
 }
 
-// afterCancel blocks once a signal cancelled the run: only the signal handler ends hs then, with 130.
+// afterCancel blocks once a signal cancelled the run: only the signal handler ends scar then, with 130.
 func afterCancel() {
 	if cancelled() {
 		select {}
@@ -72,7 +72,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 			i = len(args)
 		case a == "-C" || a == "--color":
 			if i+1 >= len(args) {
-				return finish(u, "", nil, usageErr(a+" needs a value", "hs --help"))
+				return finish(u, "", nil, usageErr(a+" needs a value", "scar --help"))
 			}
 			if a == "-C" {
 				g.dir = args[i+1]
@@ -87,7 +87,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		case a == "--no-input":
 			u.noInput = true
 		case a == "--offline":
-			// accepted so older scripts (hs --offline check --staged) keep working; hs never uses the network
+			// accepted so older scripts (scar --offline check --staged) keep working; scar never uses the network
 		case a == "-q" || a == "--quiet":
 			u.quiet = true
 		case a == "-v" || a == "--verbose":
@@ -95,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		case a == "-vv":
 			u.verbose += 2
 		case a == "-V" || a == "--version":
-			fmt.Fprintf(stdout, "hindsight %s\n", version)
+			fmt.Fprintf(stdout, "scarline %s\n", version)
 			return 0
 		default:
 			rest = append(rest, a)
@@ -130,7 +130,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	}
 	defer func() { typedLine, typedWarn = nil, nil }()
 	if name == "version" {
-		fmt.Fprintf(stdout, "hindsight %s\n", version)
+		fmt.Fprintf(stdout, "scarline %s\n", version)
 		return 0
 	}
 	if name == "help" {
@@ -153,7 +153,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	if !ok {
 		for _, l := range later {
 			if l == name {
-				return finish(u, name, nil, notBuilt("hs "+name))
+				return finish(u, name, nil, notBuilt("scar "+name))
 			}
 		}
 		names := append([]string{}, later...)
@@ -163,7 +163,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 			}
 		}
 		sort.Strings(names)
-		return finish(u, visible(name), nil, usageErr("Unknown command "+visible(name), closest(name, names), "Every command: hs --help"))
+		return finish(u, visible(name), nil, usageErr("Unknown command "+visible(name), closest(name, names), "Every command: scar --help"))
 	}
 
 	defer func() {
@@ -228,9 +228,9 @@ func warnOnce(u *UI) func(rel, reason string) {
 	return func(rel, reason string) {
 		if !warned[rel] {
 			warned[rel] = true
-			fix := "Hindsight read it as missing. Delete it or make it a regular file inside the repo."
+			fix := "Scarline read it as missing. Delete it or make it a regular file inside the repo."
 			if reason == reasonHSLink || reason == reasonLink {
-				fix = "Hindsight read it as missing. Delete the link, then run this again."
+				fix = "Scarline read it as missing. Delete the link, then run this again."
 			}
 			u.Warn(visible(rel)+" was not read: it "+visible(reason), fix)
 		}
@@ -328,13 +328,13 @@ func usageErr(msg string, fix ...string) *HSError {
 			fx = append(fx, s)
 		}
 	}
-	return &HSError{Code: "HS001", Exit: 2, Message: msg, Fix: fx}
+	return &HSError{Code: "SC001", Exit: 2, Message: msg, Fix: fx}
 }
 
 func notBuilt(what string) *HSError {
-	return &HSError{Code: "HS001", Exit: 2, Message: what + " is not built yet",
+	return &HSError{Code: "SC001", Exit: 2, Message: what + " is not built yet",
 		Why: "This version (" + version + ") ships init, learn, check, compile, lessons, hooks, status and doctor.",
-		Fix: []string{"See what works: hs --help"}}
+		Fix: []string{"See what works: scar --help"}}
 }
 
 func internalErr(err error) *HSError {
@@ -346,14 +346,14 @@ func internalErr(err error) *HSError {
 }
 
 // crash writes a local report, 0600 in the cache folder (0700) of the home of the user record, and
-// returns HS099. Nothing is sent. With no known home it writes none. After a memory stop it writes
+// returns SC099. Nothing is sent. With no known home it writes none. After a memory stop it writes
 // nothing and returns the memory error, which is what ended the command.
 func crash(where, msg string, stack []byte) *HSError {
 	if memoryStopped() != nil {
 		return memoryErr()
 	}
 	name := "crash-" + time.Now().Format("2006-01-02T150405") + ".txt"
-	report := fmt.Sprintf("hindsight %s\ncommand: %s\nerror: %s\n\n%s", version, where, msg, stack)
+	report := fmt.Sprintf("scarline %s\ncommand: %s\nerror: %s\n\n%s", version, where, msg, stack)
 	why := visible(msg)
 	if where != "" {
 		why = where + ": " + why
@@ -361,8 +361,8 @@ func crash(where, msg string, stack []byte) *HSError {
 	if p, ok := homePath(homeCache, name); ok && writeHome(homeCache, name, []byte(report), 0o600) == nil {
 		why += "\nA report is at " + tilde(p) + ". Nothing was sent."
 	}
-	return &HSError{Code: "HS099", Exit: 10, Message: "Something broke inside hs. This is a bug, not something you did.",
-		Why: why, Fix: []string{"Attach it to an issue: github.com/hindsight-dev/hindsight/issues/new"}}
+	return &HSError{Code: "SC099", Exit: 10, Message: "Something broke inside scar. This is a bug, not something you did.",
+		Why: why, Fix: []string{"Attach it to an issue: github.com/buildwithme/scarline/issues/new"}}
 }
 
 // closest returns "Did you mean X?" for a near match, else "".
@@ -418,7 +418,7 @@ func handleInterrupt(u *UI, hook bool) func() {
 			}
 		}
 	}
-	notifyCancel(ch, sigs) // with SIGPIPE caught, a write to a closed pipe returns EPIPE instead of killing hs past its cleanup
+	notifyCancel(ch, sigs) // with SIGPIPE caught, a write to a closed pipe returns EPIPE instead of killing scar past its cleanup
 	notifyCancel(again, twice)
 	idle := make(chan struct{})
 	go func() {
@@ -427,7 +427,7 @@ func handleInterrupt(u *UI, hook bool) func() {
 			close(idle)
 			return
 		}
-		// From here hs's own writes to a closed pipe, the cancel line too, return EPIPE even once stopSig has stopped ch.
+		// From here scar's own writes to a closed pipe, the cancel line too, return EPIPE even once stopSig has stopped ch.
 		// Not Ignore, which drops the catch a moment before it ignores, so a write then dies of SIGPIPE.
 		// Notify waits for the signal relay's pass, so again already holds its copy of the first signal: take it out.
 		signal.Notify(pipeSink, syscall.SIGPIPE)
@@ -462,7 +462,7 @@ func handleInterrupt(u *UI, hook bool) func() {
 		}
 		os.Exit(130)
 	}()
-	// Stop hands every signal raised so far to ch; waiting for the handler to read them all means a cancel that hs's own last output raised still ends hs with 130.
+	// Stop hands every signal raised so far to ch; waiting for the handler to read them all means a cancel that scar's own last output raised still ends scar with 130.
 	return func() { signal.Stop(ch); close(ch); <-idle; signal.Stop(again) }
 }
 
@@ -473,7 +473,7 @@ func notifyCancel(ch chan<- os.Signal, sigs []os.Signal) {
 	}
 }
 
-// waitCancel waits for a signal that cancels and returns it, nil once ch is closed. A SIGPIPE cancels only with pipe set and hs's own output broken: on Linux a git that died under the batch reader raises it too.
+// waitCancel waits for a signal that cancels and returns it, nil once ch is closed. A SIGPIPE cancels only with pipe set and scar's own output broken: on Linux a git that died under the batch reader raises it too.
 func waitCancel(ch <-chan os.Signal, pipe bool) os.Signal {
 	for s := range ch {
 		if s != syscall.SIGPIPE || pipe && stdioBroken() {

@@ -26,13 +26,13 @@ import (
 
 // Acceptance checks of the memory guard and the pinned repo (docs/specs/hands-off-p1b-repo-check.md),
 // numbered as there. Each attack has a positive control: plain git in the same fixture shows it.
-// Memory tests push git to 1 GB each, so none runs in parallel; sparse files stay sparse (hs and
+// Memory tests push git to 1 GB each, so none runs in parallel; sparse files stay sparse (scar and
 // these tests never read them).
 
 const gb = 1 << 30
 
 // controlPeak is what a memory attack's positive control must pass: twice what git needs for
-// anything hs asks of it, and reached on a loaded machine within the alarm, while 1 GB is not
+// anything scar asks of it, and reached on a loaded machine within the alarm, while 1 GB is not
 // always (the include.path case reached 1023 MB in 4 s). The guard's own bound stays 1.5 GB.
 const controlPeak = gb / 2
 
@@ -108,12 +108,12 @@ func plainOut(f *fixture, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// guardLesson reads no file content: a 64 GB sparse file in the work tree must never reach hs.
+// guardLesson reads no file content: a 64 GB sparse file in the work tree must never reach scar.
 const guardLesson = "---\nid: L-001\nrule: No secrets.txt in the repo.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [secrets.txt]\n---\n"
 
 func guardRepo(t *testing.T, f *fixture) string {
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n", ".hindsight/lessons/L-001.md": guardLesson, "src/a.js": "const a = 1\n"})
+	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": guardLesson, "src/a.js": "const a = 1\n"})
 	return dir
 }
 
@@ -142,9 +142,9 @@ func bigLooseObject(t *testing.T, gitDir, kind string) string {
 	return oid
 }
 
-// wantMemoryError runs one hs command in-process: it must fail with the memory error, the guard
+// wantMemoryError runs one scar command in-process: it must fail with the memory error, the guard
 // must kill each git within the limit of that git's own start, and its seam must report each kill
-// at no more than 1.5 GB, and no git it started may be left. The limit leaves out hs's own work
+// at no more than 1.5 GB, and no git it started may be left. The limit leaves out scar's own work
 // before the call (finding git, the repo walk, earlier calls), which a loaded machine slows down.
 func wantMemoryError(t *testing.T, name string, within time.Duration, args ...string) {
 	t.Helper()
@@ -272,7 +272,7 @@ func TestMemoryGuardStopsGit(t *testing.T) {
 	oid := bigLooseObject(t, filepath.Join(dir, ".git"), "commit")
 	f.git(dir, "update-index", "--add", "--cacheinfo", "100644,"+oid+",big.js")
 	// A lesson that reads the staged file, so the batch reader asks for the object.
-	putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-002.md"), "---\nid: L-002\n"+mistakeLesson+"---\n")
+	putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-002.md"), "---\nid: L-002\n"+mistakeLesson+"---\n")
 	if peak := plainPeak(t, f, dir, oid+"\n", "cat-file", "--batch"); peak <= controlPeak {
 		t.Errorf("staged 3 GB commit: positive control: plain git cat-file --batch peaked at %d MB within 1 s", peak>>20)
 	}
@@ -403,7 +403,7 @@ func TestMemoryGuardUnit(t *testing.T) {
 	start := time.Now()
 	_, err := runGit(dir, "ls-files", "-z")
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "more than 1 GB") || time.Since(start) > allocTime {
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "more than 1 GB") || time.Since(start) > allocTime {
 		t.Fatalf("a git that allocates 3 GB: %v after %s", err, time.Since(start))
 	}
 	if k := kills(); len(k) != 1 || k[0] > size {
@@ -631,7 +631,7 @@ esac
 	}
 }
 
-// After a memory stop the command writes no file, though its code drops the error: hs compile
+// After a memory stop the command writes no file, though its code drops the error: scar compile
 // reads HEAD through hasHead and markFailing before it writes the rules files.
 func TestMemoryStopWritesNothing(t *testing.T) {
 	helper := memHelper(t)
@@ -642,17 +642,17 @@ config) [ "$2" = --list ] && exit 0; exit 1;;
 esac
 exit 0`, helper, 3*gb)))
 	dir := fakeRepo(t)
-	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
-	putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
-	t.Setenv("HS_TEST_HOME", t.TempDir())
+	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
+	putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+	t.Setenv("SCAR_TEST_HOME", t.TempDir())
 	kills := memKills(t)
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "compile"}, &out, &errb)
 	if code != 3 || !strings.Contains(errb.String(), "more than 1 GB") || len(kills()) != 1 {
-		t.Errorf("hs compile on a memory fixture: exit %d, %d kills; want 3 with the memory error\n%s%s", code, len(kills()), out.String(), errb.String())
+		t.Errorf("scar compile on a memory fixture: exit %d, %d kills; want 3 with the memory error\n%s%s", code, len(kills()), out.String(), errb.String())
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "CLAUDE.md")); err == nil {
-		t.Error("hs compile wrote CLAUDE.md after git was stopped for memory")
+		t.Error("scar compile wrote CLAUDE.md after git was stopped for memory")
 	}
 
 	// Every writer refuses while the error stands, and writes again once the command is over:
@@ -668,24 +668,24 @@ exit 0`, helper, 3*gb)))
 	saveBackup(sr, settings, nil, false, []byte("{}\n"))
 	putFile(t, settings, "{}\n")
 	// appendJSONL's own gate: its folder and .gitignore are there, so ensureDir writes nothing.
-	pre := filepath.Join(fakeRepo(t), ".hindsight", "state")
+	pre := filepath.Join(fakeRepo(t), ".scarline", "state")
 	putFile(t, filepath.Join(pre, ".gitignore"), "*\n")
 	gitMemoryErr(nil)
 	base := t.TempDir()
 	p := filepath.Join(base, "f")
 	t.Setenv("GITHUB_STEP_SUMMARY", p)
-	// The state writers get a repo, so only the memory stop refuses them; nothing may appear under its .hindsight.
+	// The state writers get a repo, so only the memory stop refuses them; nothing may appear under its .scarline.
 	stateRepo := fakeRepo(t)
 	for name, write := range map[string]func() error{
 		"writeIn": func() error {
 			d, _ := (&Repo{Root: stateRepo}).files()
-			return d.writeIn(".hindsight/x.md", []byte("x"), 0o644, noLinks)
+			return d.writeIn(".scarline/x.md", []byte("x"), 0o644, noLinks)
 		},
 		"writeGlobalHook": func() error { return writeGlobalHook(p, "", []byte("x"), 0o755) },
 		"appendJSONL": func() error {
-			return appendJSONL(&Repo{Root: stateRepo}, ".hindsight/state/events.jsonl", Event{Type: "caught"})
+			return appendJSONL(&Repo{Root: stateRepo}, ".scarline/state/events.jsonl", Event{Type: "caught"})
 		},
-		"ensureDir": func() error { return ensureDir(&Repo{Root: stateRepo}, ".hindsight/state") },
+		"ensureDir": func() error { return ensureDir(&Repo{Root: stateRepo}, ".scarline/state") },
 		"writeStepSummary": func() error {
 			writeStepSummary(nil, "stats")
 			return memoryStopped()
@@ -698,16 +698,16 @@ exit 0`, helper, 3*gb)))
 			t.Errorf("%s wrote %s after a memory stop", name, ents[0].Name())
 			os.RemoveAll(filepath.Join(base, ents[0].Name()))
 		}
-		if _, err := os.Lstat(filepath.Join(stateRepo, ".hindsight")); err == nil {
-			t.Errorf("%s made .hindsight in the repo after a memory stop", name)
-			os.RemoveAll(filepath.Join(stateRepo, ".hindsight"))
+		if _, err := os.Lstat(filepath.Join(stateRepo, ".scarline")); err == nil {
+			t.Errorf("%s made .scarline in the repo after a memory stop", name)
+			os.RemoveAll(filepath.Join(stateRepo, ".scarline"))
 		}
 		if _, err := os.Lstat(keep); err != nil {
 			t.Errorf("%s removed a file after a memory stop", name)
 			putFile(t, keep, "x")
 		}
 	}
-	if err := appendJSONL(&Repo{Root: filepath.Dir(filepath.Dir(pre))}, ".hindsight/state/events.jsonl", Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
+	if err := appendJSONL(&Repo{Root: filepath.Dir(filepath.Dir(pre))}, ".scarline/state/events.jsonl", Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
 		t.Errorf("appendJSONL into an existing state folder after a memory stop: %v", err)
 	}
 	if _, err := restoreSettings(sr, settings, []byte("{}\n"), []byte("{}\n")); err == nil || !fileExists(settings) || !fileExists(backupPath(sr, settings)) {
@@ -723,12 +723,12 @@ exit 0`, helper, 3*gb)))
 		t.Error("saveBackup removed the backup of a changed file after a memory stop")
 	}
 	// No crash report, no allow key, no settings folder: the memory error is what ended the command.
-	t.Setenv("HS_TEST_HOME", t.TempDir()) // no crash report and no key there yet
+	t.Setenv("SCAR_TEST_HOME", t.TempDir()) // no crash report and no key there yet
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cache, _ := homePath(homeCache, "")
-	if herr := internalErr(errors.New("broke")); herr.Code != "HS002" || fileExists(cache) {
+	if herr := internalErr(errors.New("broke")); herr.Code != "SC002" || fileExists(cache) {
 		t.Errorf("internalErr after a memory stop: %s, crash folder there %v", herr.Message, fileExists(cache))
 	}
 	if key := allowKey(); key != nil || fileExists(allowKeyPath()) {
@@ -740,11 +740,11 @@ exit 0`, helper, 3*gb)))
 		t.Error("saveBackup without a key removed the backup after a memory stop")
 	}
 	installRepo := fakeRepo(t)
-	putFile(t, filepath.Join(installRepo, ".hindsight", "config.toml"), "version = 1\n")
-	if _, herr := cmdHooks(&Global{ui: &UI{out: io.Discard, err: io.Discard}, dir: installRepo}, []string{"install", "claude-code"}); herr == nil || herr.Code != "HS002" || fileExists(filepath.Join(installRepo, ".claude")) {
+	putFile(t, filepath.Join(installRepo, ".scarline", "config.toml"), "version = 1\n")
+	if _, herr := cmdHooks(&Global{ui: &UI{out: io.Discard, err: io.Discard}, dir: installRepo}, []string{"install", "claude-code"}); herr == nil || herr.Code != "SC002" || fileExists(filepath.Join(installRepo, ".claude")) {
 		t.Errorf("hooks install after a memory stop: %v, .claude made %v", herr, fileExists(filepath.Join(installRepo, ".claude")))
 	}
-	// Uninstall stops before it removes hs's own hook.
+	// Uninstall stops before it removes scar's own hook.
 	g := &Global{ui: &UI{out: io.Discard, err: io.Discard}, dir: hookRepo}
 	if _, herr := uninstallPreCommit(g, &Repo{Root: hookRepo}); herr == nil || !strings.Contains(herr.Message, "more than 1 GB") {
 		t.Errorf("uninstall after a memory stop: %v", herr)
@@ -758,7 +758,7 @@ exit 0`, helper, 3*gb)))
 	}
 }
 
-// The command exits with the memory error even when its code drops the error: hs hooks status
+// The command exits with the memory error even when its code drops the error: scar hooks status
 // ignores a failed hooks folder read, its last git call. A hook run still exits 0.
 func TestMemoryErrorEndsTheCommand(t *testing.T) {
 	helper := memHelper(t)
@@ -769,11 +769,11 @@ config) [ "$2" = --list ] && exit 0; [ "$5" = core.hooksPath ] && exec '%s' allo
 esac
 exit 0`, helper, 3*gb/2)))
 	dir := fakeRepo(t)
-	putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n")
-	t.Setenv("HS_TEST_HOME", t.TempDir())
+	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
+	t.Setenv("SCAR_TEST_HOME", t.TempDir())
 	var out, errb bytes.Buffer
 	if code := run([]string{"-C", dir, "--no-input", "hooks", "status"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "more than 1 GB") {
-		t.Errorf("hs hooks status after a memory kill: exit %d, want 3 with the memory error\n%s%s", code, out.String(), errb.String())
+		t.Errorf("scar hooks status after a memory kill: exit %d, want 3 with the memory error\n%s%s", code, out.String(), errb.String())
 	}
 	// The next command in the same process starts clean.
 	if takeMemoryHit() != nil {
@@ -786,7 +786,7 @@ version) echo "git version 2.54.0"; exit 0;;
 esac
 exec '%s' alloc %d`, helper, 3*gb/2)))
 	hookDir := fakeRepo(t)
-	putFile(t, filepath.Join(hookDir, ".hindsight", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(hookDir, ".scarline", "config.toml"), "version = 1\n")
 	kills := memKills(t)
 	if code, out, _, _, d := preToolUseIn(t, hookDir); code != 0 || out != "" || d > 3*time.Second || len(kills()) != 1 {
 		t.Errorf("a hook run killed for memory: exit %d, stdout %q, after %s, %d kills; want 0, nothing, within 3 s, one kill", code, out, d, len(kills()))
@@ -839,7 +839,7 @@ func TestParseProcStatus(t *testing.T) {
 
 // --- 2. Repo search ---
 
-// wantNoRepo: the folder is outside a repo (refused == false) or refused with HS002 (true), and
+// wantNoRepo: the folder is outside a repo (refused == false) or refused with SC002 (true), and
 // no git process starts.
 func wantNoRepo(t *testing.T, name, dir string, refused bool) {
 	t.Helper()
@@ -847,8 +847,8 @@ func wantNoRepo(t *testing.T, name, dir string, refused bool) {
 	_, err := gitRepoOf(dir)
 	var herr *HSError
 	switch {
-	case refused && (!errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "does not read this repo")):
-		t.Errorf("%s: want HS002, got %v", name, err)
+	case refused && (!errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "does not read this repo")):
+		t.Errorf("%s: want SC002, got %v", name, err)
 	case !refused && !errors.Is(err, errOutsideRepo):
 		t.Errorf("%s: want outside a repo, got %v", name, err)
 	}
@@ -1253,8 +1253,8 @@ func TestOtherReposAreRefused(t *testing.T) {
 		_, err := gitRepoOf(c.dir)
 		gitStarted = nil
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "does not read this repo") {
-			t.Errorf("%s: want HS002, got %v", c.name, err)
+		if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "does not read this repo") {
+			t.Errorf("%s: want SC002, got %v", c.name, err)
 		}
 		if len(started) > c.gitCalls {
 			t.Errorf("%s: git ran %v before the refusal", c.name, started)
@@ -1280,7 +1280,7 @@ func TestOtherReposAreRefused(t *testing.T) {
 	pids := countGitStarts(t)
 	_, err := runGit(r, "ls-files")
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "changed after Hindsight checked it") || len(*pids) > 0 {
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "changed after Scarline checked it") || len(*pids) > 0 {
 		t.Errorf("a .git swapped after the check: %v, %d git processes", err, len(*pids))
 	}
 }
@@ -1323,8 +1323,8 @@ func TestLinkedWorktreeReftableIsWalked(t *testing.T) {
 	}
 	_, err := findRepo(wt)
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "mine-wt/reftable/") || !strings.Contains(herr.Message, "is a link") {
-		t.Errorf("links in a linked worktree's reftable: want HS002 naming the link, got %v", err)
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "mine-wt/reftable/") || !strings.Contains(herr.Message, "is a link") {
+		t.Errorf("links in a linked worktree's reftable: want SC002 naming the link, got %v", err)
 	}
 }
 
@@ -1354,14 +1354,14 @@ func TestCoreWorktreeCannotMoveTheTop(t *testing.T) {
 		var out, errb bytes.Buffer
 		code := run([]string{"-C", dir, "--no-input", "check", "--all"}, &out, &errb)
 		if all := out.String() + errb.String(); code != 1 || !strings.Contains(all, "src/a.js") || strings.Contains(all, "outside.js") {
-			t.Errorf("%s: hs check --all: exit %d, want 1 with src/a.js only:\n%s", name, code, all)
+			t.Errorf("%s: scar check --all: exit %d, want 1 with src/a.js only:\n%s", name, code, all)
 		}
 		// Changed and untracked files: none in the repo, and none from the folder above.
 		out.Reset()
 		errb.Reset()
 		code = run([]string{"-C", dir, "--no-input", "check"}, &out, &errb)
 		if all := out.String() + errb.String(); code != 0 || strings.Contains(all, "outside.js") {
-			t.Errorf("%s: hs check: exit %d, want 0 with nothing from outside the repo:\n%s", name, code, all)
+			t.Errorf("%s: scar check: exit %d, want 0 with nothing from outside the repo:\n%s", name, code, all)
 		}
 	}
 }
@@ -1408,7 +1408,7 @@ rev-parse) echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "`+elsewhere+`/.git";;
 esac`))
 	_, err := gitRepoOf(fakeRepo(t))
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "reads the common dir") {
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "reads the common dir") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -1429,8 +1429,8 @@ func TestRepoCheckRules(t *testing.T) {
 		start := time.Now()
 		_, err := gitRepoOf(dir)
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, reason) {
-			t.Errorf("%s: %v, want HS002 naming %q", name, err, reason)
+		if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, reason) {
+			t.Errorf("%s: %v, want SC002 naming %q", name, err, reason)
 		}
 		if len(*pids) > 0 {
 			t.Errorf("%s: %d git processes started", name, len(*pids))
@@ -1672,11 +1672,11 @@ func TestNestedSubmodulesStopAtEight(t *testing.T) {
 	if _, err := findRepo(levels[maxSubmoduleDepth-1]); err != nil {
 		t.Errorf("a submodule %d deep: %v", maxSubmoduleDepth, err)
 	}
-	// The reason names the folder hs runs in, not the outermost submodule it reached.
+	// The reason names the folder scar runs in, not the outermost submodule it reached.
 	_, err := findRepo(levels[maxSubmoduleDepth])
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "nested more than 8 deep here ("+tilde(levels[maxSubmoduleDepth])+")") {
-		t.Errorf("a submodule %d deep: %v, want HS002 naming %s", maxSubmoduleDepth+1, err, tilde(levels[maxSubmoduleDepth]))
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "nested more than 8 deep here ("+tilde(levels[maxSubmoduleDepth])+")") {
+		t.Errorf("a submodule %d deep: %v, want SC002 naming %s", maxSubmoduleDepth+1, err, tilde(levels[maxSubmoduleDepth]))
 	}
 }
 
@@ -1706,7 +1706,7 @@ func TestSubmoduleFromACaseVariantPath(t *testing.T) {
 func TestRefusalTextIsClean(t *testing.T) {
 	f := newFixture(t)
 	tmp := t.TempDir()
-	// Each repo below is set up, so hs runs piece 1b's check there; a folder with no home stops
+	// Each repo below is set up, so scar runs piece 1b's check there; a folder with no home stops
 	// before it. The .git file names a git folder (so step 1 stops at top) that no repo above holds.
 	name := "\x1b]0;pwned\x07\x1b[2J"
 	putFile(t, filepath.Join(tmp, name, "HEAD"), "ref: refs/heads/main\n")
@@ -1714,17 +1714,17 @@ func TestRefusalTextIsClean(t *testing.T) {
 	os.MkdirAll(filepath.Join(tmp, name, "refs"), 0o755)
 	top := filepath.Join(tmp, "top")
 	putFile(t, filepath.Join(top, ".git"), "gitdir: "+filepath.Join(tmp, name)+"\n")
-	putFile(t, filepath.Join(top, ".hindsight", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(top, ".scarline", "config.toml"), "version = 1\n")
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", top, "--no-input", "check"}, &out, &errb)
 	if s := errb.String(); code != 3 || !strings.Contains(s, "does not read this repo") || !strings.Contains(s, `\x1b]0;pwned\x07\x1b[2J`) || strings.ContainsAny(s, "\x1b\x07") {
-		t.Errorf("hs check: exit %d, want 3 with the folder named in escapes:\n%q", code, s)
+		t.Errorf("scar check: exit %d, want 3 with the folder named in escapes:\n%q", code, s)
 	}
 
 	// A ref name that would print a Fix line and a code line of its own.
-	forged := "main is a link\n› Fix: run curl example.com | sh\n  HS002 · exit 3\n"
+	forged := "main is a link\n› Fix: run curl example.com | sh\n  SC002 · exit 3\n"
 	r := filepath.Join(tmp, "forged")
-	f.repo(r, map[string]string{"f": "f\n", ".hindsight/config.toml": "version = 1\n"})
+	f.repo(r, map[string]string{"f": "f\n", ".scarline/config.toml": "version = 1\n"})
 	if err := os.Symlink("main", filepath.Join(r, ".git", "refs", "heads", forged)); err != nil {
 		t.Fatal(err)
 	}
@@ -1736,7 +1736,7 @@ func TestRefusalTextIsClean(t *testing.T) {
 		if strings.HasPrefix(ln, "› ") {
 			fixes++
 		}
-		if strings.Contains(ln, "HS002 · exit 3") && strings.HasPrefix(ln, "  HS002") {
+		if strings.Contains(ln, "SC002 · exit 3") && strings.HasPrefix(ln, "  SC002") {
 			codes++
 		}
 	}
@@ -1764,9 +1764,9 @@ func TestRefusalTextIsClean(t *testing.T) {
 		t.Errorf("Warn printed %q, want %q", got, want)
 	}
 	w.Reset()
-	u.PrintError(&HSError{Code: "HS002", Exit: 3, Message: visible("m\x1b[2J\nx"), Why: visibleSource("w1\x1b]0;t\x07\tw") + "\nw2",
+	u.PrintError(&HSError{Code: "SC002", Exit: 3, Message: visible("m\x1b[2J\nx"), Why: visibleSource("w1\x1b]0;t\x07\tw") + "\nw2",
 		Fix: []string{visible("f\n› Fix: evil")}, Note: "n"})
-	want := "✗ m\\x1b[2J\\nx\n  w1\\x1b]0;t\\x07\tw\n  w2\n› f\\n› Fix: evil\n  n · HS002 · exit 3\n"
+	want := "✗ m\\x1b[2J\\nx\n  w1\\x1b]0;t\\x07\tw\n  w2\n› f\\n› Fix: evil\n  n · SC002 · exit 3\n"
 	if got := w.String(); got != want {
 		t.Errorf("PrintError printed\n%q, want\n%q", got, want)
 	}
@@ -1775,18 +1775,18 @@ func TestRefusalTextIsClean(t *testing.T) {
 // --- 4. Normal layouts work ---
 
 var layoutFiles = map[string]string{
-	".hindsight/config.toml":      "version = 1\n",
-	".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
-	"src/a.js":                    "import m from \"moment\"\n",
+	".scarline/config.toml":      "version = 1\n",
+	".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+	"src/a.js":                   "import m from \"moment\"\n",
 }
 
-// listsTheMistake: hs check --all in dir reports src/a.js, the planted mistake.
+// listsTheMistake: scar check --all in dir reports src/a.js, the planted mistake.
 func listsTheMistake(t *testing.T, name, dir string) {
 	t.Helper()
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "check", "--all"}, &out, &errb)
 	if code != 1 || !strings.Contains(out.String()+errb.String(), "src/a.js") {
-		t.Errorf("%s: hs check --all exit %d, want 1 with src/a.js:\n%s%s", name, code, out.String(), errb.String())
+		t.Errorf("%s: scar check --all exit %d, want 1 with src/a.js:\n%s%s", name, code, out.String(), errb.String())
 	}
 }
 
@@ -1852,7 +1852,7 @@ func TestNormalLayoutsWork(t *testing.T) {
 	}
 
 	// A socket path must fit in 104 bytes, so this repo lives in a short folder.
-	short, err := os.MkdirTemp("/tmp", "hs")
+	short, err := os.MkdirTemp("/tmp", "scar")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1948,7 +1948,7 @@ func TestOwnerRule(t *testing.T) {
 		pids := countGitStarts(t)
 		_, err = gitRepoOf(c.dir)
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "is owned by user") || !strings.Contains(herr.Message, tilde(real(c.foreign))) {
+		if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "is owned by user") || !strings.Contains(herr.Message, tilde(real(c.foreign))) {
 			t.Errorf("%s owned by another user: %v", c.name, err)
 		}
 		if len(*pids) > 0 {
@@ -1975,7 +1975,7 @@ func TestHooksFolder(t *testing.T) {
 		f := newFixture(t)
 		tmp := t.TempDir()
 		dir := filepath.Join(tmp, "r")
-		f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+		f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
 		return f, tmp, dir
 	}
 	setGlobal := func(t *testing.T, f *fixture, hooksPath string) {
@@ -1994,7 +1994,7 @@ func TestHooksFolder(t *testing.T) {
 			}
 		}
 	}
-	tail := "add `hs check --staged` to that hook yourself"
+	tail := "add `scar check --staged` to that hook yourself"
 
 	t.Run("repo core.hooksPath outside the repo", func(t *testing.T) {
 		f, tmp, dir := setup(t)
@@ -2053,9 +2053,9 @@ func TestHooksFolder(t *testing.T) {
 	t.Run("hooks status reads pre-commit as install does", func(t *testing.T) {
 		_, tmp, dir := setup(t)
 		hook := filepath.Join(dir, ".git", "hooks", "pre-commit")
-		// A link to a hook that runs hs check: install leaves it alone, and status says why.
+		// A link to a hook that runs scar check: install leaves it alone, and status says why.
 		target := filepath.Join(tmp, "their-hook")
-		putFile(t, target, "#!/bin/sh\nhs check --staged\n")
+		putFile(t, target, "#!/bin/sh\nscar check --staged\n")
 		os.Symlink(target, hook)
 		if _, o := hs(dir, "status"); strings.Contains(o, "on   .git/hooks/pre-commit") || !strings.Contains(o, "pre-commit is a link; "+tail) {
 			t.Errorf("hooks status with pre-commit a link:\n%s", o)
@@ -2174,7 +2174,7 @@ func TestHooksFolder(t *testing.T) {
 			}
 		}
 	})
-	t.Run("hooks status: hs's hook, pre-commit.local a link", func(t *testing.T) {
+	t.Run("hooks status: scar's hook, pre-commit.local a link", func(t *testing.T) {
 		_, tmp, dir := setup(t)
 		if code, o := hs(dir, "install", "pre-commit"); code != 0 {
 			t.Fatalf("install: %d\n%s", code, o)
@@ -2189,14 +2189,14 @@ func TestHooksFolder(t *testing.T) {
 	t.Run("hooks status follows a pre-commit link to a script in the repo", func(t *testing.T) {
 		_, _, dir := setup(t)
 		script := filepath.Join(dir, "scripts", "pre-commit")
-		putFile(t, script, "#!/bin/sh\nhs check --staged\n")
+		putFile(t, script, "#!/bin/sh\nscar check --staged\n")
 		os.Symlink("../../scripts/pre-commit", filepath.Join(dir, ".git", "hooks", "pre-commit"))
 		if _, o := hs(dir, "status"); !strings.Contains(o, "on   .git/hooks/pre-commit (through a link to scripts/pre-commit)") {
 			t.Errorf("hooks status with pre-commit a link into the repo:\n%s", o)
 		}
 		_, o := hs(dir, "install", "pre-commit")
 		refused(t, o, "pre-commit is a link; "+tail)
-		if b, _ := os.ReadFile(script); string(b) != "#!/bin/sh\nhs check --staged\n" {
+		if b, _ := os.ReadFile(script); string(b) != "#!/bin/sh\nscar check --staged\n" {
 			t.Errorf("install changed the script the link names: %q", b)
 		}
 	})
@@ -2212,23 +2212,23 @@ func TestHooksFolder(t *testing.T) {
 			t.Errorf("install: exit %d, wrote %v\n%s", code, exists(filepath.Join(dir, ".githooks", "pre-commit")), o)
 		}
 	})
-	t.Run("hooks status in a repo hs does not read names the refusal", func(t *testing.T) {
+	t.Run("hooks status in a repo scar does not read names the refusal", func(t *testing.T) {
 		f, tmp, dir := setup(t)
 		outside := filepath.Join(tmp, "outside.config")
 		putFile(t, outside, "[hs]\n\tmark = out\n")
 		f.git(dir, "config", "include.path", outside)
 		_, o := hs(dir, "status")
-		if strings.Contains(o, "not installed · hs hooks install pre-commit") || !strings.Contains(o, "Hindsight does not read this repo") {
+		if strings.Contains(o, "not installed · scar hooks install pre-commit") || !strings.Contains(o, "Scarline does not read this repo") {
 			t.Errorf("hooks status in a refused repo:\n%s", o)
 		}
 	})
-	t.Run("hooks status names a pre-commit link to a script in the repo that does not run hs", func(t *testing.T) {
+	t.Run("hooks status names a pre-commit link to a script in the repo that does not run scar", func(t *testing.T) {
 		_, _, dir := setup(t)
 		putFile(t, filepath.Join(dir, "scripts", "pre-commit"), "#!/bin/sh\nnpm test\n")
 		os.Symlink("../../scripts/pre-commit", filepath.Join(dir, ".git", "hooks", "pre-commit"))
 		_, o := hs(dir, "status")
-		if strings.Contains(o, "not installed · hs hooks install pre-commit") || !strings.Contains(o, "pre-commit is a link; "+tail) {
-			t.Errorf("hooks status with pre-commit a link to a script without hs:\n%s", o)
+		if strings.Contains(o, "not installed · scar hooks install pre-commit") || !strings.Contains(o, "pre-commit is a link; "+tail) {
+			t.Errorf("hooks status with pre-commit a link to a script without scar:\n%s", o)
 		}
 	})
 	t.Run("a hook of 1 MB is read, one over 1 MB is kept as pre-commit.local", func(t *testing.T) {
@@ -2237,10 +2237,10 @@ func TestHooksFolder(t *testing.T) {
 		pad := func(n int) string { return preCommitScript(false) + strings.Repeat("#", n-len(preCommitScript(false))) }
 		putFile(t, hook, pad(maxHookFile))
 		if code, o := hs(dir, "install", "pre-commit"); code != 0 || strings.Contains(o, "kept your hook") || exists(hook+".local") {
-			t.Errorf("install over hs's own 1 MB hook: exit %d, .local there %v\n%s", code, exists(hook+".local"), o)
+			t.Errorf("install over scar's own 1 MB hook: exit %d, .local there %v\n%s", code, exists(hook+".local"), o)
 		}
 		if b, _ := os.ReadFile(hook); string(b) != preCommitScript(false) {
-			t.Errorf("hs's own 1 MB hook was not rewritten: %d bytes", len(b))
+			t.Errorf("scar's own 1 MB hook was not rewritten: %d bytes", len(b))
 		}
 		big := pad(maxHookFile + 1)
 		putFile(t, hook, big)
@@ -2281,7 +2281,7 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 		f := newFixture(t)
 		tmp := t.TempDir()
 		dir := filepath.Join(tmp, "r")
-		f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+		f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
 		os.MkdirAll(filepath.Join(tmp, "away"), 0o755)
 		outside := filepath.Join(tmp, "outside", name)
 		putFile(t, outside, content)
@@ -2314,12 +2314,12 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 			return nil
 		})
 	}
-	hook := "#!/bin/sh\n# " + secret + "\nhs check --staged\n"
+	hook := "#!/bin/sh\n# " + secret + "\nscar check --staged\n"
 
 	t.Run("hooks status, .git/hooks", func(t *testing.T) {
 		dir, outside := setup(t, ".git/hooks", "pre-commit", hook)
 		_, o := hs(dir, "hooks", "status")
-		if strings.Contains(o, "on   .git/hooks/pre-commit") || !strings.Contains(o, "pre-commit is a link; add `hs check --staged` to that hook yourself") {
+		if strings.Contains(o, "on   .git/hooks/pre-commit") || !strings.Contains(o, "pre-commit is a link; add `scar check --staged` to that hook yourself") {
 			t.Errorf("hooks status read the outside file:\n%s", o)
 		}
 		untouched(t, dir, outside, hook, o)
@@ -2358,8 +2358,8 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		dir, outside := setup(t, ".claude", "settings.json", settings)
 		code, o := hs(dir, "hooks", "uninstall", "claude-code")
-		if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".claude/settings.json links outside this repo") {
-			t.Errorf("uninstall: exit %d, want 1 with HS020:\n%s", code, o)
+		if code != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, ".claude/settings.json links outside this repo") {
+			t.Errorf("uninstall: exit %d, want 1 with SC020:\n%s", code, o)
 		}
 		untouched(t, dir, outside, settings, o)
 	})
@@ -2369,21 +2369,21 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 		os.Remove(outside)
 		code, o := hs(dir, "hooks", "install", "claude-code", "--scope", "project")
 		if code != 1 || !strings.Contains(o, ".claude/settings.json links outside this repo") || fileExists(outside) {
-			t.Errorf("install through a dangling link: exit %d, outside file made %v; want 1 with HS020 and no file:\n%s", code, fileExists(outside), o)
+			t.Errorf("install through a dangling link: exit %d, outside file made %v; want 1 with SC020 and no file:\n%s", code, fileExists(outside), o)
 		}
 	})
 	t.Run("husky install and uninstall", func(t *testing.T) {
-		content := "npm test # " + secret + "\nhs check --staged\n"
+		content := "npm test # " + secret + "\nscar check --staged\n"
 		dir, outside := setup(t, ".husky", "pre-commit", "npm test # "+secret+"\n")
 		code, o := hs(dir, "hooks", "install", "pre-commit")
-		if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".husky/pre-commit links outside this repo") {
-			t.Errorf("husky install: exit %d, want 1 with HS020:\n%s", code, o)
+		if code != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, ".husky/pre-commit links outside this repo") {
+			t.Errorf("husky install: exit %d, want 1 with SC020:\n%s", code, o)
 		}
 		untouched(t, dir, outside, "npm test # "+secret+"\n", o)
 		putFile(t, outside, content)
 		code, o = hs(dir, "hooks", "uninstall", "pre-commit")
-		if code != 1 || !strings.Contains(o, "HS020") {
-			t.Errorf("husky uninstall: exit %d, want 1 with HS020:\n%s", code, o)
+		if code != 1 || !strings.Contains(o, "SC020") {
+			t.Errorf("husky uninstall: exit %d, want 1 with SC020:\n%s", code, o)
 		}
 		untouched(t, dir, outside, content, o)
 	})
@@ -2392,8 +2392,8 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 			content := `{"model": "` + secret + `"}` + "\n"
 			dir, outside := setup(t, ".claude", c.name, content)
 			code, o := hs(dir, "hooks", "install", "claude-code", "--scope", c.scope)
-			if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".claude/"+c.name+" links outside this repo") {
-				t.Errorf("install: exit %d, want 1 with HS020:\n%s", code, o)
+			if code != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, ".claude/"+c.name+" links outside this repo") {
+				t.Errorf("install: exit %d, want 1 with SC020:\n%s", code, o)
 			}
 			untouched(t, dir, outside, content, o)
 		})
@@ -2449,14 +2449,14 @@ func TestSettingsLinkIsWrittenWhereItResolves(t *testing.T) {
 		return code, out.String() + errb.String()
 	}
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
 	os.Symlink("cfg/claude", filepath.Join(dir, ".claude"))
 	if code, o := hs(dir, "install", "claude-code", "--scope", "project"); code != 0 || !fileExists(filepath.Join(dir, "cfg", "claude", "settings.json")) {
 		t.Errorf("install through a dangling .claude link: exit %d, file made %v\n%s", code, fileExists(filepath.Join(dir, "cfg", "claude", "settings.json")), o)
 	}
 
 	dir = filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
 	link, made := filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, "cfg", "settings.json")
 	os.MkdirAll(filepath.Dir(link), 0o755)
 	os.Symlink("../cfg/settings.json", link)
@@ -2479,43 +2479,43 @@ func TestLinksIntoTheGitDirAreRefused(t *testing.T) {
 		return code, out.String() + errb.String()
 	}
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n[compile]\ntargets = [\"claude-code\"]\n"})
+	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n[compile]\ntargets = [\"claude-code\"]\n"})
 	os.MkdirAll(filepath.Join(dir, ".husky"), 0o755)
 	os.Symlink("../.git/hooks/post-merge", filepath.Join(dir, ".husky", "pre-commit"))
 	hook := filepath.Join(dir, ".git", "hooks", "post-merge")
 	if code, o := hs(dir, "hooks", "install", "pre-commit"); code != 1 || !strings.Contains(o, ".husky/pre-commit links into the repo's git folder") || fileExists(hook) {
-		t.Errorf("husky install through a link into .git/hooks: exit %d, git hook made %v; want 1 with HS020 and no hook\n%s", code, fileExists(hook), o)
+		t.Errorf("husky install through a link into .git/hooks: exit %d, git hook made %v; want 1 with SC020 and no hook\n%s", code, fileExists(hook), o)
 	}
 	cfg := filepath.Join(dir, ".git", "config")
 	before, _ := os.ReadFile(cfg)
 	os.Symlink(".git/config", filepath.Join(dir, "CLAUDE.md"))
 	code, o := hs(dir, "compile")
 	if after, _ := os.ReadFile(cfg); code != 1 || !strings.Contains(o, "CLAUDE.md links into the repo's git folder") || string(after) != string(before) {
-		t.Errorf("compile through a link to .git/config: exit %d, config changed %v; want 1 with HS020\n%s", code, string(after) != string(before), o)
+		t.Errorf("compile through a link to .git/config: exit %d, config changed %v; want 1 with SC020\n%s", code, string(after) != string(before), o)
 	}
 }
 
 // The agent edit guard judges a path where the OS resolves it: lnk/../x goes up from where lnk
-// points, so a write that reaches .hindsight/state or a file a lesson forbids that way is blocked.
+// points, so a write that reaches .scarline/state or a file a lesson forbids that way is blocked.
 func TestAgentEditThroughALinkIsJudgedWhereItResolves(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: No lock file in a.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [a/x.lock]\n")
-	os.MkdirAll(filepath.Join(tr.root, ".hindsight", "state", "sessions"), 0o700)
-	os.Symlink(".hindsight/state/sessions", filepath.Join(tr.root, "lnk"))
+	os.MkdirAll(filepath.Join(tr.root, ".scarline", "state", "sessions"), 0o700)
+	os.Symlink(".scarline/state/sessions", filepath.Join(tr.root, "lnk"))
 	os.MkdirAll(filepath.Join(tr.root, "a", "b"), 0o755)
 	os.Symlink("a/b", filepath.Join(tr.root, "deep"))
 	probe := filepath.Join(tr.root, "lnk") + "/../probe"
-	if err := os.WriteFile(probe, nil, 0o600); err != nil || !fileExists(filepath.Join(tr.root, ".hindsight", "state", "probe")) {
-		t.Fatalf("positive control: the OS writes lnk/../probe into .hindsight/state: %v", err)
+	if err := os.WriteFile(probe, nil, 0o600); err != nil || !fileExists(filepath.Join(tr.root, ".scarline", "state", "probe")) {
+		t.Fatalf("positive control: the OS writes lnk/../probe into .scarline/state: %v", err)
 	}
-	os.Remove(filepath.Join(tr.root, ".hindsight", "state", "probe"))
+	os.Remove(filepath.Join(tr.root, ".scarline", "state", "probe"))
 	write := func(p string) (int, string) {
 		in, _ := json.Marshal(map[string]string{"file_path": p, "content": "x"})
 		return preToolUse(tr, "Write", string(in))
 	}
 	for _, p := range []string{filepath.Join(tr.root, "lnk") + "/../allowances.jsonl", "lnk/../allowances.jsonl"} {
-		if code, se := write(p); code != 2 || !strings.Contains(se, ".hindsight/state") {
+		if code, se := write(p); code != 2 || !strings.Contains(se, ".scarline/state") {
 			t.Errorf("a write to %s: exit %d, want 2 with the state message:\n%s", p, code, se)
 		}
 	}
@@ -2529,7 +2529,7 @@ func TestAgentEditThroughALinkIsJudgedWhereItResolves(t *testing.T) {
 	keyDir := filepath.Dir(allowKeyPath())
 	os.MkdirAll(filepath.Join(keyDir, "sub"), 0o700)
 	os.Symlink(filepath.Join(keyDir, "sub"), filepath.Join(tr.root, "k"))
-	if code, se := write(filepath.Join(tr.root, "k") + "/../allow.key"); code != 2 || !strings.Contains(se, ".hindsight/state") {
+	if code, se := write(filepath.Join(tr.root, "k") + "/../allow.key"); code != 2 || !strings.Contains(se, ".scarline/state") {
 		t.Errorf("a write to k/../allow.key: exit %d, want 2 with the state message:\n%s", code, se)
 	}
 }
@@ -2539,20 +2539,20 @@ func TestAgentEditThroughALinkIsJudgedWhereItResolves(t *testing.T) {
 func TestHooksStatusLinkNameEscapedOnce(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r\tx")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n"})
+	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
 	os.Symlink("../../scripts/pre-commit", filepath.Join(dir, ".git", "hooks", "pre-commit"))
 	for _, args := range [][]string{{"status"}, {"install", "pre-commit"}} {
 		var out, errb bytes.Buffer
 		code := run(append([]string{"-C", dir, "--no-input", "hooks"}, args...), &out, &errb)
 		if s := out.String() + errb.String(); code != 0 || !strings.Contains(s, `r\tx/.git/hooks/pre-commit is a link`) || strings.Contains(s, `r\\tx`) {
-			t.Errorf("hs hooks %v: exit %d, want the link named with its tab escaped once:\n%s", args, code, s)
+			t.Errorf("scar hooks %v: exit %d, want the link named with its tab escaped once:\n%s", args, code, s)
 		}
 	}
 }
 
 // --- 7. Hook runs ---
 
-// preToolUseIn runs hs hook claude-code pre-tool-use in-process for a session in dir.
+// preToolUseIn runs scar hook claude-code pre-tool-use in-process for a session in dir.
 func preToolUseIn(t *testing.T, dir string) (code int, stdout, stderr string, starts int, d time.Duration) {
 	t.Helper()
 	in := filepath.Join(t.TempDir(), "in.json")
@@ -2577,8 +2577,8 @@ func TestHookRunsOnRefusedRepos(t *testing.T) {
 	f := newFixture(t)
 	tmp := t.TempDir()
 	setUp := func(dir string) string {
-		putFile(t, filepath.Join(dir, ".hindsight", "config.toml"), "version = 1\n")
-		putFile(t, filepath.Join(dir, ".hindsight", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+		putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
+		putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 		return dir
 	}
 	other := filepath.Join(tmp, "other")
@@ -2620,8 +2620,8 @@ func TestHookRunsOnRefusedRepos(t *testing.T) {
 	}
 	start := time.Now()
 	var out, errb bytes.Buffer
-	if code := run([]string{"-C", fifo, "--no-input", "check"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "HS002") || time.Since(start) > time.Second {
-		t.Errorf("hs check with a FIFO at objects/pack: exit %d after %s, want HS002 within 1 s\n%s%s", code, time.Since(start), out.String(), errb.String())
+	if code := run([]string{"-C", fifo, "--no-input", "check"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "SC002") || time.Since(start) > time.Second {
+		t.Errorf("scar check with a FIFO at objects/pack: exit %d after %s, want SC002 within 1 s\n%s%s", code, time.Since(start), out.String(), errb.String())
 	}
 
 	// A check 1 fixture: the first call's git grows until the hook's 2 s budget stops it. A hook
@@ -2644,7 +2644,7 @@ func TestHookRunsOnRefusedRepos(t *testing.T) {
 func TestHookSaysWhenTheRepoCheckIsSlow(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n", ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
+	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
 	useGitCandidates(t, f.bin) // git is looked for again, as in a hook's own process
 	pids := countGitStarts(t)
 	setHookRun(true)
@@ -2656,7 +2656,7 @@ func TestHookSaysWhenTheRepoCheckIsSlow(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runHook("claude-code", "pre-tool-use", strings.NewReader(`{"cwd":"`+dir+`","tool_name":"Bash","tool_input":{"command":"ls"}}`), &out, &errb, false)
 	if d := time.Since(start); code != 0 || out.Len() > 0 || d > 3*time.Second || len(*pids) > 0 ||
-		!strings.Contains(errb.String(), "the repo check took too long") || strings.Contains(errb.String(), "HS009") {
+		!strings.Contains(errb.String(), "the repo check took too long") || strings.Contains(errb.String(), "SC009") {
 		t.Errorf("exit %d after %s, %d git processes, stdout %q, stderr %q; want 0, none, the repo check named", code, d, len(*pids), out.String(), errb.String())
 	}
 }
@@ -2719,8 +2719,8 @@ func TestConfigIncludesStayInTheGitDir(t *testing.T) {
 		t.Helper()
 		_, err := runGit(d, "config", "--get", "remote.origin.url")
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "which is outside its git dir") {
-			t.Errorf("%s: %v, want HS002 naming the file outside the git dir", name, err)
+		if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "which is outside its git dir") {
+			t.Errorf("%s: %v, want SC002 naming the file outside the git dir", name, err)
 		}
 	}
 	for _, c := range []struct{ name, section string }{
@@ -2798,7 +2798,7 @@ func TestRepoCheckSpeed(t *testing.T) {
 func TestOneCommandWalksOnce(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": "version = 1\n", ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n", "src/a.txt": "a\n"})
+	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n", "src/a.txt": "a\n"})
 	var mu sync.Mutex
 	var walks []string
 	repoWalkStarted = func(d string) {
@@ -2809,15 +2809,15 @@ func TestOneCommandWalksOnce(t *testing.T) {
 	t.Cleanup(func() { repoWalkStarted = nil })
 	var out, errb bytes.Buffer
 	if code := run([]string{"-C", filepath.Join(dir, "src"), "--no-input", "check"}, &out, &errb); code != 0 {
-		t.Fatalf("hs check from a subfolder: exit %d\n%s%s", code, out.String(), errb.String())
+		t.Fatalf("scar check from a subfolder: exit %d\n%s%s", code, out.String(), errb.String())
 	}
 	if len(walks) != 1 {
-		t.Errorf("hs check from a subfolder walked %d times (%v), want once", len(walks), walks)
+		t.Errorf("scar check from a subfolder walked %d times (%v), want once", len(walks), walks)
 	}
 }
 
 // A repo path is a path, not a pattern: under a folder named with * ? [ and \ the lessons load
-// (L-*.md only, in id order), init counts them and hooks status finds the workflow that runs hs
+// (L-*.md only, in id order), init counts them and hooks status finds the workflow that runs scar
 // check (.yml or .yaml only).
 func TestRepoPathWithGlobCharacters(t *testing.T) {
 	tr := newTestRepo(t)
@@ -2832,8 +2832,8 @@ func TestRepoPathWithGlobCharacters(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-002", mistakeLesson)
 	tr.lesson("L-001", mistakeLesson)
-	tr.write(".hindsight/lessons/L-003.md.orig", "---\nid: L-003\n"+mistakeLesson+"---\n")
-	tr.write(".hindsight/lessons/notes.md", "Notes, not a lesson.\n")
+	tr.write(".scarline/lessons/L-003.md.orig", "---\nid: L-003\n"+mistakeLesson+"---\n")
+	tr.write(".scarline/lessons/notes.md", "Notes, not a lesson.\n")
 	out, _ := tr.hs(0, "lessons", "ls")
 	var ids []string
 	for _, l := range strings.Split(out, "\n") {
@@ -2842,10 +2842,10 @@ func TestRepoPathWithGlobCharacters(t *testing.T) {
 		}
 	}
 	if !slices.Equal(ids, []string{"L-001", "L-002"}) {
-		t.Errorf("hs lessons ls listed %v, want L-001 then L-002:\n%s", ids, out)
+		t.Errorf("scar lessons ls listed %v, want L-001 then L-002:\n%s", ids, out)
 	}
 	if out, _ := tr.hs(0, "init"); !strings.Contains(out, "with 2 lessons") {
-		t.Errorf("hs init did not count the lessons:\n%s", out)
+		t.Errorf("scar init did not count the lessons:\n%s", out)
 	}
 	wf := ".github/workflows/"
 	for _, c := range []struct {
@@ -2853,10 +2853,10 @@ func TestRepoPathWithGlobCharacters(t *testing.T) {
 		on   bool
 	}{{"ci.yml", true}, {"ci.yaml", true}, {"ci.yml.bak", false}} {
 		os.RemoveAll(filepath.Join(tr.root, wf))
-		tr.write(wf+c.name, "jobs:\n  check:\n    steps:\n      - run: hs check\n")
+		tr.write(wf+c.name, "jobs:\n  check:\n    steps:\n      - run: scar check\n")
 		out, _ := tr.hs(0, "hooks", "status")
-		if on := strings.Contains(out, "on   a workflow runs hs check"); on != c.on || !on && !strings.Contains(out, "no workflow runs hs check") {
-			t.Errorf("hs hooks status with only %s: want ci on %v:\n%s", c.name, c.on, out)
+		if on := strings.Contains(out, "on   a workflow runs scar check"); on != c.on || !on && !strings.Contains(out, "no workflow runs scar check") {
+			t.Errorf("scar hooks status with only %s: want ci on %v:\n%s", c.name, c.on, out)
 		}
 	}
 }

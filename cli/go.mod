@@ -1,4 +1,4 @@
-module github.com/buildwithme/hindsight/cli
+module github.com/buildwithme/scarline/cli
 
 go 1.25
 

@@ -17,7 +17,7 @@ import (
 
 // agentParent walks from pid up its parents to pid 1, at most 64 steps, and names the first agent
 // it finds: Claude Code, the Claude desktop app or Codex. A step whose parent or short name cannot
-// be read, or whose parent is 0, counts as an agent. ok false: no agent parent. pid 0 is hs's own
+// be read, or whose parent is 0, counts as an agent. ok false: no agent parent. pid 0 is scar's own
 // parent.
 func agentParent(pid int) (who string, ok bool) {
 	if pid == 0 {
@@ -55,7 +55,7 @@ func agentParent(pid int) (who string, ok bool) {
 	return unreadableStep, true
 }
 
-// tcgetpgrp is the foreground process group of the terminal fd. It is the only ioctl hs makes,
+// tcgetpgrp is the foreground process group of the terminal fd. It is the only ioctl scar makes,
 // and its request is fixed here: the process guard allows SYS_IOCTL nowhere else.
 func tcgetpgrp(fd uintptr) (int, error) {
 	var pgrp int32

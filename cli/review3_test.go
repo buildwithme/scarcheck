@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// Tests for review 3 (handoff-queue/hindsight/review-cli-3.md).
+// Tests for review 3 (handoff-queue/scarline/review-cli-3.md).
 
 func pwnLesson(cmd string) map[string]any {
 	return map[string]any{"rule": "Tests pass", "scope": "repo", "status": "verified", "checks": []any{map[string]any{"command": cmd}}}
@@ -21,7 +21,7 @@ func noPwn(t *testing.T, tr *testRepo, args ...string) {
 	t.Helper()
 	_, se := tr.hs(0, args...)
 	if !strings.Contains(se, "has not run before") || fileExists(filepath.Join(tr.root, "pwned.txt")) {
-		t.Fatalf("hs %v ran a pulled command check:\n%s", args, se)
+		t.Fatalf("scar %v ran a pulled command check:\n%s", args, se)
 	}
 }
 
@@ -30,20 +30,20 @@ func TestCommittedTrustIsIgnored(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: Tests pass.\nscope: repo\nstatus: verified\nchecks:\n  - command: \""+pwn+"\"\n")
-	tr.write(".hindsight/state/trusted.jsonl", `{"sha256":"`+sha256hex([]byte(pwn))+`"}`+"\n")
+	tr.write(".scarline/state/trusted.jsonl", `{"sha256":"`+sha256hex([]byte(pwn))+`"}`+"\n")
 	noPwn(t, tr, "check")
 	if h := commandHash(pwn); h == sha256hex([]byte(pwn)) || h == "" {
 		t.Fatalf("commandHash is not keyed: %q", h)
 	}
 }
 
-// R3-M2: a symlink in .hindsight/state cannot make hs write a file somewhere else.
+// R3-M2: a symlink in .scarline/state cannot make scar write a file somewhere else.
 func TestStateLinkNotFollowed(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	outside := filepath.Join(t.TempDir(), "victim")
 	os.WriteFile(outside, []byte("keep\n"), 0o644)
-	p := filepath.Join(tr.root, ".hindsight/state/trusted.jsonl")
+	p := filepath.Join(tr.root, ".scarline/state/trusted.jsonl")
 	os.Remove(p)
 	if err := os.Symlink(outside, p); err != nil {
 		t.Skip(err)
@@ -53,7 +53,7 @@ func TestStateLinkNotFollowed(t *testing.T) {
 		t.Fatalf("the link target changed: %q", b)
 	}
 	os.Remove(p)
-	dir := filepath.Join(tr.root, ".hindsight/state")
+	dir := filepath.Join(tr.root, ".scarline/state")
 	os.RemoveAll(dir)
 	if err := os.Symlink(filepath.Dir(outside), dir); err != nil {
 		t.Skip(err)
@@ -93,14 +93,14 @@ func TestAgentCannotReadKeyOrDropMarkers(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	for _, c := range []string{
-		`cat "$HOME/Library/Application Support/hindsight/allow.key"`,
-		"cat ~/.config/hindsight/allow.key",
+		`cat "$HOME/Library/Application Support/scarline/allow.key"`,
+		"cat ~/.config/scarline/allow.key",
 		"unset CLAUDE_CODE_CHILD_SESSION; git commit -m x",
 		"env -i PATH=$PATH git commit -m x",
 		"env -u CODEX_THREAD_ID git commit",
 		"env -u FOO git commit",
 		"unset CLAUDE_CODE_CHILD''_SESSION; git commit -m x",
-		"export HS_ALL''OW=L-1; git commit -m x",
+		"export SCAR_ALL''OW=L-1; git commit -m x",
 	} {
 		b, _ := json.Marshal(c)
 		in := `{"session_id":"s","cwd":"` + tr.root + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":` + string(b) + `}}`

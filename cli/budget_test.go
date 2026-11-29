@@ -16,14 +16,14 @@ import (
 )
 
 // Acceptance checks 1 to 6 of slice 1 (docs/specs/hands-off-p1e-budgets.md): the hook timer and
-// one strike for git. The checks that time hs give it 3 s; on a loaded machine run them alone.
+// one strike for git. The checks that time scar give it 3 s; on a loaded machine run them alone.
 
 const (
-	timerLine = "Hindsight: this hook ran out of time (2.5 s), so it stopped before it was done."
-	blockLine = "Hindsight could not check this command in 2.5 s. Ask the user before running it."
+	timerLine = "Scarline: this hook ran out of time (2.5 s), so it stopped before it was done."
+	blockLine = "Scarline could not check this command in 2.5 s. Ask the user before running it."
 )
 
-// hookRepo is a Hindsight repo with one verified lesson, set up by plain git only; fail is its
+// hookRepo is a Scarline repo with one verified lesson, set up by plain git only; fail is its
 // guards.fail, "" for the default.
 func hookRepo(t *testing.T, f *fixture, fail string) string {
 	t.Helper()
@@ -32,7 +32,7 @@ func hookRepo(t *testing.T, f *fixture, fail string) string {
 		cfg += "\n[guards]\nfail = \"" + fail + "\"\n"
 	}
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".hindsight/config.toml": cfg, ".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+	f.repo(dir, map[string]string{".scarline/config.toml": cfg, ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
 		"sub/a.txt": "a\n"})
 	return dir
 }
@@ -43,7 +43,7 @@ func timerInput(dir, command string) string {
 	return string(b)
 }
 
-// hsProc is the hstest build of hs running in its own process group. Its stdin is a pipe the test
+// hsProc is the scartest build of scar running in its own process group. Its stdin is a pipe the test
 // holds: the input is written at the start, and the pipe stays open unless closeIn.
 type hsProc struct {
 	cmd       *exec.Cmd
@@ -87,7 +87,7 @@ func startHS(t *testing.T, dir string, env []string, input string, closeIn bool,
 	return p
 }
 
-// wait returns hs's exit code and how long it ran, or hung once limit passed (the group killed).
+// wait returns scar's exit code and how long it ran, or hung once limit passed (the group killed).
 func (p *hsProc) wait(limit time.Duration) (code int, took time.Duration, hung bool) {
 	select {
 	case <-p.done:
@@ -102,7 +102,7 @@ func (p *hsProc) wait(limit time.Duration) (code int, took time.Duration, hung b
 // hookEvents reads the events the runs in dir logged, and how many lines hooks.jsonl holds.
 func hookEvents(t *testing.T, dir string) (events []Event, runs int) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, ".hindsight", "state", "events.jsonl"))
+	b, err := os.ReadFile(filepath.Join(dir, ".scarline", "state", "events.jsonl"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func hookEvents(t *testing.T, dir string) (events []Event, runs int) {
 			events = append(events, e)
 		}
 	}
-	b, err = os.ReadFile(filepath.Join(dir, ".hindsight", "state", "hooks.jsonl"))
+	b, err = os.ReadFile(filepath.Join(dir, ".scarline", "state", "hooks.jsonl"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestBudgetHookTimerStdinOpen(t *testing.T) {
 	dir := hookRepo(t, f, "closed")
 	// macOS checks a new binary on its first start; that must not count against the 3 s.
 	if out, err := exec.Command(hsBinary(t, true), "--version").CombinedOutput(); err != nil {
-		t.Fatalf("hs --version: %v\n%s", err, out)
+		t.Fatalf("scar --version: %v\n%s", err, out)
 	}
 	p := startHS(t, dir, os.Environ(), "", false, "hook", "claude-code", "pre-tool-use")
 	code, took, hung := p.wait(6 * time.Second)
@@ -144,7 +144,7 @@ func TestBudgetHookTimerStdinOpen(t *testing.T) {
 // it held, exits with its code and writes its one line.
 func TestBudgetHookTimerFailClosed(t *testing.T) {
 	f := newFixture(t)
-	stall := append(os.Environ(), "HS_TEST_HOOK_STALL=config")
+	stall := append(os.Environ(), "SCAR_TEST_HOOK_STALL=config")
 	for _, fail := range []string{"closed", ""} {
 		dir := hookRepo(t, f, fail)
 		ran := 0
@@ -175,10 +175,10 @@ func TestBudgetHookTimerFailClosed(t *testing.T) {
 	}
 
 	dir := hookRepo(t, f, "closed")
-	p := startHS(t, dir, os.Environ(), timerInput(dir, "HS_ALLOW=L-000 git commit"), true, "hook", "claude-code", "pre-tool-use")
+	p := startHS(t, dir, os.Environ(), timerInput(dir, "SCAR_ALLOW=L-000 git commit"), true, "hook", "claude-code", "pre-tool-use")
 	code, took, hung := p.wait(6 * time.Second)
 	events, runs := hookEvents(t, dir)
-	if hung || code != 2 || took > 3*time.Second || !strings.Contains(p.errb.String(), "HS_ALLOW") || strings.Contains(p.errb.String(), "2.5 s") || runs != 1 {
+	if hung || code != 2 || took > 3*time.Second || !strings.Contains(p.errb.String(), "SCAR_ALLOW") || strings.Contains(p.errb.String(), "2.5 s") || runs != 1 {
 		t.Errorf("a run that ends in time: exit %d after %s (hung %v), stderr %q, %d hooks.jsonl lines, events %+v; want its own block, exit 2, one line",
 			code, took, hung, p.errb.String(), runs, events)
 	}
@@ -209,12 +209,12 @@ func childGits(t *testing.T, pid int, what string) []int {
 	return found
 }
 
-// 3. The run waits with a batch reader live: once hs exits, that git is gone. hs's exit also closes
+// 3. The run waits with a batch reader live: once scar exits, that git is gone. scar's exit also closes
 // that git's stdin, which ends it too, so the kill itself is proven in process (the next test).
 func TestBudgetHookTimerKillsGit(t *testing.T) {
 	f := newFixture(t)
 	dir := hookRepo(t, f, "")
-	p := startHS(t, dir, append(os.Environ(), "HS_TEST_HOOK_STALL=batch"), timerInput(dir, "ls"), true, "hook", "claude-code", "pre-tool-use")
+	p := startHS(t, dir, append(os.Environ(), "SCAR_TEST_HOOK_STALL=batch"), timerInput(dir, "ls"), true, "hook", "claude-code", "pre-tool-use")
 	var batch []int
 	for time.Since(p.start) < 2300*time.Millisecond && len(batch) == 0 {
 		batch = childGits(t, p.cmd.Process.Pid, "cat-file --batch")
@@ -222,7 +222,7 @@ func TestBudgetHookTimerKillsGit(t *testing.T) {
 	}
 	code, took, hung := p.wait(6 * time.Second)
 	if len(batch) == 0 {
-		t.Fatalf("positive control: no live git cat-file --batch under hs before 2.3 s (exit %d after %s, stderr %q)", code, took, p.errb.String())
+		t.Fatalf("positive control: no live git cat-file --batch under scar before 2.3 s (exit %d after %s, stderr %q)", code, took, p.errb.String())
 	}
 	if hung || code != 0 || took > 3*time.Second || p.errb.String() != timerLine+"\n" {
 		t.Errorf("a run with a batch reader live: exit %d after %s (hung %v), stderr %q; want 0 within 3 s with the timer's line", code, took, hung, p.errb.String())
@@ -233,7 +233,7 @@ func TestBudgetHookTimerKillsGit(t *testing.T) {
 		}
 		if !processGone(pid) {
 			syscall.Kill(pid, syscall.SIGKILL)
-			t.Errorf("git %d, the batch reader hs started, is still alive after hs exited", pid)
+			t.Errorf("git %d, the batch reader scar started, is still alive after scar exited", pid)
 		}
 	}
 	if left := gitCwds(t, dir); len(left) > 0 {
@@ -310,7 +310,7 @@ func TestBudgetTimerStopsWrites(t *testing.T) {
 		t.Errorf("stopWrites returned after %s, writeMu free; want it to wait the 100 ms write out and hold writeMu", d)
 	}
 	writeMu.Unlock()
-	if err := appendJSONL(r, ".hindsight/state/events.jsonl", Event{Type: "caught"}); !errors.Is(err, errHookOver) {
+	if err := appendJSONL(r, ".scarline/state/events.jsonl", Event{Type: "caught"}); !errors.Is(err, errHookOver) {
 		t.Errorf("an append after the stop: %v, want the timer's stop", err)
 	}
 	if events, _ := hookEvents(t, r.Root); len(events) > 0 {
@@ -396,12 +396,12 @@ func TestBudgetRunAfterTheTimerWritesNothing(t *testing.T) {
 	}
 }
 
-// 4. In process the timer never starts: a test's run, and the self-test of hs hooks install, wait
+// 4. In process the timer never starts: a test's run, and the self-test of scar hooks install, wait
 // out the seam's 4 s and return.
 func TestBudgetNoTimerInProcess(t *testing.T) {
 	f := newFixture(t)
 	dir := hookRepo(t, f, "closed")
-	t.Setenv("HS_TEST_HOOK_STALL", "config")
+	t.Setenv("SCAR_TEST_HOOK_STALL", "config")
 	in := filepath.Join(t.TempDir(), "in.json")
 	putFile(t, in, timerInput(dir, "ls"))
 	stdin, err := os.Open(in)
@@ -416,14 +416,14 @@ func TestBudgetNoTimerInProcess(t *testing.T) {
 	start := time.Now()
 	code := run([]string{"hook", "claude-code", "pre-tool-use"}, &out, &errb)
 	if d := time.Since(start); code != 0 || d < 4*time.Second || strings.Contains(errb.String(), "2.5 s") {
-		t.Errorf("hs hook in process: exit %d after %s, stderr %q; want 0 after the seam's 4 s, no timer line", code, d, errb.String())
+		t.Errorf("scar hook in process: exit %d after %s, stderr %q; want 0 after the seam's 4 s, no timer line", code, d, errb.String())
 	}
 	out.Reset()
 	errb.Reset()
 	start = time.Now()
 	code = run([]string{"-C", dir, "--no-input", "hooks", "install", "claude-code", "--scope", "project"}, &out, &errb)
 	if d := time.Since(start); code != 0 || d < 8*time.Second || !strings.Contains(out.String()+errb.String(), "Self-test") {
-		t.Errorf("hs hooks install: exit %d after %s, want 0 after its two self-test runs waited 4 s each:\n%s%s", code, d, out.String(), errb.String())
+		t.Errorf("scar hooks install: exit %d after %s, want 0 after its two self-test runs waited 4 s each:\n%s%s", code, d, out.String(), errb.String())
 	}
 }
 
@@ -456,16 +456,16 @@ func TestBudgetOneStrike(t *testing.T) {
 	pids := countGitStarts(t)
 	_, err := runGit(dir, "ls-files", "-z", "--others", "--exclude-standard")
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "git took longer than 0.5 s") ||
-		!strings.HasSuffix(herr.Why, "\nHindsight runs no more git in this repo until the command ends.") || len(*pids) != 1 {
-		t.Fatalf("the FIFO call: %#v after %d git processes; want HS002 git took longer than 0.5 s, its Why naming the strike, one process", err, len(*pids))
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "git took longer than 0.5 s") ||
+		!strings.HasSuffix(herr.Why, "\nScarline runs no more git in this repo until the command ends.") || len(*pids) != 1 {
+		t.Fatalf("the FIFO call: %#v after %d git processes; want SC002 git took longer than 0.5 s, its Why naming the strike, one process", err, len(*pids))
 	}
 	strike := func(what string, err error) {
 		t.Helper()
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS002" || herr.Message != "Hindsight stopped git on this repo: an earlier git call ran out of time" ||
-			herr.Why != "Hindsight runs no more git in this repo until the command ends." {
-			t.Errorf("%s after the strike: %#v, want its HS002", what, err)
+		if !errors.As(err, &herr) || herr.Code != "SC002" || herr.Message != "Scarline stopped git on this repo: an earlier git call ran out of time" ||
+			herr.Why != "Scarline runs no more git in this repo until the command ends." {
+			t.Errorf("%s after the strike: %#v, want its SC002", what, err)
 		}
 	}
 	start := time.Now()
@@ -494,8 +494,8 @@ func TestBudgetOneStrike(t *testing.T) {
 	}
 }
 
-// 6. A FIFO at a work-tree .gitignore makes git wait. hs check stops at its first call's 10 s with
-// HS002 and runs no more git; a hook run ends within 3 s; neither leaves a git behind.
+// 6. A FIFO at a work-tree .gitignore makes git wait. scar check stops at its first call's 10 s with
+// SC002 and runs no more git; a hook run ends within 3 s; neither leaves a git behind.
 func TestBudgetFIFOGitignore(t *testing.T) {
 	f := newFixture(t)
 	dir := hookRepo(t, f, "")
@@ -518,20 +518,20 @@ func TestBudgetFIFOGitignore(t *testing.T) {
 
 	p := startHS(t, dir, os.Environ(), "", true, "--no-input", "check")
 	code, took, hung := p.wait(20 * time.Second)
-	if hung || code != 3 || took > 12*time.Second || !strings.Contains(p.errb.String(), "HS002") {
-		t.Errorf("hs check: exit %d after %s (hung %v); want 3 with HS002 within 12 s\n%s%s", code, took, hung, p.out.String(), p.errb.String())
+	if hung || code != 3 || took > 12*time.Second || !strings.Contains(p.errb.String(), "SC002") {
+		t.Errorf("scar check: exit %d after %s (hung %v); want 3 with SC002 within 12 s\n%s%s", code, took, hung, p.out.String(), p.errb.String())
 	}
 	if left := gitCwds(t, dir); len(left) > 0 {
 		killFound(left)
-		t.Errorf("hs check left a git process: %v", left)
+		t.Errorf("scar check left a git process: %v", left)
 	}
 	p = startHS(t, dir, os.Environ(), timerInput(dir, "ls"), true, "hook", "claude-code", "pre-tool-use")
 	code, took, hung = p.wait(6 * time.Second)
 	if hung || code != 0 || took > 3*time.Second {
-		t.Errorf("hs hook: exit %d after %s (hung %v); want 0 within 3 s\n%s", code, took, hung, p.errb.String())
+		t.Errorf("scar hook: exit %d after %s (hung %v); want 0 within 3 s\n%s", code, took, hung, p.errb.String())
 	}
 	if left := gitCwds(t, dir); len(left) > 0 {
 		killFound(left)
-		t.Errorf("hs hook left a git process: %v", left)
+		t.Errorf("scar hook left a git process: %v", left)
 	}
 }

@@ -28,11 +28,11 @@ func TestEndToEnd(t *testing.T) {
 	if err := os.Symlink(filepath.Join(tmp, "real-repo"), repo); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("go", "build", "-tags", "hstest", "-o", filepath.Join(bin, "hs"), ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "scartest", "-o", filepath.Join(bin, "scar"), ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	t.Setenv("HOME", home)         // never touch the real ~/.claude or ~/.codex
-	t.Setenv("HS_TEST_HOME", home) // the home hs's git reads, in place of GIT_CONFIG_GLOBAL
+	t.Setenv("HOME", home)           // never touch the real ~/.claude or ~/.codex
+	t.Setenv("SCAR_TEST_HOME", home) // the home scar's git reads, in place of GIT_CONFIG_GLOBAL
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")) // the allow key on Linux; on macOS HOME isolates it (~/Library/Application Support)
 	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID"} {
@@ -64,7 +64,7 @@ func TestEndToEnd(t *testing.T) {
 		var out, errb bytes.Buffer
 		code := run(append([]string{"-C", repo, "--no-input"}, args...), &out, &errb)
 		if code != want {
-			t.Fatalf("hs %v: exit %d, want %d\nstdout:\n%s\nstderr:\n%s", args, code, want, out.String(), errb.String())
+			t.Fatalf("scar %v: exit %d, want %d\nstdout:\n%s\nstderr:\n%s", args, code, want, out.String(), errb.String())
 		}
 		return out.String() + errb.String()
 	}
@@ -92,7 +92,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	hs(0, "init") // idempotent
 	sh("git", "add", "-A")
-	sh("git", "commit", "-qm", "hs init")
+	sh("git", "commit", "-qm", "scar init")
 
 	// learn from a fix commit: grep check must fail before, pass after.
 	write("src/a.js", "import d from \"dayjs\"\n")
@@ -102,12 +102,12 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("learn:\n%s", out)
 	}
 	parent := strings.TrimSpace(sh("git", "rev-parse", "--short=7", "HEAD^"))
-	if b, _ := os.ReadFile(filepath.Join(repo, ".hindsight/lessons/L-002.md")); !strings.Contains(strings.ReplaceAll(string(b), `"`, ""), "before: {commit: "+parent+", result: fail}") { // an all-digit sha is quoted
+	if b, _ := os.ReadFile(filepath.Join(repo, ".scarline/lessons/L-002.md")); !strings.Contains(strings.ReplaceAll(string(b), `"`, ""), "before: {commit: "+parent+", result: fail}") { // an all-digit sha is quoted
 		t.Fatalf("proof.before should be the parent %s:\n%s", parent, b)
 	}
-	// A check that never caught the mistake stays a draft (HS010, exit 1).
+	// A check that never caught the mistake stays a draft (SC010, exit 1).
 	out = hs(1, "learn", "--from-commit", "HEAD", "--rule", "No lodash.", "--check", "grep:lodash", "--yes")
-	if !strings.Contains(out, "HS010") {
+	if !strings.Contains(out, "SC010") {
 		t.Fatalf("unverifiable lesson:\n%s", out)
 	}
 
@@ -131,7 +131,7 @@ func TestEndToEnd(t *testing.T) {
 	if b, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(b), "L-002") {
 		t.Fatalf("pre-commit did not stop the commit: %v\n%s", err, b)
 	}
-	write("src/b.js", "// hs:allow L-002 parsing legacy exports\nimport m from \"moment\"\n")
+	write("src/b.js", "// scar:allow L-002 parsing legacy exports\nimport m from \"moment\"\n")
 	sh("git", "add", "src/b.js")
 	sh("git", "commit", "-qm", "allowed repeat")
 
@@ -158,7 +158,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("post: %d %s", code, se)
 	}
 	code, so, _ := hook("claude-code", "stop", stop)
-	if code != 0 || strings.Contains(so, "fixed it") || strings.Contains(so, "recorded") || !strings.Contains(so, "did not record") || !strings.Contains(so, "hs learn --from-commit") {
+	if code != 0 || strings.Contains(so, "fixed it") || strings.Contains(so, "recorded") || !strings.Contains(so, "did not record") || !strings.Contains(so, "scar learn --from-commit") {
 		t.Fatalf("stop after the commit: %d %q", code, so)
 	}
 	if _, so, _ := hook("claude-code", "stop", stop); so != "" {
@@ -169,7 +169,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("learn --from-session verified from HEAD movement:\n%s", out)
 	}
 	// The guard under test is a lesson the person wrote. The hook did not verify one.
-	write(".hindsight/lessons/L-004.md", "---\nid: L-004\nrule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [package-lock.json]\n  - block-command: '^npm install\\b'\n    instead: \"pnpm add {args}\"\n---\nUse pnpm.\n")
+	write(".scarline/lessons/L-004.md", "---\nid: L-004\nrule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [package-lock.json]\n  - block-command: '^npm install\\b'\n    instead: \"pnpm add {args}\"\n---\nUse pnpm.\n")
 
 	// The guard blocks the bad command (exit 2), lets the good one run, and honors a user allow once.
 	pre := func(session, c string) (int, string) {
@@ -185,7 +185,7 @@ func TestEndToEnd(t *testing.T) {
 	if code, _ := pre("s1", "pnpm add lodash"); code != 0 {
 		t.Fatal("good command blocked")
 	}
-	hook("claude-code", "user-prompt-submit", `{"session_id":"s1","cwd":"`+repo+`","hook_event_name":"UserPromptSubmit","prompt":"hs:allow L-004 one legacy script"}`)
+	hook("claude-code", "user-prompt-submit", `{"session_id":"s1","cwd":"`+repo+`","hook_event_name":"UserPromptSubmit","prompt":"scar:allow L-004 one legacy script"}`)
 	if code, _ := pre("s1", "npm install lodash"); code != 0 {
 		t.Fatal("user allow not honored")
 	}
@@ -193,8 +193,8 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal("allow must be used once")
 	}
 	// An agent cannot allow itself through the command line.
-	if code, _ := pre("s2", "HS_ALLOW=L-004 npm install lodash"); code != 2 {
-		t.Fatal("HS_ALLOW in an agent command must not bypass the guard")
+	if code, _ := pre("s2", "SCAR_ALLOW=L-004 npm install lodash"); code != 2 {
+		t.Fatal("SCAR_ALLOW in an agent command must not bypass the guard")
 	}
 
 	// Codex: apply_patch that creates a forbidden file is blocked before it runs.
@@ -204,7 +204,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// A conflicting lesson is held back from rules files.
-	write(".hindsight/lessons/L-005.md", "---\nid: L-005\nrule: Use npm ci for installs.\nscope: repo\nstatus: verified\nchecks:\n  - command: \"true\"\n---\n")
+	write(".scarline/lessons/L-005.md", "---\nid: L-005\nrule: Use npm ci for installs.\nscope: repo\nstatus: verified\nchecks:\n  - command: \"true\"\n---\n")
 	out = hs(0, "lessons", "ls")
 	if !strings.Contains(out, "L-005  ⇄ conflict") {
 		t.Fatalf("conflict not listed:\n%s", out)

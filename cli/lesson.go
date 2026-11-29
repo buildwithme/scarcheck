@@ -64,7 +64,7 @@ type Proof struct {
 	Before     ProofStep `yaml:"before,flow" json:"before"`
 	After      ProofStep `yaml:"after,flow" json:"after"`
 	VerifiedAt string    `yaml:"verified_at" json:"verified_at"`
-	HS         string    `yaml:"hs,omitempty" json:"hs,omitempty"`
+	HS         string    `yaml:"scar,omitempty" json:"scar,omitempty"`
 }
 
 type Evidence struct {
@@ -221,7 +221,7 @@ func (l *Lesson) Marshal() []byte {
 }
 
 // saveLesson writes l at its path below the repo, through the file layer with noLinks, when
-// .hindsight/lessons has room for it.
+// .scarline/lessons has room for it.
 func (r *Repo) saveLesson(l *Lesson) error {
 	if l.Path == "" {
 		l.Path = r.dir("lessons", l.ID+".md")
@@ -237,17 +237,17 @@ func (r *Repo) saveLesson(l *Lesson) error {
 	return d.writeIn(filepath.ToSlash(relTo(r.home(), l.Path)), data, 0o644, noLinks)
 }
 
-// The lesson caps: hs reads at most maxLessons lesson files and maxLessonBytes of lessons in all.
+// The lesson caps: scar reads at most maxLessons lesson files and maxLessonBytes of lessons in all.
 const (
 	maxLessons     = 1000
 	maxLessonBytes = 8 << 20
 )
 
-// lessonCapErr is the HS020 of a lesson cap, the reader's or a writer's.
+// lessonCapErr is the SC020 of a lesson cap, the reader's or a writer's.
 func lessonCapErr(msg string) *HSError {
-	return &HSError{Code: "HS020", Exit: 1, Message: msg,
-		Why: "Hindsight reads at most 1000 lesson files and 8 MB of lessons, so a repo cannot slow every hook or turn lessons off in secret. Past either, it reads none.",
-		Fix: []string{"Delete lesson files you no longer need from .hindsight/lessons (archived lessons count too), then run this again"}}
+	return &HSError{Code: "SC020", Exit: 1, Message: msg,
+		Why: "Scarline reads at most 1000 lesson files and 8 MB of lessons, so a repo cannot slow every hook or turn lessons off in secret. Past either, it reads none.",
+		Fix: []string{"Delete lesson files you no longer need from .scarline/lessons (archived lessons count too), then run this again"}}
 }
 
 // entrySize is the size of e as the listing shows it.
@@ -267,7 +267,7 @@ func lessonBytes(ents []fs.DirEntry) int64 {
 	return n
 }
 
-// lessonRoom checks .hindsight/lessons has room for files, by name the bytes each would hold: a
+// lessonRoom checks .scarline/lessons has room for files, by name the bytes each would hold: a
 // name it does not have is one more lesson, one it has is replaced, so a save that replaces a
 // lesson file checks only the 8 MB. It reads no lesson file.
 func (r *Repo) lessonRoom(files map[string]int) error {
@@ -288,23 +288,23 @@ func (r *Repo) lessonRoom(files map[string]int) error {
 		size += int64(b) - old
 	}
 	if n > len(ents) && n > maxLessons {
-		return lessonCapErr("No room for another lesson: .hindsight/lessons holds 1000 lessons")
+		return lessonCapErr("No room for another lesson: .scarline/lessons holds 1000 lessons")
 	}
 	if size > maxLessonBytes {
-		return lessonCapErr("No room for this lesson: .hindsight/lessons would pass 8 MB")
+		return lessonCapErr("No room for this lesson: .scarline/lessons would pass 8 MB")
 	}
 	return nil
 }
 
-// repoWriteErr is a failed write of a repo file (a lesson, what hs init makes): every error of the
-// file layer, a refused file or a write the OS failed (a read-only folder, a full disk), is HS020
+// repoWriteErr is a failed write of a repo file (a lesson, what scar init makes): every error of the
+// file layer, a refused file or a write the OS failed (a read-only folder, a full disk), is SC020
 // naming that file; only an error from outside the layer is a crash report.
 func repoWriteErr(err error) *HSError {
 	var fr *fileRefused
 	var pe *fs.PathError
 	var herr *HSError
 	if errors.As(err, &fr) || errors.As(err, &pe) || errors.As(err, &herr) {
-		return refusalErr("HS020", "", err)
+		return refusalErr("SC020", "", err)
 	}
 	return internalErr(err)
 }
@@ -322,8 +322,8 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	if err != nil {
 		return nil, err
 	}
-	tooMany := lessonCapErr(".hindsight/lessons cannot be read: it holds more than 1000 lessons")
-	tooBig := lessonCapErr(".hindsight/lessons cannot be read: it holds more than 8 MB of lessons")
+	tooMany := lessonCapErr(".scarline/lessons cannot be read: it holds more than 1000 lessons")
+	tooBig := lessonCapErr(".scarline/lessons cannot be read: it holds more than 8 MB of lessons")
 	switch {
 	case len(files) > maxLessons:
 		return nil, tooMany
@@ -360,16 +360,16 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	return out, nil
 }
 
-// lessonFiles lists .hindsight/lessons/L-*.md, sorted by name, with noLinks, each entry as the
+// lessonFiles lists .scarline/lessons/L-*.md, sorted by name, with noLinks, each entry as the
 // listing shows it. It matches the names itself: filepath.Glob would read the repo path as a
 // pattern, so a path with * ? [ or \ finds nothing. A missing folder holds no lessons; any other
-// listing error is returned, so a file at .hindsight/lessons cannot turn every check off.
+// listing error is returned, so a file at .scarline/lessons cannot turn every check off.
 func (r *Repo) lessonFiles() ([]fs.DirEntry, error) {
 	d, err := r.homeFiles()
 	if err != nil {
 		return nil, err
 	}
-	ents, err := d.listIn(".hindsight/lessons", noLinks)
+	ents, err := d.listIn(".scarline/lessons", noLinks)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -389,14 +389,14 @@ func relTo(root, p string) string {
 	return p
 }
 
-// lessonErr is loadLessons' error: a lesson or the lessons folder the layer refused is HS020
-// "<file> cannot be read"; a lesson that does not parse is HS030.
+// lessonErr is loadLessons' error: a lesson or the lessons folder the layer refused is SC020
+// "<file> cannot be read"; a lesson that does not parse is SC030.
 func lessonErr(err error) *HSError {
 	var fr *fileRefused
 	var pe *fs.PathError
 	var herr *HSError
 	if errors.As(err, &fr) || errors.As(err, &pe) || errors.As(err, &herr) {
-		return refusalErr("HS020", "", err)
+		return refusalErr("SC020", "", err)
 	}
 	why := visible(err.Error())
 	// A YAML type error lists one problem per line: each line is escaped on its own and keeps it.
@@ -408,7 +408,7 @@ func lessonErr(err error) *HSError {
 		}
 		why = visible(strings.TrimSuffix(err.Error(), te.Error())) + "yaml: unmarshal errors:\n  " + strings.Join(ls, "\n  ")
 	}
-	return &HSError{Code: "HS030", Exit: 2, Message: "A lesson file does not parse", Why: why,
+	return &HSError{Code: "SC030", Exit: 2, Message: "A lesson file does not parse", Why: why,
 		Fix: []string{"Fix the front matter in that file, then run this again"}}
 }
 
@@ -588,10 +588,10 @@ func findLesson(ls []*Lesson, id string, r *Repo) (*Lesson, *HSError) {
 			return l, nil
 		}
 	}
-	e := &HSError{Code: "HS013", Exit: 2, Message: "No lesson " + visible(id) + " in " + visible(r.Cfg.Repo)}
+	e := &HSError{Code: "SC013", Exit: 2, Message: "No lesson " + visible(id) + " in " + visible(r.Cfg.Repo)}
 	if len(ls) == 0 {
 		e.Why = "This repo has no lessons yet."
-		e.Fix = []string{"hs learn --from-commit <sha> records the first one"}
+		e.Fix = []string{"scar learn --from-commit <sha> records the first one"}
 		return nil, e
 	}
 	e.Why = "The highest id is " + ls[len(ls)-1].ID + "."
@@ -602,7 +602,7 @@ func findLesson(ls []*Lesson, id string, r *Repo) (*Lesson, *HSError) {
 			best = l
 		}
 	}
-	e.Fix = []string{"Did you mean " + best.ID + "? hs lessons show " + best.ID}
+	e.Fix = []string{"Did you mean " + best.ID + "? scar lessons show " + best.ID}
 	return nil, e
 }
 
@@ -626,7 +626,7 @@ func hiddenRune(r rune) bool {
 
 // hiddenAt names the first hidden character in s and where it is ("U+00AD at 14", counted
 // in characters), or "". lines lets LF and CR through (a body). vsRuns also refuses two
-// variation selectors in a row: one shapes an emoji (❤️), a run can carry data. Only hs learn
+// variation selectors in a row: one shapes an emoji (❤️), a run can carry data. Only scar learn
 // asks for that.
 func hiddenAt(s string, lines, vsRuns bool) string {
 	i, prevVS := 0, false

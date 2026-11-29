@@ -3,13 +3,13 @@ package main
 // Help texts, verbatim from design/cli/cli.md section 6.
 
 var helpTexts = map[string]string{
-	"root": `hindsight %VERSION% - lessons, not memories, for AI coding agents
+	"root": `scarline %VERSION% - lessons, not memories, for AI coding agents
 
 Usage
-  hs <command> [flags]
+  scar <command> [flags]
 
 Start
-  init        Set up Hindsight in this repo
+  init        Set up Scarline in this repo
   learn       Turn a correction or a fix into a verified lesson
   check       Catch repeats of your lessons in code
   compile     Write lessons into every agent's rules file
@@ -23,7 +23,6 @@ Setup and health
   status      What applies here, what was caught, what needs you
   doctor      Find setup problems and fix them
   config      Read and change settings
-  upgrade     Update hs to the latest version
 
 Global flags
   -C <dir>          Run as if started in <dir>
@@ -35,14 +34,14 @@ Global flags
   -h, --help        Help for any command
   -V, --version     Print the version
 
-Docs: hindsight.dev/docs/cli · Bug report: hs doctor --report
+Docs: buildwithme.github.io/scarline/docs/ · Bug report: scar doctor --report
 `,
-	"init": `hs init - set up Hindsight in this repo
+	"init": `scar init - set up Scarline in this repo
 
 Usage
-  hs init [flags]
+  scar init [flags]
 
-Creates .hindsight/ with a config and an empty lessons folder,
+Creates .scarline/ with a config and an empty lessons folder,
 offers to import the rules you already wrote as drafts, and
 installs agent and pre-commit hooks. Writes nothing to your
 rules files until you compile.
@@ -54,25 +53,25 @@ Flags
                      and pre-commit)
   --no-hooks         Install no hooks
   --local            No file your team sees: git ignores
-                     .hindsight/, hooks are local only; in a
+                     .scarline/, hooks are local only; in a
                      workspace, lessons compile into its files
   --import           Import existing rules as drafts, no prompt
   --no-import        Skip the import question
   -y, --yes          Accept every default
 
 Examples
-  hs init
-  hs init --yes --no-import
-  hs init --targets claude-code,codex --hooks claude-code,pre-commit
+  scar init
+  scar init --yes --no-import
+  scar init --targets claude-code,codex --hooks claude-code,pre-commit
 
 Exit codes: 0 ok · 2 usage · 3 not a git repository
 `,
-	"learn": `hs learn - turn a correction or a fix into a verified lesson
+	"learn": `scar learn - turn a correction or a fix into a verified lesson
 
 Usage
-  hs learn [evidence] [flags]
+  scar learn [evidence] [flags]
 
-A lesson needs evidence and a check. Hindsight drafts both,
+A lesson needs evidence and a check. Scarline drafts both,
 then replays history: the check must fail on the commit before
 the fix and pass on the fix. If not, the lesson stays a draft
 and never reaches your rules files.
@@ -95,7 +94,7 @@ Review (with --from-commit)
   --finding "<text>"      The review finding's one-line title; the
                           rule when --rule is not given
   --verified-by "<text>"  The test that failed on the old code and
-                          passes on the fix; hs never runs it
+                          passes on the fix; scar never runs it
 
 Flags
   --draft                 Save without verifying
@@ -104,18 +103,18 @@ Flags
   -y, --yes               Accept the drafted rule and checks
 
 Examples
-  hs learn
-  hs learn --from-commit a41f9e2
-  hs learn --from-pr 812 --scope org
-  hs learn --from-commit 3c9d1e0 --test "pnpm vitest tz.spec.ts"
+  scar learn
+  scar learn --from-commit a41f9e2
+  scar learn --from-pr 812 --scope org
+  scar learn --from-commit 3c9d1e0 --test "pnpm vitest tz.spec.ts"
 
 Exit codes: 0 verified · 1 not verified, saved as draft
             2 usage · 3 not initialized
 `,
-	"check": `hs check - catch repeats of your lessons in code
+	"check": `scar check - catch repeats of your lessons in code
 
 Usage
-  hs check [paths...] [flags]
+  scar check [paths...] [flags]
 
 Scope (default: files changed against HEAD)
   --staged            Staged content only, as pre-commit sees it
@@ -137,23 +136,23 @@ Flags
   --timeout <ms>      Per check (default 3000)
 
 Allow one line on purpose
-  // hs:allow L-131 <reason>      on the line or the line above
+  // scar:allow L-131 <reason>      on the line or the line above
 
 Examples
-  hs check --staged
-  hs check --ci --base origin/main
-  hs check --lesson L-131 apps/web/src
+  scar check --staged
+  scar check --ci --base origin/main
+  scar check --lesson L-131 apps/web/src
 
 Exit codes: 0 no repeats · 1 repeats found · 2 usage
             3 not initialized
 `,
-	"compile": `hs compile - write lessons into every agent's rules file
+	"compile": `scar compile - write lessons into every agent's rules file
 
 Usage
-  hs compile [flags]
+  scar compile [flags]
 
 Writes verified lessons into each target, inside a block that
-Hindsight owns. Text outside the block is never touched. Drafts,
+Scarline owns. Text outside the block is never touched. Drafts,
 conflicts and failing lessons are held back. Over budget, the
 lowest-ranked lessons leave the text but keep their checks.
 
@@ -166,17 +165,17 @@ Flags
   --force             Overwrite hand edits inside the block
 
 Examples
-  hs compile
-  hs compile --dry-run --budget 1000
-  hs compile --check
+  scar compile
+  scar compile --dry-run --budget 1000
+  scar compile --check
 
 Exit codes: 0 ok · 1 out of date or a hand edit · 2 usage
             3 not initialized
 `,
-	"lessons": `hs lessons - list, show and manage lessons
+	"lessons": `scar lessons - list, show and manage lessons
 
 Usage
-  hs lessons <subcommand> [flags]
+  scar lessons <subcommand> [flags]
 
 Subcommands
   ls                  Lessons that apply here
@@ -186,7 +185,7 @@ Subcommands
   archive <id>        Out of rules files, checks stop
   restore <id>        Undo an archive
   export              JSON, JSONL or Markdown on stdout
-  import <file|url>   From an export or a lesson pack, as drafts
+  import <file>       From an export or a lesson pack, as drafts
 
 ls filters
   --state <state>     verified, draft, stale, conflict, failing,
@@ -196,19 +195,19 @@ ls filters
   --sort <key>        caught (default), recent, id
 
 Examples
-  hs lessons ls --state stale --state conflict
-  hs lessons show L-142
-  hs lessons verify L-145 --search-history
-  hs lessons export --format json > lessons.json
+  scar lessons ls --state stale --state conflict
+  scar lessons show L-142
+  scar lessons verify L-145 --search-history
+  scar lessons export --format json > lessons.json
 
 Exit codes: 0 ok · 1 verify failed · 2 usage or unknown id
             3 not initialized
 `,
-	"review": `hs review - work through conflicts, stale lessons and drafts
+	"review": `scar review - work through conflicts, stale lessons and drafts
 
 Usage
-  hs review [<id>] [flags]
-  hs review resolve <id> <action> [--reason "<text>"]
+  scar review [<id>] [flags]
+  scar review resolve <id> <action> [--reason "<text>"]
 
 Opens a full-screen queue in an interactive terminal. Without
 one, use --list and resolve.
@@ -230,13 +229,13 @@ Keys
 
 Exit codes: 0 ok · 2 usage or no terminal
 `,
-	"hooks": `hs hooks - install agent, pre-commit and CI hooks
+	"hooks": `scar hooks - install agent, pre-commit and CI hooks
 
 Usage
-  hs hooks install [targets...] [flags]
-  hs hooks status
-  hs hooks uninstall [targets...]
-  hs hooks test <target>   Not built yet
+  scar hooks install [targets...] [flags]
+  scar hooks status
+  scar hooks uninstall [targets...]
+  scar hooks test <target>   Not built yet
 
 Targets
   claude-code   .claude/settings.json: SessionStart, UserPromptSubmit,
@@ -244,25 +243,25 @@ Targets
   codex         ~/.codex/hooks.json: the same five events;
                 trust them once in Codex with /hooks
   pre-commit    husky, lefthook, pre-commit or .git/hooks
-  ci            .github/workflows/hindsight.yml, or a snippet
+  ci            .github/workflows/scarline.yml, or a snippet
 
 Flags
   --scope <s>        claude-code: project (default), user, local
                      codex: user (default), project
   --dry-run          Print the change, write nothing
   --statusline       claude-code: caught repeats in the status line
-  --absolute-path    Pin the full path of hs in hook commands
+  --absolute-path    Pin the full path of scar in hook commands
 
 Examples
-  hs hooks install claude-code codex
-  hs hooks install ci --dry-run
+  scar hooks install claude-code codex
+  scar hooks install ci --dry-run
 
 Exit codes: 0 ok · 1 could not write safely · 2 usage
 `,
-	"doctor": `hs doctor - find setup problems and fix them
+	"doctor": `scar doctor - find setup problems and fix them
 
 Usage
-  hs doctor [flags]
+  scar doctor [flags]
 
 Checks the binary, PATH as your agents see it, git, config,
 lessons, rules files, hooks and their latency and check tools.
@@ -275,10 +274,10 @@ Flags
 
 Exit codes: 0 no problems · 1 problems found · 3 not initialized
 `,
-	"status": `hs status - what applies here, what was caught, what needs you
+	"status": `scar status - what applies here, what was caught, what needs you
 
 Usage
-  hs status [flags]
+  scar status [flags]
 
 Flags
   -q, --quiet    Only items that need you; nothing if none
@@ -286,43 +285,26 @@ Flags
 
 Exit codes: 0 ok · 3 not initialized
 `,
-	"upgrade": `hs upgrade - update hs to the latest version
+	"config": `scar config - read and change settings
 
 Usage
-  hs upgrade [flags]
-
-Downloads the release for this platform, checks its SHA-256 and
-signature, and swaps the binary. Installed with Homebrew or npm?
-It prints the command to run instead.
-
-Flags
-  --check           Only report whether an update exists
-  --version <v>     Install a specific version
-  --channel <c>     stable (default) or beta
-
-Exit codes: 0 updated or up to date · 1 could not replace
-            the binary · 5 network
-`,
-	"config": `hs config - read and change settings
-
-Usage
-  hs config list [--scope <s>] [--all]
-  hs config get <key>
-  hs config set <key> <value> [--scope <s>]
-  hs config unset <key> [--scope <s>]
-  hs config edit [--scope <s>]
-  hs config path
+  scar config list [--scope <s>] [--all]
+  scar config get <key>
+  scar config set <key> <value> [--scope <s>]
+  scar config unset <key> [--scope <s>]
+  scar config edit [--scope <s>]
+  scar config path
 
 Scopes, lowest priority first
-  user    ~/.config/hindsight/config.toml
-  repo    .hindsight/config.toml (default, committed)
-  local   .hindsight/config.local.toml (git-ignored)
+  user    ~/.config/scarline/config.toml
+  repo    .scarline/config.toml (default, committed)
+  local   .scarline/config.local.toml (git-ignored)
 Environment variables and flags override all three.
 
 Examples
-  hs config set compile.budget 1200
-  hs config set hooks.quiet true --scope local
-  hs config get compile.targets
+  scar config set compile.budget 1200
+  scar config set hooks.quiet true --scope local
+  scar config get compile.targets
 
 Exit codes: 0 ok · 2 unknown key or bad value · 3 not initialized
 `,

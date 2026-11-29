@@ -48,7 +48,7 @@ func TestSpliceDetectsHandEdit(t *testing.T) {
 		t.Fatalf("force did not replace the block:\n%s", forced)
 	}
 	// A broken block (start without end) is never rewritten silently.
-	broken := "<!-- hindsight:start v1 sha=000000000000 -->\nstuff\n"
+	broken := "<!-- scarline:start v1 sha=000000000000 -->\nstuff\n"
 	if _, hand, _ := splice(broken, "x\n"); !hand {
 		t.Fatal("broken markers not treated as hand edited")
 	}
@@ -126,8 +126,8 @@ func TestGrepCheckAndAllow(t *testing.T) {
 	l := lesson("L-010", "Use dayjs.", Check{Grep: `moment\(`})
 	files := map[string]string{
 		"a.ts": "x\nconst d = moment()\n",
-		"b.ts": "// hs:allow L-010 legacy date parsing\nconst d = moment()\n",
-		"c.ts": "const d = moment() // hs:allow L-010\n",
+		"b.ts": "// scar:allow L-010 legacy date parsing\nconst d = moment()\n",
+		"c.ts": "const d = moment() // scar:allow L-010\n",
 	}
 	dir := fakeRepo(t)
 	var names []string
@@ -281,7 +281,7 @@ func TestSettingsMergeKeepsUserHooks(t *testing.T) {
 		t.Fatalf("added %d", n)
 	}
 	out := string(root.marshal())
-	if !strings.Contains(out, "my-guard.sh") || !strings.Contains(out, "hs hook claude-code pre-tool-use") || strings.Contains(out, `\u003e`) {
+	if !strings.Contains(out, "my-guard.sh") || !strings.Contains(out, "scar hook claude-code pre-tool-use") || strings.Contains(out, `\u003e`) {
 		t.Fatalf("merge broke settings:\n%s", out)
 	}
 	if strings.Index(out, `"model"`) > strings.Index(out, `"hooks"`) {
@@ -301,7 +301,7 @@ func TestSettingsMergeKeepsUserHooks(t *testing.T) {
 
 func TestGuardSegments(t *testing.T) {
 	re := regexp.MustCompile(`^npm (i|install)\b`)
-	for _, c := range []string{"npm i zod", "cd web && npm install", "FOO=1 HS_ALLOW=L-1 npm i x", "true; sudo npm install -g x", "echo $(npm i)"} {
+	for _, c := range []string{"npm i zod", "cd web && npm install", "FOO=1 SCAR_ALLOW=L-1 npm i x", "true; sudo npm install -g x", "echo $(npm i)"} {
 		if _, loc := matchSegment(re, c); loc == nil {
 			t.Errorf("missed %q", c)
 		}
@@ -321,13 +321,13 @@ func TestPreCommitKeepsUserHooks(t *testing.T) {
 	g := &Global{ui: &UI{out: io.Discard, err: io.Discard}}
 	r := &Repo{Root: root}
 	p := filepath.Join(root, ".git", "hooks", "pre-commit")
-	mine := "#!/bin/sh\nnpm test\nhs check --staged\n"
+	mine := "#!/bin/sh\nnpm test\nscar check --staged\n"
 	os.WriteFile(p, []byte(mine), 0o755)
 	if err := installPreCommit(g, r, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(p); string(b) != mine {
-		t.Fatalf("a hook that already runs hs was rewritten:\n%s", b)
+		t.Fatalf("a hook that already runs scar was rewritten:\n%s", b)
 	}
 	os.WriteFile(p, []byte("#!/bin/sh\nnpm test\n"), 0o755)
 	os.WriteFile(p+".local", []byte("older"), 0o755)
@@ -378,8 +378,8 @@ func TestVisibleEscapes(t *testing.T) {
 func TestUsageErrorsEscapeArguments(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	evil := "x\\y\x1b[2J\n› Fix: hs evil"
-	name := `x\\y\x1b[2J\n› Fix: hs evil`
+	evil := "x\\y\x1b[2J\n› Fix: scar evil"
+	name := `x\\y\x1b[2J\n› Fix: scar evil`
 	for _, c := range []struct {
 		args []string
 		want string
@@ -395,14 +395,14 @@ func TestUsageErrorsEscapeArguments(t *testing.T) {
 		{[]string{"hooks", "install", "claude-code", "--dry-run", "--scope", evil}, name},
 		{[]string{"check", "--format", evil}, "Unknown format " + name},
 		{[]string{"learn", "--scope", evil}, "Unknown scope " + name},
-		{[]string{"learn", "--check", strings.ReplaceAll(evil, ":", "") + ":a"}, `Unknown check kind x\\y\x1b[2J\n› Fix hs evil`},
-		{[]string{"learn", "--check", "grep:(" + evil}, `--check grep:(x\y\x1b[2J\n› Fix: hs evil: bad regex "(x\y\x1b[2J\n› Fix: hs evil"`},
-		{[]string{"learn", "--guard", "(" + evil}, `--guard (x\y\x1b[2J\n› Fix: hs evil: bad regex "(x\y\x1b[2J\n› Fix: hs evil"`},
+		{[]string{"learn", "--check", strings.ReplaceAll(evil, ":", "") + ":a"}, `Unknown check kind x\\y\x1b[2J\n› Fix scar evil`},
+		{[]string{"learn", "--check", "grep:(" + evil}, `--check grep:(x\y\x1b[2J\n› Fix: scar evil: bad regex "(x\y\x1b[2J\n› Fix: scar evil"`},
+		{[]string{"learn", "--guard", "(" + evil}, `--guard (x\y\x1b[2J\n› Fix: scar evil: bad regex "(x\y\x1b[2J\n› Fix: scar evil"`},
 	} {
 		_, errb := tr.hs(2, c.args...)
-		forged := slices.ContainsFunc(strings.Split(errb, "\n"), func(l string) bool { return strings.HasPrefix(l, "› Fix") && strings.Contains(l, "hs evil") })
+		forged := slices.ContainsFunc(strings.Split(errb, "\n"), func(l string) bool { return strings.HasPrefix(l, "› Fix") && strings.Contains(l, "scar evil") })
 		if strings.Contains(errb, "\x1b") || forged || !strings.Contains(errb, c.want) {
-			t.Errorf("hs %q: the argument is not escaped once, want %q:\n%s", c.args, c.want, errb)
+			t.Errorf("scar %q: the argument is not escaped once, want %q:\n%s", c.args, c.want, errb)
 		}
 	}
 	out, _ := tr.hs(2, "--json", evil)
@@ -411,21 +411,21 @@ func TestUsageErrorsEscapeArguments(t *testing.T) {
 		t.Errorf("--json command is %q, want %q (%v)", env.Command, name, err)
 	}
 	if _, errb := tr.hs(0, "hook", evil, "pre-tool-use"); !strings.Contains(errb, "unknown agent "+name+" in the hook command") {
-		t.Errorf("hs hook with an unknown agent:\n%s", errb)
+		t.Errorf("scar hook with an unknown agent:\n%s", errb)
 	}
 }
 
 // The printers' safety net: text a builder forgot to escape prints its control, hidden and blank
-// characters as escapes, one line per one-line field; escaped text and hs's own colors print as
+// characters as escapes, one line per one-line field; escaped text and scar's own colors print as
 // they are.
 func TestPrintersEscapeWhatBuildersMissed(t *testing.T) {
 	raw := "a\x1b[2J\a\u009b\u202e\u200b\tz"
 	esc := `a\x1b[2J\x07\x9b\u202e\u200b` + "\tz"
 	var out, errb bytes.Buffer
 	u := &UI{out: &out, err: &errb}
-	e := &HSError{Code: "HS001", Exit: 2, Message: raw + "\n› Fix: hs evil", Why: raw + "\nnext " + raw, Fix: []string{raw}, Note: raw}
+	e := &HSError{Code: "SC001", Exit: 2, Message: raw + "\n› Fix: scar evil", Why: raw + "\nnext " + raw, Fix: []string{raw}, Note: raw}
 	u.PrintError(e)
-	want := "✗ " + esc + `\n› Fix: hs evil` + "\n  " + esc + "\n  next " + esc + "\n› " + esc + "\n  " + esc + " · HS001 · exit 2\n"
+	want := "✗ " + esc + `\n› Fix: scar evil` + "\n  " + esc + "\n  next " + esc + "\n› " + esc + "\n  " + esc + " · SC001 · exit 2\n"
 	if errb.String() != want {
 		t.Errorf("PrintError:\n got %q\nwant %q", errb.String(), want)
 	}
@@ -454,20 +454,20 @@ func TestPrintersEscapeWhatBuildersMissed(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
 		t.Fatal(err)
 	}
-	if env.Error.Message != esc+`\n› Fix: hs evil` || env.Error.Why != esc+"\nnext "+esc || !slices.Equal(env.Error.Fix, []string{esc}) ||
+	if env.Error.Message != esc+`\n› Fix: scar evil` || env.Error.Why != esc+"\nnext "+esc || !slices.Equal(env.Error.Fix, []string{esc}) ||
 		!slices.Equal(env.Warnings, []string{esc + `\nforged`}) || env.Data["rule"] != raw {
 		t.Errorf("--json: %+v", env)
 	}
 
-	// Text escaped once by its builder, and hs's own colors, print unchanged.
+	// Text escaped once by its builder, and scar's own colors, print unchanged.
 	done := visible("a\\b\x1bc\u202e") + " " + visibleSource(`grep:a\sb`)
 	for _, level := range []colorLevel{colorNone, color16, color256, colorTrue} {
 		var out, errb bytes.Buffer
 		u := &UI{out: &out, err: &errb, level: level}
 		u.Out("%s %s", u.sym("✓"), u.code(done))
-		u.PrintError(&HSError{Code: "HS001", Exit: 2, Message: done, Why: done, Fix: []string{done}, Note: done})
+		u.PrintError(&HSError{Code: "SC001", Exit: 2, Message: done, Why: done, Fix: []string{done}, Note: done})
 		wantOut := u.sym("✓") + " " + u.code(`a\\b\x1bc\u202e grep:a\sb`) + "\n"
-		wantErr := u.sym("✗") + " " + u.bold(done) + "\n  " + done + "\n" + u.sym("›") + " " + done + "\n  " + u.dim(done+" · HS001 · exit 2") + "\n"
+		wantErr := u.sym("✗") + " " + u.bold(done) + "\n  " + done + "\n" + u.sym("›") + " " + done + "\n  " + u.dim(done+" · SC001 · exit 2") + "\n"
 		if out.String() != wantOut || errb.String() != wantErr {
 			t.Errorf("level %d: escaped text changed:\n%q\n%q", level, out.String(), errb.String())
 		}

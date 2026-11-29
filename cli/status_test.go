@@ -12,9 +12,9 @@ func TestStatus(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "web")
 	f.repo(dir, map[string]string{
-		".hindsight/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
-		".hindsight/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
-		".hindsight/lessons/L-002.md": "---\nid: L-002\nrule: Run the linter before you push.\nscope: repo\nstatus: draft\n---\n",
+		".scarline/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+		".scarline/lessons/L-002.md": "---\nid: L-002\nrule: Run the linter before you push.\nscope: repo\nstatus: draft\n---\n",
 	})
 	hs := func(args ...string) (int, string, string) {
 		var out, errb bytes.Buffer
@@ -24,32 +24,32 @@ func TestStatus(t *testing.T) {
 
 	code, out, errb := hs("status")
 	if code != 0 {
-		t.Fatalf("hs status: exit %d\n%s%s", code, out, errb)
+		t.Fatalf("scar status: exit %d\n%s%s", code, out, errb)
 	}
 	for _, want := range []string{"acme/web · 2 lessons", "2 apply here", "1 verified", "1 draft", "caught   0 repeats here", "claude-code"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("hs status: want %q in:\n%s", want, out)
+			t.Errorf("scar status: want %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "is not built") || strings.Contains(errb, "HS001") {
-		t.Errorf("hs status still says not built:\n%s%s", out, errb)
+	if strings.Contains(out, "is not built") || strings.Contains(errb, "SC001") {
+		t.Errorf("scar status still says not built:\n%s%s", out, errb)
 	}
 
 	// The rules files were never compiled: that needs you, and -q prints only that.
 	code, out, _ = hs("-q", "status")
-	if code != 0 || !strings.Contains(out, "needs you: rules files are out of date · hs compile") || strings.Contains(out, "lessons ") {
-		t.Errorf("hs -q status: exit %d, want only the needs-you line:\n%s", code, out)
+	if code != 0 || !strings.Contains(out, "needs you: rules files are out of date · scar compile") || strings.Contains(out, "lessons ") {
+		t.Errorf("scar -q status: exit %d, want only the needs-you line:\n%s", code, out)
 	}
 	if c, o, e := hs("compile"); c != 0 {
-		t.Fatalf("hs compile: exit %d\n%s%s", c, o, e)
+		t.Fatalf("scar compile: exit %d\n%s%s", c, o, e)
 	}
 	code, out, _ = hs("-q", "status")
 	if code != 0 || out != "" {
-		t.Errorf("hs -q status after compile: exit %d, want no output:\n%q", code, out)
+		t.Errorf("scar -q status after compile: exit %d, want no output:\n%q", code, out)
 	}
 	_, out, _ = hs("status")
 	if !strings.Contains(out, "up to date") {
-		t.Errorf("hs status after compile: want rules up to date:\n%s", out)
+		t.Errorf("scar status after compile: want rules up to date:\n%s", out)
 	}
 
 	code, out, _ = hs("--json", "status")
@@ -63,11 +63,11 @@ func TestStatus(t *testing.T) {
 		} `json:"data"`
 	}
 	if code != 0 || json.Unmarshal([]byte(out), &env) != nil {
-		t.Fatalf("hs --json status: exit %d, not JSON:\n%s", code, out)
+		t.Fatalf("scar --json status: exit %d, not JSON:\n%s", code, out)
 	}
 	got := env.Data
 	if got.Repo != "acme/web" || got.Apply != 2 || got.Rules != "ok" || got.Lessons["draft"] != 1 || got.NeedsYou == nil || len(got.NeedsYou) != 0 {
-		t.Errorf("hs --json status: got %+v", got)
+		t.Errorf("scar --json status: got %+v", got)
 	}
 
 	// Not set up: exit 3, as the help says.
@@ -75,6 +75,6 @@ func TestStatus(t *testing.T) {
 	f.repo(other, map[string]string{"a": "a\n"})
 	var o2, e2 bytes.Buffer
 	if c := run([]string{"-C", other, "--no-input", "status"}, &o2, &e2); c != 3 {
-		t.Errorf("hs status outside a set-up repo: exit %d, want 3\n%s%s", c, o2.String(), e2.String())
+		t.Errorf("scar status outside a set-up repo: exit %d, want 3\n%s%s", c, o2.String(), e2.String())
 	}
 }

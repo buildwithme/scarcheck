@@ -19,11 +19,11 @@ import (
 
 // Check 10 of docs/specs/hands-off-p1e-budgets.md: hooks.jsonl and events.jsonl rotate at
 // logRotateAt to one .1, under the file's flock with an inode check; caught.json keeps the catches
-// of a dropped .1; readers read each file in its last logTail bytes; hs hooks status shows the hook
+// of a dropped .1; readers read each file in its last logTail bytes; scar hooks status shows the hook
 // errors of 7 days.
 
 func stateFile(tr *testRepo, name string) string {
-	return filepath.Join(tr.root, ".hindsight", "state", name)
+	return filepath.Join(tr.root, ".scarline", "state", name)
 }
 
 func readState(t *testing.T, tr *testRepo, name string) []byte {
@@ -53,15 +53,15 @@ func inodeOf(t *testing.T, p string) uint64 {
 	return uint64(fi.Sys().(*syscall.Stat_t).Ino)
 }
 
-// stateLogChild runs in a child test process, in the repo HS_STATELOG_ROOT. "hold:<step>" and
+// stateLogChild runs in a child test process, in the repo SCAR_STATELOG_ROOT. "hold:<step>" and
 // "plain" each append 1000 hook runs, the agent "hold" or "plain" and the event their number;
 // "hold:<step>" waits at its first rotation's step ("lock": after the size check, before the lock;
-// "rename": with the lock held, after the inode check) until HS_STATELOG_DIR/go exists. "cut" logs
+// "rename": with the lock held, after the inode check) until SCAR_STATELOG_DIR/go exists. "cut" logs
 // events with the sizes at 64 KB and 128 KB until a rotation of events.jsonl reaches its rename,
 // and exits there, printing the catches it logged in full.
 func stateLogChild(mode string) {
-	dir := os.Getenv("HS_STATELOG_DIR")
-	r, herr := openRepo(os.Getenv("HS_STATELOG_ROOT"))
+	dir := os.Getenv("SCAR_STATELOG_DIR")
+	r, herr := openRepo(os.Getenv("SCAR_STATELOG_ROOT"))
 	if herr != nil {
 		fmt.Println(herr.Message)
 		os.Exit(1)
@@ -124,7 +124,7 @@ func runStateChild(t *testing.T, test, mode string, tr *testRepo, dir string) *e
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^"+test+"$")
-	cmd.Env = append(os.Environ(), "HS_STATELOG_CHILD="+mode, "HS_STATELOG_ROOT="+tr.root, "HS_STATELOG_DIR="+dir)
+	cmd.Env = append(os.Environ(), "SCAR_STATELOG_CHILD="+mode, "SCAR_STATELOG_ROOT="+tr.root, "SCAR_STATELOG_DIR="+dir)
 	cmd.Stdout = new(strings.Builder)
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
@@ -174,8 +174,8 @@ func records[T any](t *testing.T, b []byte, f func(T)) int {
 }
 
 // 200 000 hook runs appended in this process: hooks.jsonl and .1 each stay under logRotateAt plus
-// one record, so the two under 8 MB plus two records, and hs hooks status shows the newest run's
-// agent and time. Three real hs hook runs after them append to the new file.
+// one record, so the two under 8 MB plus two records, and scar hooks status shows the newest run's
+// agent and time. Three real scar hook runs after them append to the new file.
 func TestStateLogsHookRuns(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -200,7 +200,7 @@ func TestStateLogsHookRuns(t *testing.T) {
 	so, _ := tr.hs(0, "hooks", "status")
 	if !strings.Contains(so, "· last ran 3 min ago") || !strings.Contains(so, "· last ran 2 days ago") ||
 		!regexp.MustCompile(`(?m)^codex .* last ran 3 min ago$`).MatchString(so) || !regexp.MustCompile(`(?m)^claude-code .* last ran 2 days ago$`).MatchString(so) {
-		t.Errorf("hs hooks status after 200000 runs: want codex last ran 3 min ago, claude-code 2 days ago:\n%s", so)
+		t.Errorf("scar hooks status after 200000 runs: want codex last ran 3 min ago, claude-code 2 days ago:\n%s", so)
 	}
 
 	before := readState(t, tr, "hooks.jsonl.1")
@@ -228,7 +228,7 @@ func TestStateLogsHookRuns(t *testing.T) {
 // which the first then renames. Either way .1 starts with the old file whole, and the two files
 // hold all 2000 records once each.
 func TestStateLogsTwoRotations(t *testing.T) {
-	if mode := os.Getenv("HS_STATELOG_CHILD"); mode != "" {
+	if mode := os.Getenv("SCAR_STATELOG_CHILD"); mode != "" {
 		stateLogChild(mode)
 		return
 	}
@@ -290,7 +290,7 @@ func TestStateLogsTwoRotations(t *testing.T) {
 	}
 }
 
-// lessonCaught is what hs lessons show and hs lessons list --json say of L-001's catches.
+// lessonCaught is what scar lessons show and scar lessons list --json say of L-001's catches.
 func lessonCaught(t *testing.T, tr *testRepo) (shown, listed int, line string) {
 	t.Helper()
 	so, _ := tr.hs(0, "lessons", "show", "L-001", "--json")
@@ -300,7 +300,7 @@ func lessonCaught(t *testing.T, tr *testRepo) (shown, listed int, line string) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(so), &show); err != nil {
-		t.Fatalf("hs lessons show --json: %v\n%s", err, so)
+		t.Fatalf("scar lessons show --json: %v\n%s", err, so)
 	}
 	so, _ = tr.hs(0, "lessons", "--json")
 	var list struct {
@@ -310,7 +310,7 @@ func lessonCaught(t *testing.T, tr *testRepo) (shown, listed int, line string) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(so), &list); err != nil {
-		t.Fatalf("hs lessons --json: %v\n%s", err, so)
+		t.Fatalf("scar lessons --json: %v\n%s", err, so)
 	}
 	for _, l := range list.Data {
 		if l.ID == "L-001" {
@@ -343,10 +343,10 @@ func catchesInFiles(t *testing.T, tr *testRepo) int {
 
 // With the sizes at 64 KB and 128 KB: three rotations of events.jsonl with N catches of one
 // lesson, then a run cut after its totals write and before its rename, then the next rotation.
-// hs lessons show and list count N each time, show names the last catch's agent, and the two
+// scar lessons show and list count N each time, show names the last catch's agent, and the two
 // files alone hold fewer.
 func TestStateLogsCatchCounts(t *testing.T) {
-	if mode := os.Getenv("HS_STATELOG_CHILD"); mode != "" {
+	if mode := os.Getenv("SCAR_STATELOG_CHILD"); mode != "" {
 		stateLogChild(mode)
 		return
 	}
@@ -459,7 +459,7 @@ func TestStateLogsCaughtLink(t *testing.T) {
 	}
 }
 
-// A 20 MB hooks.jsonl from before rotation: hs hooks status reads at most logTail of it and shows
+// A 20 MB hooks.jsonl from before rotation: scar hooks status reads at most logTail of it and shows
 // its newest run; the next append renames it to .1.
 func TestStateLogsBigOldFile(t *testing.T) {
 	tr := newTestRepo(t)
@@ -485,7 +485,7 @@ func TestStateLogsBigOldFile(t *testing.T) {
 	})
 	so, _ := tr.hs(0, "hooks", "status")
 	if read > int(logTail) || read < int(logTail)-len(line)-1 || !regexp.MustCompile(`(?m)^claude-code .* last ran 3 min ago$`).MatchString(so) {
-		t.Errorf("hs hooks status on a 20 MB hooks.jsonl read %d bytes of it, want at most %d; its newest run 3 min ago:\n%s", read, logTail, so)
+		t.Errorf("scar hooks status on a 20 MB hooks.jsonl read %d bytes of it, want at most %d; its newest run 3 min ago:\n%s", read, logTail, so)
 	}
 	ino := inodeOf(t, stateFile(tr, "hooks.jsonl"))
 	if err := appendJSONL(tr.repo(), hooksLog, hookRun{At: time.Now().UTC(), Agent: "codex", Event: "Stop"}); err != nil {
@@ -517,7 +517,7 @@ func TestStateLogsOneFileReadOnce(t *testing.T) {
 	}
 }
 
-// Two hook_error events in the last 7 days and one older: hs hooks status says 2 and the newest,
+// Two hook_error events in the last 7 days and one older: scar hooks status says 2 and the newest,
 // its detail through visible; --json has the count and the last one. With none, no line and 0.
 func TestStateLogsHookErrors(t *testing.T) {
 	tr := newTestRepo(t)
@@ -539,7 +539,7 @@ func TestStateLogsHookErrors(t *testing.T) {
 		js, _ := tr.hs(0, "hooks", "status", "--json")
 		var j hookErrorsJSON
 		if err := json.Unmarshal([]byte(js), &j); err != nil {
-			t.Fatalf("hs hooks status --json: %v\n%s", err, js)
+			t.Fatalf("scar hooks status --json: %v\n%s", err, js)
 		}
 		return so, j
 	}
@@ -570,6 +570,6 @@ func TestStateLogsHookErrors(t *testing.T) {
 		t.Errorf("two hook errors in 7 days: want the line %q:\n%s", want, so)
 	}
 	if l := j.Data.HookErrors.Last; j.Data.HookErrors.Count != 2 || l == nil || l.Agent != "codex" || l.Detail != detail || !l.At.Equal(newest) {
-		t.Errorf("hs hooks status --json: hook_errors %+v, last %+v; want a count of 2 and the codex error", j.Data.HookErrors, l)
+		t.Errorf("scar hooks status --json: hook_errors %+v, last %+v; want a count of 2 and the codex error", j.Data.HookErrors, l)
 	}
 }

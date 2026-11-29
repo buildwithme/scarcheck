@@ -60,8 +60,8 @@ func defaultConfig() Config {
 	return c
 }
 
-// Repo is a git work tree with a .hindsight folder. Root is the work tree: every git call and every
-// checked file uses it. Home is the folder that holds .hindsight/: Root, unless a linked worktree
+// Repo is a git work tree with a .scarline folder. Root is the work tree: every git call and every
+// checked file uses it. Home is the folder that holds .scarline/: Root, unless a linked worktree
 // borrows its main checkout's (section 1 of docs/specs/workspace.md).
 type Repo struct {
 	Root string
@@ -69,7 +69,7 @@ type Repo struct {
 	Cfg  Config
 }
 
-// home is the folder that holds .hindsight/: Home, or Root for a Repo made without one.
+// home is the folder that holds .scarline/: Home, or Root for a Repo made without one.
 func (r *Repo) home() string {
 	if r.Home != "" {
 		return r.Home
@@ -78,7 +78,7 @@ func (r *Repo) home() string {
 }
 
 func (r *Repo) dir(parts ...string) string {
-	return filepath.Join(append([]string{r.home(), ".hindsight"}, parts...)...)
+	return filepath.Join(append([]string{r.home(), ".scarline"}, parts...)...)
 }
 
 // git runs one call through the runner (gitx.go) and trims the trailing newlines.
@@ -96,8 +96,8 @@ func gitRoot(dir string) (string, error) {
 }
 
 func errNotGit(dir string) *HSError {
-	return &HSError{Code: "HS002", Exit: 3, Message: visible(tilde(dir)) + " is not inside a git repository",
-		Why: "Hindsight keeps lessons next to your code and checks them against\ngit history, so it needs a repository.",
+	return &HSError{Code: "SC002", Exit: 3, Message: visible(tilde(dir)) + " is not inside a git repository",
+		Why: "Scarline keeps lessons next to your code and checks them against\ngit history, so it needs a repository.",
 		Fix: []string{"git init first, or run it inside a repo, or pass -C <dir>"}}
 }
 
@@ -108,7 +108,7 @@ func repoRoot(dir string) (string, *HSError) {
 	var herr *HSError
 	switch {
 	case errors.As(err, &herr):
-		return "", herr // no usable git, a repo hs does not read, a git it stopped
+		return "", herr // no usable git, a repo scar does not read, a git it stopped
 	case errors.Is(err, errOutsideRepo):
 		return "", errNotGit(dir)
 	case err != nil:
@@ -117,13 +117,13 @@ func repoRoot(dir string) (string, *HSError) {
 	return root, nil
 }
 
-// openRepo finds the work tree that holds dir and its Hindsight home (section 1 of
+// openRepo finds the work tree that holds dir and its Scarline home (section 1 of
 // docs/specs/workspace.md), runs piece 1b's check there, and loads the home's config. A folder in
 // no set-up repo starts no git process.
 func openRepo(dir string) (*Repo, *HSError) {
 	h, err := findHome(dir)
 	if err != nil {
-		return nil, refusalErr("HS030", "", err)
+		return nil, refusalErr("SC030", "", err)
 	}
 	switch {
 	case h.tree == "":
@@ -149,7 +149,7 @@ func openRepo(dir string) (*Repo, *HSError) {
 	home := root
 	if h.way == borrowedHome {
 		if err := (&Repo{Root: root}).checkBorrowed(h); err != nil {
-			return nil, refusalErr("HS002", "", err)
+			return nil, refusalErr("SC002", "", err)
 		}
 		home = h.home
 	}
@@ -167,7 +167,7 @@ func openOuter(h pathHome, paths []string) (r *Repo, tracked map[string]bool, he
 	if herr != nil {
 		return nil, nil, herr
 	}
-	// ponytail: one call for all the paths; a list past the argument limit fails as HS002.
+	// ponytail: one call for all the paths; a list past the argument limit fails as SC002.
 	args := []string{"ls-files", "-z", "--"}
 	for _, p := range paths {
 		args = append(args, filepath.ToSlash(relTo(root, p)))
@@ -226,12 +226,12 @@ func formKey(p string) string {
 }
 
 // loadRepo is the Repo of the work tree root whose checks passed, with the config of home, the
-// folder that holds .hindsight/. dir is the folder asked about, for the error's Fix lines.
+// folder that holds .scarline/. dir is the folder asked about, for the error's Fix lines.
 func loadRepo(h pathHome, root, home, dir string) (*Repo, *HSError) {
 	r := &Repo{Root: root, Home: home, Cfg: defaultConfig()}
 	d, err := r.homeFiles()
 	if err != nil {
-		return nil, refusalErr("HS030", ".hindsight/config.toml", err)
+		return nil, refusalErr("SC030", ".scarline/config.toml", err)
 	}
 	agentAllow := false
 	var shared []byte // config.toml as read
@@ -239,14 +239,14 @@ func loadRepo(h pathHome, root, home, dir string) (*Repo, *HSError) {
 		if f == "config.local.toml" {
 			agentAllow = r.Cfg.Guards.AgentAllow
 		}
-		b, err := d.readIn(".hindsight/"+f, 256<<10, noLinks)
+		b, err := d.readIn(".scarline/"+f, 256<<10, noLinks)
 		switch {
 		case f == "config.toml" && errors.Is(err, fs.ErrNotExist):
 			return nil, rootFix(notSetUp(home), dir)
 		case errors.Is(err, fs.ErrNotExist):
 			continue
 		case err != nil:
-			return nil, refusalErr("HS030", "", err)
+			return nil, refusalErr("SC030", "", err)
 		case f == "config.toml":
 			shared = b
 		}
@@ -265,14 +265,14 @@ func loadRepo(h pathHome, root, home, dir string) (*Repo, *HSError) {
 	return r, nil
 }
 
-// notSetUp is HS003 for the work tree root.
+// notSetUp is SC003 for the work tree root.
 func notSetUp(root string) *HSError {
-	return &HSError{Code: "HS003", Exit: 3, Message: "This repo is not set up for Hindsight",
-		Why: "There is no .hindsight/ in " + visible(tilde(root)) + ".",
-		Fix: []string{"hs init, or -C <dir> to a repo that is set up"}}
+	return &HSError{Code: "SC003", Exit: 3, Message: "This repo is not set up for Scarline",
+		Why: "There is no .scarline/ in " + visible(tilde(root)) + ".",
+		Fix: []string{"scar init, or -C <dir> to a repo that is set up"}}
 }
 
-// gitHSError is a runner error as the command's error: the runner's own HSError, or HS002 naming it.
+// gitHSError is a runner error as the command's error: the runner's own HSError, or SC002 naming it.
 func gitHSError(err error) *HSError {
 	var herr *HSError
 	switch {
@@ -289,7 +289,7 @@ func gitHSError(err error) *HSError {
 // assume-unchanged and skip-worktree bits, which an agent can set to hide its edit. A git call
 // that fails says no.
 func configAtHead(root string, b []byte) bool {
-	const cfg = ".hindsight/config.toml"
+	const cfg = ".scarline/config.toml"
 	out, err := git(root, "ls-tree", "-z", "-l", "HEAD", "--", cfg)
 	recs := zsplit(out)
 	if err != nil || len(recs) != 1 {
@@ -319,13 +319,13 @@ var (
 	unusedWarned = map[string]bool{}
 )
 
-// warnUnusedHome warns a typed command once per worktree that its own .hindsight, tracked or not,
+// warnUnusedHome warns a typed command once per worktree that its own .scarline, tracked or not,
 // is not used: nothing written or committed in a worktree replaces its main checkout's lessons.
 func warnUnusedHome(h pathHome) {
 	if typedWarn == nil {
 		return
 	}
-	if _, err := statOutside(sub(h.tree, ".hindsight")); errors.Is(err, fs.ErrNotExist) {
+	if _, err := statOutside(sub(h.tree, ".scarline")); errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	unusedMu.Lock()
@@ -333,7 +333,7 @@ func warnUnusedHome(h pathHome) {
 	unusedWarned[h.tree] = true
 	unusedMu.Unlock()
 	if !seen {
-		typedWarn(visible(tilde(h.tree))+"/.hindsight is not used: this worktree uses "+visible(tilde(h.home))+"/.hindsight",
+		typedWarn(visible(tilde(h.tree))+"/.scarline is not used: this worktree uses "+visible(tilde(h.home))+"/.scarline",
 			"A worktree uses its main checkout's lessons and config; change them there.")
 	}
 }
@@ -341,8 +341,8 @@ func warnUnusedHome(h pathHome) {
 // rootMax is how many set-up repos the error at a folder with no home lists in its Fix.
 const rootMax = 5
 
-// rootFix gives the error at a folder with no home (HS003, or HS002 outside git) a Fix that lists
-// up to 5 set-up repos below dir, one hs -C line each, then how many more; the code and exit stay.
+// rootFix gives the error at a folder with no home (SC003, or SC002 outside git) a Fix that lists
+// up to 5 set-up repos below dir, one scar -C line each, then how many more; the code and exit stay.
 // With no typed line (a hook), under --staged, or with no set-up repo below, no Fix changes, and
 // under --staged no scan runs.
 func rootFix(herr *HSError, dir string) *HSError {
@@ -378,7 +378,7 @@ func rootFix(herr *HSError, dir string) *HSError {
 	return &out
 }
 
-// fixLine is a Fix line that runs line in the repo at p: hs -C <p> and line, each argument quoted
+// fixLine is a Fix line that runs line in the repo at p: scar -C <p> and line, each argument quoted
 // with shQuote, the whole shown through visibleSource. p is relative to the working folder when it
 // is below it. A path visible would escape gets no runnable line: it is named, with a cd there.
 func fixLine(p string, line []string) string {
@@ -390,7 +390,7 @@ func fixLine(p string, line []string) string {
 	if visible(p) != p {
 		return "cd to " + visible(p) + " and run the command there"
 	}
-	parts := []string{"hs", "-C", shQuote(p)}
+	parts := []string{"scar", "-C", shQuote(p)}
 	for _, a := range line {
 		parts = append(parts, shQuote(a))
 	}
@@ -398,13 +398,13 @@ func fixLine(p string, line []string) string {
 }
 
 // openScanned opens a repo the scan found. Its folder must still be the one the scan saw, before
-// openRepo and as the top openRepo opened, so a folder swapped after the scan is refused (HS002)
+// openRepo and as the top openRepo opened, so a folder swapped after the scan is refused (SC002)
 // and never opened under the scanned name.
 func openScanned(s scannedRepo) (*Repo, *HSError) {
 	if s.err != nil {
-		return nil, refusalErr("HS030", "", s.err)
+		return nil, refusalErr("SC030", "", s.err)
 	}
-	changed := refuseRepo(tilde(s.tree) + " changed after Hindsight found it")
+	changed := refuseRepo(tilde(s.tree) + " changed after Scarline found it")
 	if h, err := findHome(s.tree); err != nil || h.tree != s.tree || h.treeID != s.treeID {
 		return nil, changed
 	}
@@ -422,15 +422,15 @@ func openScanned(s scannedRepo) (*Repo, *HSError) {
 // of it: 16 KB nested 4000 deep takes 800 MB, in every hook.
 const maxConfigDepth = 4
 
-// decodeConfig decodes .hindsight/<f> into cfg, unless it nests past maxConfigDepth.
+// decodeConfig decodes .scarline/<f> into cfg, unless it nests past maxConfigDepth.
 func decodeConfig(f string, b []byte, cfg *Config) *HSError {
 	if line := tooDeep(b); line > 0 {
-		return &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " is nested too deeply",
-			Why: fmt.Sprintf("Line %d nests more than %d deep (brackets, braces and the dots of a key), and hs does not read a config that deep.", line, maxConfigDepth),
+		return &HSError{Code: "SC030", Exit: 2, Message: ".scarline/" + f + " is nested too deeply",
+			Why: fmt.Sprintf("Line %d nests more than %d deep (brackets, braces and the dots of a key), and scar does not read a config that deep.", line, maxConfigDepth),
 			Fix: []string{"Fix that line, then run this again"}}
 	}
 	if _, err := toml.Decode(string(b), cfg); err != nil {
-		return &HSError{Code: "HS030", Exit: 2, Message: ".hindsight/" + f + " does not parse",
+		return &HSError{Code: "SC030", Exit: 2, Message: ".scarline/" + f + " does not parse",
 			Why: visible(err.Error()), Fix: []string{"Fix that line, then run this again"}}
 	}
 	return nil
@@ -585,7 +585,7 @@ func resolveLink(p string) (string, error) {
 	}
 }
 
-// --- state: .hindsight/state is gitignored and never leaves the machine ---
+// --- state: .scarline/state is gitignored and never leaves the machine ---
 
 type Event struct {
 	At      time.Time `json:"at"`
@@ -604,14 +604,14 @@ func (r *Repo) logEvent(e Event) {
 
 // The two state logs that rotate (appendLog), and the totals file a rotation of events.jsonl keeps.
 const (
-	eventsLog  = ".hindsight/state/events.jsonl"
-	hooksLog   = ".hindsight/state/hooks.jsonl"
-	caughtFile = ".hindsight/state/caught.json"
+	eventsLog  = ".scarline/state/events.jsonl"
+	hooksLog   = ".scarline/state/hooks.jsonl"
+	caughtFile = ".scarline/state/caught.json"
 	maxCaught  = 4 << 20
 )
 
 // appendJSONL appends one record; the two logs rotate. State files hold prompt text and commands,
-// so they are private (0600) and the state folder ignores itself even if .hindsight/.gitignore is
+// so they are private (0600) and the state folder ignores itself even if .scarline/.gitignore is
 // gone. After a memory stop it writes nothing.
 func appendJSONL(r *Repo, rel string, v any) error {
 	if err := memoryStopped(); err != nil {
@@ -632,7 +632,7 @@ func appendJSONL(r *Repo, rel string, v any) error {
 	return d.appendIn(rel, b)
 }
 
-// caughtTotals is .hindsight/state/caught.json: the catches of the events.jsonl.1 files that
+// caughtTotals is .scarline/state/caught.json: the catches of the events.jsonl.1 files that
 // rotations replaced.
 type caughtTotals struct {
 	Through time.Time              `json:"through"` // the newest catch added
@@ -724,7 +724,7 @@ func (r *Repo) catches() map[string]caughtCount {
 	return t.Lessons
 }
 
-// ensureDir creates rel with noLinks, 0700; under .hindsight/state it also drops a "*" .gitignore
+// ensureDir creates rel with noLinks, 0700; under .scarline/state it also drops a "*" .gitignore
 // at the state root. When both are there it makes nothing; after a memory stop it refuses.
 func ensureDir(r *Repo, rel string) error {
 	d, err := r.homeFiles()
@@ -816,7 +816,7 @@ type workTree struct {
 func (w workTree) Files() ([]string, error) { return w.files, nil }
 
 // Read reads a work-tree file of at most the batch reader's cap by checkRead: links followed
-// inside the repo, a path into .hindsight missing.
+// inside the repo, a path into .scarline missing.
 func (w workTree) Read(p string) ([]byte, error) {
 	d, err := (&Repo{Root: w.root}).files()
 	if err != nil {
@@ -907,7 +907,7 @@ const maxTreeLink = readlinkSize - 2
 // entry of the tree: relative targets only, .. from the link's folder and never above the top, at
 // most 40 links, no part like .git. A folder, a submodule or no entry at all is not a file
 // (os.ErrNotExist or EISDIR, which a check does not count), and a path whose first part is exactly
-// .hindsight is errIntoHS, missing too; every other refusal is a fileRefused, which it counts.
+// .scarline is errIntoHS, missing too; every other refusal is a fileRefused, which it counts.
 func (o *objTree) resolve(p string) (int, error) {
 	refuse := func(reason string) (int, error) { return 0, &fileRefused{p, reason} }
 	q := strings.Split(p, "/")
@@ -938,8 +938,8 @@ func (o *objTree) resolve(p string) (int, error) {
 		if likeGit(part) {
 			return refuse(reasonGit)
 		}
-		if len(done) == 0 && part == ".hindsight" {
-			return 0, errIntoHS // hs's own folder, as the work tree's walk gives it
+		if len(done) == 0 && part == ".scarline" {
+			return 0, errIntoHS // scar's own folder, as the work tree's walk gives it
 		}
 		cur := path.Join(path.Join(done...), part)
 		i, ok := o.find(cur)
@@ -1108,7 +1108,7 @@ var (
 // listCount counts one listing's records and their path bytes as git writes them.
 type listCount struct{ n, paths int }
 
-// add counts one more record with a path of n bytes, and is the cap's HS002 past either cap: then
+// add counts one more record with a path of n bytes, and is the cap's SC002 past either cap: then
 // the record is not kept.
 func (c *listCount) add(n int) *HSError {
 	c.n++
@@ -1123,22 +1123,22 @@ func (c *listCount) add(n int) *HSError {
 }
 
 // listCapPrefix starts the Message of a listing stopped at a cap; the rest is what git listed more of.
-const listCapPrefix = "Hindsight stopped this check: git listed "
+const listCapPrefix = "Scarline stopped this check: git listed "
 
 func listEntriesErr() *HSError {
 	return listCapErr(fmt.Sprintf("more than %d entries", listMaxEntries),
-		fmt.Sprintf("Hindsight keeps at most %d entries of a tree or the index in one check", listMaxEntries))
+		fmt.Sprintf("Scarline keeps at most %d entries of a tree or the index in one check", listMaxEntries))
 }
 
 func listPathsErr() *HSError {
 	return listCapErr("more than "+sizeText(listMaxPaths)+" of paths",
-		"Hindsight keeps at most "+sizeText(listMaxPaths)+" of paths from one listing in a check")
+		"Scarline keeps at most "+sizeText(listMaxPaths)+" of paths from one listing in a check")
 }
 
 func listCapErr(what, keeps string) *HSError {
-	return &HSError{Code: "HS002", Exit: 3, Message: listCapPrefix + what,
+	return &HSError{Code: "SC002", Exit: 3, Message: listCapPrefix + what,
 		Why: keeps + ", so a repo cannot make it hold them all in memory.",
-		Fix: []string{"Check only what changed: hs check, or hs check --base <ref>"}}
+		Fix: []string{"Check only what changed: scar check, or scar check --base <ref>"}}
 }
 
 // pathArena keeps a listing's paths in shared strings of about 1 MB, so a path costs its bytes and
@@ -1379,7 +1379,7 @@ func hasHead(root string) bool {
 	return exitCode(err) != 1
 }
 
-// resolveCommit returns the full sha, or HS012.
+// resolveCommit returns the full sha, or SC012.
 func resolveCommit(root, ref string) (string, *HSError) {
 	sha, err := git(root, "rev-parse", "--verify", "-q", ref+"^{commit}")
 	if err != nil || sha == "" {
@@ -1387,7 +1387,7 @@ func resolveCommit(root, ref string) (string, *HSError) {
 		if s, _ := git(root, "rev-parse", "--is-shallow-repository"); s == "true" {
 			why = "The checkout is shallow, so older commits are missing."
 		}
-		return "", &HSError{Code: "HS012", Exit: 2, Message: "Cannot find " + visible(ref) + " in this clone", Why: why,
+		return "", &HSError{Code: "SC012", Exit: 2, Message: "Cannot find " + visible(ref) + " in this clone", Why: why,
 			Fix: []string{"git fetch, or check the sha; in CI set fetch-depth: 0"}}
 	}
 	return sha, nil
@@ -1405,12 +1405,12 @@ func short(sha string) string {
 func nextLessonNumber(r *Repo) (int, error) {
 	d, err := r.homeFiles()
 	if err != nil {
-		return 0, withRel(".hindsight/lessons", err)
+		return 0, withRel(".scarline/lessons", err)
 	}
 	n := 0
-	ents, err := d.listIn(".hindsight/lessons", noLinks)
+	ents, err := d.listIn(".scarline/lessons", noLinks)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, withRel(".hindsight/lessons", err)
+		return 0, withRel(".scarline/lessons", err)
 	}
 	for _, e := range ents {
 		name := strings.TrimSuffix(e.Name(), ".md")
@@ -1474,7 +1474,7 @@ func splitRemote(raw string) (host, path string) {
 	return "", ""
 }
 
-// hostedSlug turns a remote into the repo name hs init writes:
+// hostedSlug turns a remote into the repo name scar init writes:
 // owner/name for github.com (also www. and ssh.github.com, GitHub's names for it),
 // host/owner/name for any other host, lowercase, .git dropped. A private host (localhost, an IP,
 // .local, a tailnet or router name...) gives "", and so does a subgroup path (host/group/sub/name):

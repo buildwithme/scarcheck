@@ -9,8 +9,8 @@ import (
 )
 
 // Check 11 of docs/specs/hands-off-p1e-budgets.md: a grep check counts as skipped a file its
-// paths name and it does not read (a binary file, a file in .hindsight, a link into .hindsight);
-// a check with no paths counts none of them, and no check counts Hindsight's own files.
+// paths name and it does not read (a binary file, a file in .scarline, a link into .scarline);
+// a check with no paths counts none of them, and no check counts Scarline's own files.
 
 const (
 	pathsFix  = "Narrow the paths of the lessons that name them, or allow skips: --allow-skip"
@@ -36,31 +36,31 @@ func skipRepo(t *testing.T, grep, paths string) *testRepo {
 	return tr
 }
 
-// wantSkipCI runs hs check <form> --ci: exit 1 with HS016, line, and only the paths' Fix line;
+// wantSkipCI runs scar check <form> --ci: exit 1 with SC016, line, and only the paths' Fix line;
 // with --allow-skip, exit allowed with line as a warning; with --json, the skipped files want.
 func wantSkipCI(t *testing.T, tr *testRepo, form, line string, allowed int, want []skippedFile) readsJSON {
 	t.Helper()
 	code, so, se := hsRun(tr.root, "check", form, "--ci")
-	if code != 1 || !strings.Contains(se, line) || !strings.Contains(se, "HS016") || !strings.Contains(se, pathsFix) || strings.Contains(se, refuseFix) {
-		t.Errorf("hs check %s --ci: exit %d, want 1 with HS016, %q and only the paths' Fix line:\n%s%s", form, code, line, so, se)
+	if code != 1 || !strings.Contains(se, line) || !strings.Contains(se, "SC016") || !strings.Contains(se, pathsFix) || strings.Contains(se, refuseFix) {
+		t.Errorf("scar check %s --ci: exit %d, want 1 with SC016, %q and only the paths' Fix line:\n%s%s", form, code, line, so, se)
 	}
 	code, so, se = hsRun(tr.root, "check", form, "--ci", "--allow-skip")
-	if code != allowed || !strings.Contains(se, "! "+line) || strings.Contains(se, "HS016") {
-		t.Errorf("hs check %s --ci --allow-skip: exit %d, want %d with the warning %q:\n%s%s", form, code, allowed, line, so, se)
+	if code != allowed || !strings.Contains(se, "! "+line) || strings.Contains(se, "SC016") {
+		t.Errorf("scar check %s --ci --allow-skip: exit %d, want %d with the warning %q:\n%s%s", form, code, allowed, line, so, se)
 	}
 	c := readsCheck(t, tr, 1, form, "--ci")
-	if !slices.Equal(c.Data.SkippedFiles, want) || c.Error == nil || c.Error.Code != "HS016" {
-		t.Errorf("hs check %s --ci --json: skipped_files %+v, error %+v; want %+v and HS016", form, c.Data.SkippedFiles, c.Error, want)
+	if !slices.Equal(c.Data.SkippedFiles, want) || c.Error == nil || c.Error.Code != "SC016" {
+		t.Errorf("scar check %s --ci --json: skipped_files %+v, error %+v; want %+v and SC016", form, c.Data.SkippedFiles, c.Error, want)
 	}
 	for _, s := range want {
 		if e := (Skipped{"L-001", "grep", s.Path + " " + s.Reason + ", so it was not read"}); !slices.Contains(c.Data.Skipped, e) {
-			t.Errorf("hs check %s --ci --json: skipped %+v, want %+v", form, c.Data.Skipped, e)
+			t.Errorf("scar check %s --ci --json: skipped %+v, want %+v", form, c.Data.Skipped, e)
 		}
 	}
 	return c
 }
 
-// wantNoSkip runs hs check <form> --ci --json: exit code, no skipped file, and repeats in the files found.
+// wantNoSkip runs scar check <form> --ci --json: exit code, no skipped file, and repeats in the files found.
 func wantNoSkip(t *testing.T, tr *testRepo, form string, code int, found ...string) {
 	t.Helper()
 	c := readsCheck(t, tr, code, form, "--ci")
@@ -69,7 +69,7 @@ func wantNoSkip(t *testing.T, tr *testRepo, form string, code int, found ...stri
 		got = append(got, r.File)
 	}
 	if len(c.Data.SkippedFiles) > 0 || len(c.Data.Skipped) > 0 || !slices.Equal(got, found) {
-		t.Errorf("hs check %s --ci --json: skipped_files %+v, skipped %+v, repeats in %q; want none skipped, repeats in %q",
+		t.Errorf("scar check %s --ci --json: skipped_files %+v, skipped %+v, repeats in %q; want none skipped, repeats in %q",
 			form, c.Data.SkippedFiles, c.Data.Skipped, got, found)
 	}
 }
@@ -108,35 +108,35 @@ func TestHiddenSkipsBinaryShared(t *testing.T) {
 	}
 }
 
-// A file in .hindsight that is not Hindsight's own and a link to it, both staged: a lesson whose
+// A file in .scarline that is not Scarline's own and a link to it, both staged: a lesson whose
 // paths name them counts each, from the index and the work tree, and neither reads the file nor
 // counts it in the read cap; with no paths both are silent. ok.sh is the positive control.
-func TestHiddenSkipsHindsight(t *testing.T) {
+func TestHiddenSkipsScarline(t *testing.T) {
 	tr := skipRepo(t, "BAD", "['*.sh']")
-	tr.write(".hindsight/run.sh", strings.Repeat("BAD\n", 512))
+	tr.write(".scarline/run.sh", strings.Repeat("BAD\n", 512))
 	tr.write("ok.sh", "BAD here\n")
 	os.MkdirAll(filepath.Join(tr.root, "src"), 0o755)
-	symlink(t, "../.hindsight/run.sh", filepath.Join(tr.root, "src", "x.sh"))
-	tr.git("add", ".hindsight/run.sh", "ok.sh", "src/x.sh")
+	symlink(t, "../.scarline/run.sh", filepath.Join(tr.root, "src", "x.sh"))
+	tr.git("add", ".scarline/run.sh", "ok.sh", "src/x.sh")
 	if out := tr.git("ls-files", "-s", "src/x.sh"); !strings.HasPrefix(out, "120000 ") {
 		t.Fatalf("positive control: src/x.sh is not staged as a link: %q", out)
 	}
-	hsObj, okObj := tr.git("rev-parse", ":.hindsight/run.sh"), tr.git("rev-parse", ":ok.sh")
-	limitSeam(t, &checkReadCap, 1<<10) // .hindsight/run.sh is 2 KB: counted, it would stop the check
+	hsObj, okObj := tr.git("rev-parse", ":.scarline/run.sh"), tr.git("rev-parse", ":ok.sh")
+	limitSeam(t, &checkReadCap, 1<<10) // .scarline/run.sh is 2 KB: counted, it would stop the check
 	reads := countBatchReads(t)
 	opens := map[string]int{}
 	limitSeam(t, &repoFileSeam, func(rel string) { opens[rel]++ })
 
-	line := "2 files skipped (in .hindsight, a link into .hindsight): .hindsight/run.sh, src/x.sh"
-	want := []skippedFile{{".hindsight/run.sh", reasonInHS}, {"src/x.sh", reasonHS}}
+	line := "2 files skipped (in .scarline, a link into .scarline): .scarline/run.sh, src/x.sh"
+	want := []skippedFile{{".scarline/run.sh", reasonInHS}, {"src/x.sh", reasonHS}}
 	for _, form := range []string{"--staged", "--all"} {
 		c := wantSkipCI(t, tr, form, line, 1, want)
 		if len(c.Data.Repeats) != 1 || c.Data.Repeats[0].File != "ok.sh" {
-			t.Errorf("hs check %s: repeats %+v, want ok.sh only", form, c.Data.Repeats)
+			t.Errorf("scar check %s: repeats %+v, want ok.sh only", form, c.Data.Repeats)
 		}
 	}
-	if reads[hsObj] > 0 || opens[".hindsight/run.sh"] > 0 || opens["src/x.sh"] > 0 {
-		t.Errorf("read .hindsight/run.sh: %d batch reads, %d opens, %d opens through src/x.sh", reads[hsObj], opens[".hindsight/run.sh"], opens["src/x.sh"])
+	if reads[hsObj] > 0 || opens[".scarline/run.sh"] > 0 || opens["src/x.sh"] > 0 {
+		t.Errorf("read .scarline/run.sh: %d batch reads, %d opens, %d opens through src/x.sh", reads[hsObj], opens[".scarline/run.sh"], opens["src/x.sh"])
 	}
 	if reads[okObj] == 0 || opens["ok.sh"] == 0 {
 		t.Errorf("positive control: ok.sh read %d times by the batch reader, opened %d times", reads[okObj], opens["ok.sh"])
@@ -149,59 +149,59 @@ func TestHiddenSkipsHindsight(t *testing.T) {
 	wantNoSkip(t, tr, "--all", 0)
 	skipLesson(tr, "BAD", "")
 	wantNoSkip(t, tr, "--all", 1, "ok.sh")
-	tr.write(".hindsight/run.sh", "BAD\nBAD\n")
-	symlink(t, "../.hindsight/run.sh", filepath.Join(tr.root, "src", "y.sh"))
-	tr.git("add", ".hindsight/run.sh", "src/y.sh")
+	tr.write(".scarline/run.sh", "BAD\nBAD\n")
+	symlink(t, "../.scarline/run.sh", filepath.Join(tr.root, "src", "y.sh"))
+	tr.git("add", ".scarline/run.sh", "src/y.sh")
 	wantNoSkip(t, tr, "--staged", 0)
 }
 
-// Hindsight's own files are never counted: paths ['**/*.md'] name the managed files and the
-// lesson files, which hold a match, and --ci passes. Another .md in .hindsight is counted.
+// Scarline's own files are never counted: paths ['**/*.md'] name the managed files and the
+// lesson files, which hold a match, and --ci passes. Another .md in .scarline is counted.
 func TestHiddenSkipsOwnFiles(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	skipLesson(tr, "NEVER_SAY", "['**/*.md']")
 	tr.write("CLAUDE.md", tr.read("CLAUDE.md")+"NEVER_SAY\n")
 	tr.write("AGENTS.md", "NEVER_SAY\n")
-	tr.write(".hindsight/cache/notes.md", "NEVER_SAY\n")
-	tr.write(".hindsight/state/notes.md", "NEVER_SAY\n")
+	tr.write(".scarline/cache/notes.md", "NEVER_SAY\n")
+	tr.write(".scarline/state/notes.md", "NEVER_SAY\n")
 	tr.git("add", "-A")
-	tr.git("add", "-f", ".hindsight/cache/notes.md", ".hindsight/state/notes.md")
+	tr.git("add", "-f", ".scarline/cache/notes.md", ".scarline/state/notes.md")
 	tr.git("commit", "-qm", "own files")
-	for _, f := range []string{"CLAUDE.md", "AGENTS.md", ".hindsight/lessons/L-001.md", ".hindsight/cache/notes.md", ".hindsight/state/notes.md"} {
+	for _, f := range []string{"CLAUDE.md", "AGENTS.md", ".scarline/lessons/L-001.md", ".scarline/cache/notes.md", ".scarline/state/notes.md"} {
 		if tr.git("ls-files", f) != f {
 			t.Fatalf("positive control: %s is not tracked", f)
 		}
 	}
 	code, so, se := hsRun(tr.root, "check", "--all", "--ci")
 	if code != 0 || strings.Contains(se, "skipped") {
-		t.Errorf("hs check --all --ci: exit %d, want 0 with no skip line:\n%s%s", code, so, se)
+		t.Errorf("scar check --all --ci: exit %d, want 0 with no skip line:\n%s%s", code, so, se)
 	}
-	tr.write(".hindsight/notes.md", "NEVER_SAY\n")
-	tr.git("add", ".hindsight/notes.md")
-	wantSkipCI(t, tr, "--all", "1 file skipped (in .hindsight): .hindsight/notes.md", 0, []skippedFile{{".hindsight/notes.md", reasonInHS}})
+	tr.write(".scarline/notes.md", "NEVER_SAY\n")
+	tr.git("add", ".scarline/notes.md")
+	wantSkipCI(t, tr, "--all", "1 file skipped (in .scarline): .scarline/notes.md", 0, []skippedFile{{".scarline/notes.md", reasonInHS}})
 }
 
 // The own files by name, and paths close to them that are not.
 func TestHiddenSkipsOwnFileNames(t *testing.T) {
-	for _, p := range []string{"CLAUDE.md", "AGENTS.md", ".cursor/rules/hindsight.mdc", ".clinerules", ".clinerules/hindsight.md",
-		".github/copilot-instructions.md", ".hindsight/.gitignore", ".hindsight/config.toml", ".hindsight/config.local.toml",
-		".hindsight/lessons/L-001.md", ".hindsight/lessons/L-1.md", ".hindsight/lessons/.gitkeep", ".hindsight/state/events.jsonl",
-		".hindsight/state/sessions/a.md", ".hindsight/cache/a/b.md"} {
+	for _, p := range []string{"CLAUDE.md", "AGENTS.md", ".cursor/rules/scarline.mdc", ".clinerules", ".clinerules/scarline.md",
+		".github/copilot-instructions.md", ".scarline/.gitignore", ".scarline/config.toml", ".scarline/config.local.toml",
+		".scarline/lessons/L-001.md", ".scarline/lessons/L-1.md", ".scarline/lessons/.gitkeep", ".scarline/state/events.jsonl",
+		".scarline/state/sessions/a.md", ".scarline/cache/a/b.md"} {
 		if !ownFile(p) {
 			t.Errorf("ownFile(%q) = false, want true", p)
 		}
 	}
-	for _, p := range []string{"README.md", "docs/CLAUDE.md", "src/.hindsight/config.toml", ".hindsight/run.sh", ".hindsight/notes.md",
-		".hindsight/lessons/notes.md", ".hindsight/lessons/L-001.md.bak", ".hindsight/lessons/sub/L-001.md", ".hindsight/config.toml.bak",
-		".hindsight/state", ".hindsight/cache", ".hindsight/statefile"} {
+	for _, p := range []string{"README.md", "docs/CLAUDE.md", "src/.scarline/config.toml", ".scarline/run.sh", ".scarline/notes.md",
+		".scarline/lessons/notes.md", ".scarline/lessons/L-001.md.bak", ".scarline/lessons/sub/L-001.md", ".scarline/config.toml.bak",
+		".scarline/state", ".scarline/cache", ".scarline/statefile"} {
 		if ownFile(p) {
 			t.Errorf("ownFile(%q) = true, want false", p)
 		}
 	}
 }
 
-// HS016's Fix: today's line for today's reasons, the paths' line for the three new ones, both for both.
+// SC016's Fix: today's line for today's reasons, the paths' line for the three new ones, both for both.
 func TestHiddenSkipsFix(t *testing.T) {
 	for _, c := range []struct {
 		skips []skippedFile
@@ -217,16 +217,16 @@ func TestHiddenSkipsFix(t *testing.T) {
 	}
 }
 
-// hs lessons verify of a lesson with paths ['*.sh'] whose fix commit holds a binary run.sh and a
-// .hindsight/x.sh: each is shown once. The binary was binary before, so it does not block.
-// .hindsight/x.sh still holds the bytes the check matched, so the replay is not proof.
+// scar lessons verify of a lesson with paths ['*.sh'] whose fix commit holds a binary run.sh and a
+// .scarline/x.sh: each is shown once. The binary was binary before, so it does not block.
+// .scarline/x.sh still holds the bytes the check matched, so the replay is not proof.
 func TestHiddenSkipsReplay(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	skipLesson(tr, "BAD", "['*.sh']")
 	tr.write("a.sh", "BAD\n")
 	tr.write("run.sh", "BAD\x00\n")
-	tr.write(".hindsight/x.sh", "BAD\n")
+	tr.write(".scarline/x.sh", "BAD\n")
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "bad")
 	tr.write("a.sh", "GOOD\n")
@@ -234,14 +234,14 @@ func TestHiddenSkipsReplay(t *testing.T) {
 	so, se := tr.hs(1, "lessons", "verify", "L-001", "--commit", tr.git("rev-parse", "HEAD"))
 	got := so + se
 	for _, w := range []string{
-		"run.sh was not checked: it is a binary file\n  Hindsight checks text files only; this one holds a NUL byte, and the lesson's paths name it.\n",
-		".hindsight/x.sh was not checked: it is in .hindsight\n  Hindsight does not check files in .hindsight; the lesson's paths name this one.\n",
+		"run.sh was not checked: it is a binary file\n  Scarline checks text files only; this one holds a NUL byte, and the lesson's paths name it.\n",
+		".scarline/x.sh was not checked: it is in .scarline\n  Scarline does not check files in .scarline; the lesson's paths name this one.\n",
 	} {
 		if strings.Count(se, w) != 1 {
-			t.Errorf("hs lessons verify: want %q once:\n%s", w, se)
+			t.Errorf("scar lessons verify: want %q once:\n%s", w, se)
 		}
 	}
-	if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, ".hindsight/x.sh was not read") {
-		t.Fatalf("the matched bytes stayed in .hindsight/x.sh:\n%s", got)
+	if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, ".scarline/x.sh was not read") {
+		t.Fatalf("the matched bytes stayed in .scarline/x.sh:\n%s", got)
 	}
 }

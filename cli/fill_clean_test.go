@@ -40,7 +40,7 @@ func newTestFill(t *testing.T) *fill {
 	return f
 }
 
-// fillsIn lists the hs-verify-* entries of dir.
+// fillsIn lists the scar-verify-* entries of dir.
 func fillsIn(t *testing.T, dir string) []string {
 	t.Helper()
 	ents, err := os.ReadDir(dir)
@@ -49,7 +49,7 @@ func fillsIn(t *testing.T, dir string) []string {
 	}
 	var out []string
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), "hs-verify-") {
+		if strings.HasPrefix(e.Name(), "scar-verify-") {
 			out = append(out, e.Name())
 		}
 	}
@@ -84,7 +84,7 @@ func waitFile(t *testing.T, p string) int {
 
 func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) != syscall.ESRCH }
 
-// killGroupAtEnd kills pgid's group once the test ends, however it ends: these commands loop for ever, and on macOS outlive a killed hs.
+// killGroupAtEnd kills pgid's group once the test ends, however it ends: these commands loop for ever, and on macOS outlive a killed scar.
 func killGroupAtEnd(t *testing.T, pgid int) {
 	t.Cleanup(func() {
 		if pgid > 1 && groupAlive(pgid) { // kill(0) and kill(-1) would reach the test's own group or every process
@@ -110,19 +110,19 @@ func TestCommandEnvironment(t *testing.T) {
 		"TMPDIR=tmp", "GEM_HOME=~/gems", "GEM_PATH=/g:gems:", "BUNDLE_GEMFILE=Gemfile"}
 	got := commandEnv(environ, nil)
 	if want := environ[2:]; !slices.Equal(got, want) {
-		t.Errorf("outside a fill: %q, want hs's environment without GIT_*", got)
+		t.Errorf("outside a fill: %q, want scar's environment without GIT_*", got)
 	}
-	f := &fill{tmp: "/t/hs-verify-1"}
+	f := &fill{tmp: "/t/scar-verify-1"}
 	got = commandEnv(environ, f)
 	want := []string{"KEEP=1", "PATH=/bin:/usr/bin", "PERL5LIB=/p", "RUBYLIB=/r", "XDG_DATA_HOME=/data", "NOT_A_PATH=a:b", "GEM_PATH=/g",
-		"GIT_CEILING_DIRECTORIES=/t/hs-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
+		"GIT_CEILING_DIRECTORIES=/t/scar-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
 	if !slices.Equal(got, want) {
 		t.Errorf("in a fill:\n%q\nwant\n%q", got, want)
 	}
 	// XDG_*_DIRS are lists, judged entry by entry; with no PATH left, sh would use its own default, which can end in ".".
 	environ = []string{"PATH=bin:.", "XDG_CONFIG_DIRS=/etc/xdg:.config:", "XDG_DATA_DIRS=share", "HOME=/h", "BASH_ENV=/b", "TMPDIR=/tmp/x"}
 	want = []string{"XDG_CONFIG_DIRS=/etc/xdg", "HOME=/h", "BASH_ENV=/b", "TMPDIR=/tmp/x", "PATH=/usr/bin:/bin",
-		"GIT_CEILING_DIRECTORIES=/t/hs-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
+		"GIT_CEILING_DIRECTORIES=/t/scar-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
 	if got = commandEnv(environ, f); !slices.Equal(got, want) {
 		t.Errorf("list variables in a fill:\n%q\nwant\n%q", got, want)
 	}
@@ -137,7 +137,7 @@ func TestCommandEnvironment(t *testing.T) {
 		"TZ=:Europe/Bucharest", "ANY_FILE=settings.ini"}
 	want = []string{"PATH=/bin", "SSL_CERT_DIR=/c", "NODE_OPTIONS=--require ./x", "EMPTY=", "NO_PROXY=.example.com", "no_proxy=.example.com,.corp",
 		"DISPLAY=:0", "TZ=:Europe/Bucharest", "ANY_FILE=settings.ini",
-		"GIT_CEILING_DIRECTORIES=/t/hs-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
+		"GIT_CEILING_DIRECTORIES=/t/scar-verify-1:/t", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}
 	if got = commandEnv(environ, f); !slices.Equal(got, want) {
 		t.Errorf("relative values in a fill:\n%q\nwant\n%q", got, want)
 	}
@@ -282,14 +282,14 @@ func TestCommandInAFillFindsNoRepo(t *testing.T) {
 		}
 	})
 
-	t.Run("GIT_DIR of hs", func(t *testing.T) {
+	t.Run("GIT_DIR of scar", func(t *testing.T) {
 		f := newTestFill(t)
 		other := filepath.Join(scratch, "other")
 		fx.repo(other, map[string]string{"b": "b\n"})
 		t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
 		ok, _, err := runCommand("git rev-parse --git-dir", f.dir, time.Minute, f)
 		if ok || err != nil {
-			t.Errorf("git rev-parse --git-dir under hs's GIT_DIR: ok %v, err %v; want a failing command", ok, err)
+			t.Errorf("git rev-parse --git-dir under scar's GIT_DIR: ok %v, err %v; want a failing command", ok, err)
 		}
 		control := exec.Command("git", "rev-parse", "--git-dir")
 		control.Dir = f.dir
@@ -381,7 +381,7 @@ func TestCommandInAFillFindsNoRepo(t *testing.T) {
 	})
 }
 
-// --- 10, the parts below the hs command ---
+// --- 10, the parts below the scar command ---
 
 func TestRunCommandOutputGroupAndSignals(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
@@ -392,7 +392,7 @@ func TestRunCommandOutputGroupAndSignals(t *testing.T) {
 		name string
 		dir  string
 		f    *fill
-	}{{"hs check", other, nil}, {"a fill", f.dir, f}} {
+	}{{"scar check", other, nil}, {"a fill", f.dir, f}} {
 		ok, msg, err := runCommand("[ /dev/stdout -ef /dev/null ] && [ /dev/stderr -ef /dev/null ]", c.dir, time.Minute, c.f)
 		if !ok || err != nil {
 			t.Errorf("%s: the command's output is not /dev/null: %s %v", c.name, msg, err)
@@ -453,7 +453,7 @@ func TestRunCommandOutputGroupAndSignals(t *testing.T) {
 	if ok || !errors.Is(err, errCantRun) || fileExists(marker) {
 		t.Errorf("a fill's command in another folder: ok %v, err %v; want refused, never run", ok, err)
 	}
-	for _, dir := range []string{"", "wt"} { // "" runs in hs's own folder
+	for _, dir := range []string{"", "wt"} { // "" runs in scar's own folder
 		g := *f
 		g.dir = dir
 		ok, _, err = runCommand("touch '"+marker+"'", dir, time.Minute, &g)
@@ -541,7 +541,7 @@ func TestDoneRemovesWhatTheCommandLeft(t *testing.T) {
 		t.Errorf("done followed a link out of the fill: %q %v", b, err)
 	}
 	if _, err := f.lock.Stat(); err == nil {
-		t.Error("done kept hs's copy of the lock open")
+		t.Error("done kept scar's copy of the lock open")
 	}
 }
 
@@ -549,45 +549,45 @@ func TestDoneRemovesWhatTheCommandLeft(t *testing.T) {
 
 func TestSweepRemovesOnlyFillsNothingHolds(t *testing.T) {
 	base := t.TempDir()
-	tmpdir := filepath.Join(base, "t[1]") // the glob of TMPDIR/hs-verify-* matches base/t1/hs-verify-x
-	trap := filepath.Join(base, "t1", "hs-verify-x")
+	tmpdir := filepath.Join(base, "t[1]") // the glob of TMPDIR/scar-verify-* matches base/t1/scar-verify-x
+	trap := filepath.Join(base, "t1", "scar-verify-x")
 	putFile(t, filepath.Join(trap, "f"), "f\n")
 	if err := os.Mkdir(tmpdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", tmpdir)
 	in := func(n string) string { return filepath.Join(tmpdir, n) }
-	putFile(t, in("hs-verify-nolock/wt/f"), "f\n")
-	putFile(t, in("hs-verify-free/lock"), "")
-	putFile(t, in("hs-verify-free/wt/f"), "f\n")
-	putFile(t, in("hs-verify-held/lock"), "")
-	putFile(t, in("hs-verify-file"), "")
+	putFile(t, in("scar-verify-nolock/wt/f"), "f\n")
+	putFile(t, in("scar-verify-free/lock"), "")
+	putFile(t, in("scar-verify-free/wt/f"), "f\n")
+	putFile(t, in("scar-verify-held/lock"), "")
+	putFile(t, in("scar-verify-file"), "")
 	// A link to a free lock beside it: only O_NOFOLLOW keeps the sweep from taking that lock through the link.
-	putFile(t, in("hs-verify-lnlock/wt/f"), "f\n")
-	putFile(t, in("hs-verify-lnlock/free"), "")
-	if err := os.Symlink("free", in("hs-verify-lnlock/lock")); err != nil {
+	putFile(t, in("scar-verify-lnlock/wt/f"), "f\n")
+	putFile(t, in("scar-verify-lnlock/free"), "")
+	if err := os.Symlink("free", in("scar-verify-lnlock/lock")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(in("hs-verify-dirlock/lock"), 0o755); err != nil {
+	if err := os.MkdirAll(in("scar-verify-dirlock/lock"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(in("hs-verify-fifo"), 0o755); err != nil {
+	if err := os.Mkdir(in("scar-verify-fifo"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(in("hs-verify-fifo/lock"), 0o600); err != nil {
+	if err := syscall.Mkfifo(in("scar-verify-fifo/lock"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	putFile(t, in("plain/f"), "f\n") // an old unlocked folder inside TMPDIR, reached through a link
-	if err := os.Symlink("plain", in("hs-verify-inlink")); err != nil {
+	if err := os.Symlink("plain", in("scar-verify-inlink")); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(base, "target")
 	putFile(t, filepath.Join(target, "f"), "f\n")
-	if err := os.Symlink(target, in("hs-verify-link")); err != nil {
+	if err := os.Symlink(target, in("scar-verify-link")); err != nil {
 		t.Fatal(err)
 	}
-	// A helper process holds the lock, as a command left running after hs died does: shared, as hs and the command take it.
-	lock, err := os.OpenFile(in("hs-verify-held/lock"), os.O_RDWR, 0)
+	// A helper process holds the lock, as a command left running after scar died does: shared, as scar and the command take it.
+	lock, err := os.OpenFile(in("scar-verify-held/lock"), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,41 +602,41 @@ func TestSweepRemovesOnlyFillsNothingHolds(t *testing.T) {
 	lock.Close()
 	t.Cleanup(func() { helper.Process.Kill(); helper.Wait() })
 
-	all := []string{"hs-verify-dirlock", "hs-verify-fifo", "hs-verify-file", "hs-verify-free", "hs-verify-held", "hs-verify-inlink", "hs-verify-link", "hs-verify-lnlock", "hs-verify-nolock"}
+	all := []string{"scar-verify-dirlock", "scar-verify-fifo", "scar-verify-file", "scar-verify-free", "scar-verify-held", "scar-verify-inlink", "scar-verify-link", "scar-verify-lnlock", "scar-verify-nolock"}
 	old := fillAge
 	var passed []string // fills that passed every sweep rule
 	t.Cleanup(func() { fillAge = old; sweepSeam = nil })
 	sweepSeam = func(name string) { passed = append(passed, name) }
 	fillAge = time.Hour
-	sweepWithin(t, in("hs-verify-fifo/lock"))
+	sweepWithin(t, in("scar-verify-fifo/lock"))
 	if got := fillsIn(t, tmpdir); !slices.Equal(got, all) {
 		t.Errorf("a sweep of fills younger than the age left %v, want all of %v", got, all)
 	}
 	fillAge = 0
-	sweepWithin(t, in("hs-verify-fifo/lock"))
-	if got, want := fillsIn(t, tmpdir), []string{"hs-verify-dirlock", "hs-verify-fifo", "hs-verify-file", "hs-verify-held", "hs-verify-inlink", "hs-verify-link", "hs-verify-lnlock"}; !slices.Equal(got, want) {
+	sweepWithin(t, in("scar-verify-fifo/lock"))
+	if got, want := fillsIn(t, tmpdir), []string{"scar-verify-dirlock", "scar-verify-fifo", "scar-verify-file", "scar-verify-held", "scar-verify-inlink", "scar-verify-link", "scar-verify-lnlock"}; !slices.Equal(got, want) {
 		t.Errorf("after the sweep: %v, want %v", got, want)
 	}
 	if _, err := os.Stat(filepath.Join(target, "f")); err != nil {
-		t.Errorf("the sweep went through the link hs-verify-link: %v", err)
+		t.Errorf("the sweep went through the link scar-verify-link: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(trap, "f")); err != nil {
 		t.Errorf("the sweep removed a folder outside TMPDIR that a glob would match: %v", err)
 	}
 	helper.Process.Kill()
 	helper.Wait()
-	sweepWithin(t, in("hs-verify-fifo/lock"))
-	if got, want := fillsIn(t, tmpdir), []string{"hs-verify-dirlock", "hs-verify-fifo", "hs-verify-file", "hs-verify-inlink", "hs-verify-link", "hs-verify-lnlock"}; !slices.Equal(got, want) {
+	sweepWithin(t, in("scar-verify-fifo/lock"))
+	if got, want := fillsIn(t, tmpdir), []string{"scar-verify-dirlock", "scar-verify-fifo", "scar-verify-file", "scar-verify-inlink", "scar-verify-link", "scar-verify-lnlock"}; !slices.Equal(got, want) {
 		t.Errorf("after the helper ended: %v, want %v", got, want)
 	}
 	if !fileExists(in("plain/f")) {
-		t.Error("the sweep followed hs-verify-inlink into the folder it names")
+		t.Error("the sweep followed scar-verify-inlink into the folder it names")
 	}
-	if slices.Contains(passed, "hs-verify-inlink") || slices.Contains(passed, "hs-verify-link") {
+	if slices.Contains(passed, "scar-verify-inlink") || slices.Contains(passed, "scar-verify-link") {
 		t.Errorf("a link passed the sweep's rules: %v", passed)
 	}
-	if !slices.Contains(passed, "hs-verify-free") {
-		t.Errorf("positive control: hs-verify-free did not pass the sweep's rules: %v", passed)
+	if !slices.Contains(passed, "scar-verify-free") {
+		t.Errorf("positive control: scar-verify-free did not pass the sweep's rules: %v", passed)
 	}
 }
 
@@ -649,10 +649,10 @@ func TestSweepRemovesFillsTheCommandTookRightsFrom(t *testing.T) {
 	tmpdir := t.TempDir()
 	t.Setenv("TMPDIR", tmpdir)
 	in := func(n string) string { return filepath.Join(tmpdir, n) }
-	locks := map[string]func(p string) error{"hs-verify-lock400": func(p string) error { return os.Chmod(p, 0o400) }}
+	locks := map[string]func(p string) error{"scar-verify-lock400": func(p string) error { return os.Chmod(p, 0o400) }}
 	if runtime.GOOS == "darwin" {
 		for _, fl := range []string{"uchg", "uappnd"} {
-			locks["hs-verify-lock"+fl] = func(p string) error { return exec.Command("chflags", fl, p).Run() }
+			locks["scar-verify-lock"+fl] = func(p string) error { return exec.Command("chflags", fl, p).Run() }
 		}
 	}
 	for name, set := range locks {
@@ -662,7 +662,7 @@ func TestSweepRemovesFillsTheCommandTookRightsFrom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tops := map[string]os.FileMode{"hs-verify-top000": 0, "hs-verify-top600": 0o600}
+	tops := map[string]os.FileMode{"scar-verify-top000": 0, "scar-verify-top600": 0o600}
 	for name, mode := range tops {
 		putFile(t, in(name+"/wt/f"), "f\n")
 		putFile(t, in(name+"/lock"), "")
@@ -747,11 +747,11 @@ func TestSweepOwnerRule(t *testing.T) {
 	}
 }
 
-// --- 10, signals: the test binary re-run as a child, as hs ---
+// --- 10, signals: the test binary re-run as a child, as scar ---
 
 // fillChild is the child side; each mode is named for the case its parent subtest checks.
 func fillChild(t *testing.T, mode string) {
-	out := os.Getenv("HS_FILL_OUT")
+	out := os.Getenv("SCAR_FILL_OUT")
 	switch mode {
 	case "cancelled":
 		childCancelled(out)
@@ -770,7 +770,7 @@ func fillChild(t *testing.T, mode string) {
 		os.WriteFile(out+"/ready", []byte("1\n"), 0o644)
 		select {}
 	case "errorafter": // a command that fails because of the cancel, while the handler is still busy
-		commands["hs-test-cancel"] = func(g *Global, args []string) (any, *HSError) {
+		commands["scar-test-cancel"] = func(g *Global, args []string) (any, *HSError) {
 			addDone(func() { time.Sleep(300 * time.Millisecond) })
 			syscall.Kill(os.Getpid(), syscall.SIGINT)
 			for !cancelled() {
@@ -778,7 +778,7 @@ func fillChild(t *testing.T, mode string) {
 			}
 			return nil, fillMachine("the temp folder cannot be opened: an error", "Set TMPDIR to a folder you can write to")
 		}
-		os.Exit(run([]string{"hs-test-cancel"}, os.Stdout, os.Stderr))
+		os.Exit(run([]string{"scar-test-cancel"}, os.Stdout, os.Stderr))
 	case "groupgone": // a registered cleanup must start only once the command's group is gone
 		handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, false)
 		lead := exec.Command("sleep", "300")
@@ -804,9 +804,9 @@ func fillChild(t *testing.T, mode string) {
 		syscall.Kill(os.Getpid(), syscall.SIGINT)
 		select {}
 	case "lateexit": // run returns after a cancel that its own output raised, while the handler is still busy
-		commands["hs-test-late"] = func(g *Global, args []string) (any, *HSError) {
+		commands["scar-test-late"] = func(g *Global, args []string) (any, *HSError) {
 			addDone(func() {
-				if os.Getenv("HS_FILL_LATE") == "slow" { // a cleanup only a second signal ends
+				if os.Getenv("SCAR_FILL_LATE") == "slow" { // a cleanup only a second signal ends
 					os.WriteFile(out+"/ready", []byte("1\n"), 0o644)
 					time.Sleep(10 * time.Minute)
 				}
@@ -817,7 +817,7 @@ func fillChild(t *testing.T, mode string) {
 			}
 			return map[string]string{"x": "y"}, nil
 		}
-		code := run([]string{"--json", "hs-test-late"}, os.Stdout, os.Stderr)
+		code := run([]string{"--json", "scar-test-late"}, os.Stdout, os.Stderr)
 		afterCancel() // as main does
 		os.Exit(code)
 	case "registering": // a second signal while startCommand registers a group, the first signal's pass held up
@@ -864,7 +864,7 @@ func fillChild(t *testing.T, mode string) {
 		fmt.Println("alive:", errors.Is(err, syscall.EPIPE))
 		os.Exit(0)
 	}
-	handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, os.Getenv("HS_FILL_HOOK") == "1")
+	handleInterrupt(&UI{out: os.Stdout, err: os.Stderr}, os.Getenv("SCAR_FILL_HOOK") == "1")
 	if mode == "pipe" {
 		addDone(func() { time.Sleep(300 * time.Millisecond) }) // runs before the fill's done, so a pass cut short leaves the fill
 	}
@@ -882,7 +882,7 @@ func fillChild(t *testing.T, mode string) {
 	switch mode {
 	case "pipe":
 		w := os.Stdout
-		if os.Getenv("HS_FILL_PIPE") == "stderr" {
+		if os.Getenv("SCAR_FILL_PIPE") == "stderr" {
 			w = os.Stderr
 		}
 		go func() {
@@ -902,11 +902,11 @@ func fillChild(t *testing.T, mode string) {
 
 // childGitDied: git dies of a cancelling signal before the handler sets the flag, and fillTree
 // waits for the cancel instead of returning, without run's own wait. gitkilled: the terminal's
-// SIGINT (SIGQUIT with HS_FILL_SIG=QUIT) reaches ls-tree a moment before hs; batchkilled: the same for the batch reader.
-// gitpending: hs has the SIGINT, its handler is held up, and the batch reader dies under the
+// SIGINT (SIGQUIT with SCAR_FILL_SIG=QUIT) reaches ls-tree a moment before scar; batchkilled: the same for the batch reader.
+// gitpending: scar has the SIGINT, its handler is held up, and the batch reader dies under the
 // fill. treekilled, readkilled and runpending: the same outside a fill, where run waits for the
 // handler: the replay's ls-tree, a grep check's batch reader, and a command that fails while the
-// handler is held up. nohupfill: under nohup, a SIGHUP to the group in the reads, which hs and
+// handler is held up. nohupfill: under nohup, a SIGHUP to the group in the reads, which scar and
 // git ignore.
 func childGitDied(t *testing.T, mode string) {
 	fx := newFixture(t)
@@ -915,7 +915,7 @@ func childGitDied(t *testing.T, mode string) {
 	rev := fx.git(dir, "rev-parse", "HEAD")
 	var batch *exec.Cmd
 	sig := syscall.SIGINT
-	if os.Getenv("HS_FILL_SIG") == "QUIT" { // the terminal's Ctrl-\ instead
+	if os.Getenv("SCAR_FILL_SIG") == "QUIT" { // the terminal's Ctrl-\ instead
 		sig = syscall.SIGQUIT
 	}
 	gitStarted = func(c *exec.Cmd) {
@@ -957,7 +957,7 @@ func childGitDied(t *testing.T, mode string) {
 		f.done()
 		os.Exit(0)
 	}
-	commands["hs-test-git"] = func(g *Global, args []string) (any, *HSError) {
+	commands["scar-test-git"] = func(g *Global, args []string) (any, *HSError) {
 		var err error
 		if mode == "runpending" {
 			writeMu.Lock()
@@ -966,7 +966,7 @@ func childGitDied(t *testing.T, mode string) {
 				writeMu.Unlock()
 			}()
 			syscall.Kill(os.Getpid(), syscall.SIGINT)
-			time.Sleep(100 * time.Millisecond) // the signal reaches hs's channels
+			time.Sleep(100 * time.Millisecond) // the signal reaches scar's channels
 			err = errors.New("failed by the cancel")
 		} else if tree, terr := commitTree(dir, rev); terr != nil {
 			err = terr
@@ -975,11 +975,11 @@ func childGitDied(t *testing.T, mode string) {
 			tree.Close()
 		}
 		if err != nil {
-			return nil, &HSError{Code: "HS002", Exit: 3, Message: visible(err.Error())}
+			return nil, &HSError{Code: "SC002", Exit: 3, Message: visible(err.Error())}
 		}
 		return nil, nil
 	}
-	code := run([]string{"hs-test-git"}, os.Stdout, os.Stderr)
+	code := run([]string{"scar-test-git"}, os.Stdout, os.Stderr)
 	afterCancel() // as main does
 	os.Exit(code)
 }
@@ -1018,7 +1018,7 @@ func childCancelled(out string) {
 	if _, err := os.Lstat(out + "/marker"); err == nil {
 		report("a command started after the cancel")
 	}
-	if ents, _ := filepath.Glob(filepath.Join(os.TempDir(), "hs-verify-*")); len(ents) != 1 {
+	if ents, _ := filepath.Glob(filepath.Join(os.TempDir(), "scar-verify-*")); len(ents) != 1 {
 		report(fmt.Sprintf("fills after the cancel: %v, want only the one made before it", ents))
 	}
 	setWriting(true) // a writer that never says it stopped
@@ -1047,7 +1047,7 @@ func startChild(t *testing.T, mode string, extra ...string) (*exec.Cmd, string, 
 	}
 	tmpdir, out := t.TempDir(), t.TempDir()
 	cmd := exec.Command(exe, "-test.run=^TestSignalsCancelTheFill$")
-	cmd.Env = append(os.Environ(), "HS_FILL_CHILD="+mode, "HS_FILL_OUT="+out, "TMPDIR="+tmpdir)
+	cmd.Env = append(os.Environ(), "SCAR_FILL_CHILD="+mode, "SCAR_FILL_OUT="+out, "TMPDIR="+tmpdir)
 	cmd.Env = append(cmd.Env, extra...)
 	return cmd, tmpdir, out
 }
@@ -1066,7 +1066,7 @@ func childExit(t *testing.T, cmd *exec.Cmd) int {
 
 // sigpipeRun closes the child's stdout or stderr while it writes there: the cancel kills the group, removes the fill, exits 130.
 func sigpipeRun(t *testing.T, which string) {
-	cmd, tmpdir, out := startChild(t, "pipe", "HS_FILL_PIPE="+which)
+	cmd, tmpdir, out := startChild(t, "pipe", "SCAR_FILL_PIPE="+which)
 	var other strings.Builder
 	var pipe io.ReadCloser
 	var err error
@@ -1102,14 +1102,14 @@ func sigpipeRun(t *testing.T, which string) {
 }
 
 func TestSignalsCancelTheFill(t *testing.T) {
-	if mode := os.Getenv("HS_FILL_CHILD"); mode != "" {
+	if mode := os.Getenv("SCAR_FILL_CHILD"); mode != "" {
 		fillChild(t, mode)
 		return
 	}
 	cancelledRun := func(t *testing.T, sig syscall.Signal, hook bool, nohup bool) (string, int) {
 		var extra []string
 		if hook {
-			extra = append(extra, "HS_FILL_HOOK=1")
+			extra = append(extra, "SCAR_FILL_HOOK=1")
 		}
 		cmd, tmpdir, out := startChild(t, "run", extra...)
 		if nohup {
@@ -1179,7 +1179,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		cmd.Process.Signal(syscall.SIGPIPE)
 		time.Sleep(time.Second)
 		if syscall.Kill(cmd.Process.Pid, 0) != nil || !groupAlive(pgid) || len(fillsIn(t, tmpdir)) != 1 {
-			t.Errorf("a SIGPIPE while hs's output is open cancelled the run:\n%s", output.String())
+			t.Errorf("a SIGPIPE while scar's output is open cancelled the run:\n%s", output.String())
 		}
 		cmd.Process.Signal(syscall.SIGTERM)
 		if code := childExit(t, cmd); code != 130 {
@@ -1194,7 +1194,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		cmd, _, _ := startChild(t, "gitpipe")
 		b, err := cmd.CombinedOutput()
 		if err != nil || string(b) != "alive: true\n" {
-			t.Errorf("a failed write to a dead git's stdin cancelled hs (%v):\n%s", err, b)
+			t.Errorf("a failed write to a dead git's stdin cancelled scar (%v):\n%s", err, b)
 		}
 	})
 
@@ -1315,7 +1315,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		{"second signal after run returned", "slow", false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cmd, _, out := startChild(t, "lateexit", "HS_FILL_LATE="+c.late)
+			cmd, _, out := startChild(t, "lateexit", "SCAR_FILL_LATE="+c.late)
 			var stderr strings.Builder
 			var errPipe io.ReadCloser
 			var err error
@@ -1366,7 +1366,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		}
 	})
 
-	t.Run("lock outlives a killed hs", func(t *testing.T) {
+	t.Run("lock outlives a killed scar", func(t *testing.T) {
 		cmd, tmpdir, out := startChild(t, "orphan")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -1381,7 +1381,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 			if syscall.Kill(pgid, 0) != syscall.ESRCH {
-				t.Error("Linux: the command's own process outlived hs (no Pdeathsig)")
+				t.Error("Linux: the command's own process outlived scar (no Pdeathsig)")
 			}
 		}
 		t.Setenv("TMPDIR", tmpdir)
@@ -1404,17 +1404,17 @@ func TestSignalsCancelTheFill(t *testing.T) {
 	})
 
 	for _, c := range []struct{ how, mode, sig string }{
-		{"git killed by the terminal's SIGINT before hs", "gitkilled", ""},
-		{"git killed by the terminal's SIGQUIT before hs", "gitkilled", "QUIT"},
-		{"the batch reader killed by the terminal's SIGINT before hs", "batchkilled", ""},
+		{"git killed by the terminal's SIGINT before scar", "gitkilled", ""},
+		{"git killed by the terminal's SIGQUIT before scar", "gitkilled", "QUIT"},
+		{"the batch reader killed by the terminal's SIGINT before scar", "batchkilled", ""},
 		{"the batch reader dead while the handler is held up", "gitpending", ""},
-		{"outside a fill, ls-tree killed by the terminal's SIGINT before hs", "treekilled", ""},
-		{"outside a fill, ls-tree killed by the terminal's SIGQUIT before hs", "treekilled", "QUIT"},
-		{"outside a fill, the batch reader killed by the terminal's SIGINT before hs", "readkilled", ""},
+		{"outside a fill, ls-tree killed by the terminal's SIGINT before scar", "treekilled", ""},
+		{"outside a fill, ls-tree killed by the terminal's SIGQUIT before scar", "treekilled", "QUIT"},
+		{"outside a fill, the batch reader killed by the terminal's SIGINT before scar", "readkilled", ""},
 		{"outside a fill, a command failed while the handler is held up", "runpending", ""},
 	} {
 		t.Run(c.how, func(t *testing.T) {
-			cmd, tmpdir, _ := startChild(t, c.mode, "HS_FILL_SIG="+c.sig)
+			cmd, tmpdir, _ := startChild(t, c.mode, "SCAR_FILL_SIG="+c.sig)
 			var output strings.Builder
 			cmd.Stdout, cmd.Stderr = &output, &output
 			if err := cmd.Start(); err != nil {
@@ -1429,7 +1429,7 @@ func TestSignalsCancelTheFill(t *testing.T) {
 		})
 	}
 
-	// Under nohup a SIGHUP to the whole group stays ignored by hs and by the git it started during a fill.
+	// Under nohup a SIGHUP to the whole group stays ignored by scar and by the git it started during a fill.
 	t.Run("nohup, SIGHUP in the reads", func(t *testing.T) {
 		p, err := exec.LookPath("nohup")
 		if err != nil {
@@ -1582,7 +1582,7 @@ func TestCleanupLeavesMountsAndFoldersItDidNotMake(t *testing.T) {
 		old := fillAge
 		t.Cleanup(func() { fillAge = old })
 		fillAge = 0
-		top := filepath.Join(tmpdir, "hs-verify-mnt")
+		top := filepath.Join(tmpdir, "scar-verify-mnt")
 		putFile(t, filepath.Join(top, "wt", "f"), "f\n")
 		t.Cleanup(func() { os.RemoveAll(top) })
 		fakeMount(t, top)
@@ -1611,7 +1611,7 @@ func TestSweepRemovesOnlyTheFolderItVetted(t *testing.T) {
 	old := fillAge
 	t.Cleanup(func() { fillAge = old; sweepSeam = nil })
 	fillAge = 0
-	top := filepath.Join(tmpdir, "hs-verify-x")
+	top := filepath.Join(tmpdir, "scar-verify-x")
 	putFile(t, filepath.Join(top, "wt", "f"), "f\n")
 	moved := filepath.Join(t.TempDir(), "moved")
 	sweepSeam = func(name string) {
@@ -1813,7 +1813,7 @@ func TestLockOpensReadWrite(t *testing.T) {
 	old := fillAge
 	t.Cleanup(func() { fillAge = old; sweepSeam = nil })
 	fillAge = 0
-	lock := filepath.Join(tmpdir, "hs-verify-old", "lock")
+	lock := filepath.Join(tmpdir, "scar-verify-old", "lock")
 	putFile(t, lock, "")
 	var want syscall.Stat_t
 	if err := syscall.Stat(lock, &want); err != nil {
@@ -1867,7 +1867,7 @@ func TestCommandHoldsItsOwnLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, msg, err := runCommand("HS_FILL_CHILD=unlock3 '"+exe+"' -test.run='^TestSignalsCancelTheFill$'", f.dir, time.Minute, f)
+	ok, msg, err := runCommand("SCAR_FILL_CHILD=unlock3 '"+exe+"' -test.run='^TestSignalsCancelTheFill$'", f.dir, time.Minute, f)
 	if !ok || err != nil {
 		t.Fatalf("the command that drops fd 3's lock: %s %v", msg, err)
 	}
@@ -1877,11 +1877,11 @@ func TestCommandHoldsItsOwnLock(t *testing.T) {
 	}
 	defer l.Close()
 	if syscall.Flock(int(l.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-		t.Error("the command dropped hs's own lock: a sweep could take the live fill")
+		t.Error("the command dropped scar's own lock: a sweep could take the live fill")
 	}
 }
 
-// A lock that cannot be passed on is the fill's HS015, never the Fix about a missing tool.
+// A lock that cannot be passed on is the fill's SC015, never the Fix about a missing tool.
 func TestCommandLockErrorIsTheFills(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	f := newTestFill(t)
@@ -1890,7 +1890,7 @@ func TestCommandLockErrorIsTheFills(t *testing.T) {
 	}
 	_, _, err := runCommand("true", f.dir, time.Minute, f)
 	got := cantRunErr(&Lesson{ID: "L-001"}, err)
-	want := &HSError{Code: "HS015", Exit: 1, Message: "The replay could not fill its files: the temp folder's lock cannot be passed to the command: no such file or directory",
+	want := &HSError{Code: "SC015", Exit: 1, Message: "The replay could not fill its files: the temp folder's lock cannot be passed to the command: no such file or directory",
 		Why: "A replay writes the commit's files into a temp folder on this machine.", Fix: []string{"Set TMPDIR to a folder you can write to"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("a lock that cannot be passed on:\n%#v\nwant\n%#v", got, want)
@@ -1949,7 +1949,7 @@ func TestDoneRunsOnce(t *testing.T) {
 	opens := 0
 	t.Cleanup(func() { walkSeam = nil })
 	walkSeam = func(name string) {
-		if strings.HasPrefix(name, "hs-verify-") {
+		if strings.HasPrefix(name, "scar-verify-") {
 			mu.Lock()
 			opens++
 			mu.Unlock()
@@ -1988,9 +1988,9 @@ func TestDoneNeverChangesTMPDIR(t *testing.T) {
 	}
 }
 
-// --- 10 through hs: SIGPIPE from head -1, and a command that crashes ---
+// --- 10 through scar: SIGPIPE from head -1, and a command that crashes ---
 
-// A closed output pipe cancels every time, never killing hs by SIGPIPE while its handler starts: hs lessons verify | head -1,
+// A closed output pipe cancels every time, never killing scar by SIGPIPE while its handler starts: scar lessons verify | head -1,
 // 20 times, each exits 130 with the command's group and the fill gone and nothing saved.
 func TestSIGPIPEFromHeadAlwaysCancels(t *testing.T) {
 	r := newE2ERepo(t, 1000, nil)
@@ -2030,17 +2030,17 @@ func TestSIGPIPEFromHeadAlwaysCancels(t *testing.T) {
 }
 
 // A command that crashes is a failing check, not one that could not run: the lesson whose check
-// crashes on the bad commit is verified, and hs check finds the repeat with the signal named.
+// crashes on the bad commit is verified, and scar check finds the repeat with the signal named.
 func TestCrashingCommandFailsItsCheck(t *testing.T) {
 	r := newE2ERepo(t, 3000, nil)
 	_, se := r.hs(0, r.learn(`ulimit -c 0; test "$(cat a.txt)" = good || kill -SEGV $$`)...)
-	if strings.Contains(se, "HS015") || strings.Contains(se, "draft") {
-		t.Errorf("hs learn read the crash as a command that could not run:\n%s", se)
+	if strings.Contains(se, "SC015") || strings.Contains(se, "draft") {
+		t.Errorf("scar learn read the crash as a command that could not run:\n%s", se)
 	}
 	r.trust(t, "L-001")
 	r.write("a.txt", "bad\n")
 	out, se := r.hs(1, "check", "--all")
 	if all := out + se; !strings.Contains(all, "was killed by "+syscall.SIGSEGV.String()) || strings.Contains(all, "No repeats") {
-		t.Errorf("hs check of the bad a.txt did not report the crash as a finding:\n%s", all)
+		t.Errorf("scar check of the bad a.txt did not report the crash as a finding:\n%s", all)
 	}
 }

@@ -78,19 +78,19 @@ func TestLimitCountsFoldersAndSubmodules(t *testing.T) {
 	}
 	fillMaxCount = 8
 	_, err := checkLimits(entries, &fillSkips{})
-	limitErr(t, "entries under the cap, entries and folders over it", err, "HS002", "Hindsight does not replay this commit: more than 8 files and folders")
+	limitErr(t, "entries under the cap, entries and folders over it", err, "SC002", "Scarline does not replay this commit: more than 8 files and folders")
 
 	var subs []fillEntry
 	for i := range 9 {
 		subs = append(subs, fillEntry{mode: "160000", typ: "commit", path: "s" + strconv.Itoa(i), size: -1})
 	}
 	_, err = checkLimits(subs, &fillSkips{})
-	limitErr(t, "9 submodules at a cap of 8", err, "HS002", "Hindsight does not replay this commit: more than 8 files and folders")
+	limitErr(t, "9 submodules at a cap of 8", err, "SC002", "Scarline does not replay this commit: more than 8 files and folders")
 	for i := range subs {
 		subs[i].path = "s"
 	}
 	_, err = checkLimits(subs, &fillSkips{})
-	limitErr(t, "9 submodules all named s at a cap of 8", err, "HS002", "Hindsight does not replay this commit: more than 8 files and folders")
+	limitErr(t, "9 submodules all named s at a cap of 8", err, "SC002", "Scarline does not replay this commit: more than 8 files and folders")
 }
 
 // Counting stops at the first count past the cap: entries after it are not looked at.
@@ -100,7 +100,7 @@ func TestLimitCountStopsAtTheCap(t *testing.T) {
 	looked := 0
 	limitSeam(t, &fillLookSeam, func(fillEntry) { looked++ })
 	_, err := checkLimits(limitFiles(1000, 1), &fillSkips{})
-	limitErr(t, "1000 files at a cap of 10", err, "HS002", "Hindsight does not replay this commit: more than 10 files and folders")
+	limitErr(t, "1000 files at a cap of 10", err, "SC002", "Scarline does not replay this commit: more than 10 files and folders")
 	if looked != 11 {
 		t.Errorf("looked at %d entries, want 11: counting went on past the cap", looked)
 	}
@@ -112,7 +112,7 @@ func TestLimitSizesCountPerEntry(t *testing.T) {
 	limitSeam(t, &fillMaxBytes, 1<<20)
 	es := limitFiles(1025, 1024) // one object id for all
 	_, err := checkLimits(es, &fillSkips{})
-	limitErr(t, "one 1 KB blob named 1025 times", err, "HS002", "Hindsight does not replay this commit: more than 1 GB of files")
+	limitErr(t, "one 1 KB blob named 1025 times", err, "SC002", "Scarline does not replay this commit: more than 1 GB of files")
 	if kept, err := checkLimits(es[:1024], &fillSkips{}); err != nil || len(kept) != 1024 {
 		t.Errorf("exactly the cap: %d kept, %v", len(kept), err)
 	}
@@ -147,7 +147,7 @@ func TestLimitDepth(t *testing.T) {
 	}
 	deep = strings.Repeat("d/", 64) + "x\ny"
 	_, err := checkLimits([]fillEntry{{mode: "100644", path: deep, size: 1}}, &fillSkips{})
-	limitErr(t, "65 parts", err, "HS002", "Hindsight does not replay this commit: a path in this commit is too deep: "+visible(deep))
+	limitErr(t, "65 parts", err, "SC002", "Scarline does not replay this commit: a path in this commit is too deep: "+visible(deep))
 }
 
 // Free space: each file's size rounded up to 4096 (skipped files 0), 4096 for each folder,
@@ -174,7 +174,7 @@ func TestLimitFreeSpace(t *testing.T) {
 	}
 	disk(need-1, 0, 0)
 	_, err := checkLimits(thousand, &fillSkips{})
-	if herr := limitErr(t, "1 byte less free", err, "HS015", "The replay could not fill its files: not enough free disk space: 516 MB needed, 515 MB free"); herr != nil && herr.Exit != 1 {
+	if herr := limitErr(t, "1 byte less free", err, "SC015", "The replay could not fill its files: not enough free disk space: 516 MB needed, 515 MB free"); herr != nil && herr.Exit != 1 {
 		t.Errorf("exit %d, want 1", herr.Exit)
 	}
 
@@ -200,7 +200,7 @@ func TestLimitFreeSpace(t *testing.T) {
 	}
 	disk(1<<50, 1<<30, 1999)
 	_, err = checkLimits(thousand, &fillSkips{})
-	limitErr(t, "1000 files with 1999 free inodes", err, "HS015", "The replay could not fill its files: not enough free inodes")
+	limitErr(t, "1000 files with 1999 free inodes", err, "SC015", "The replay could not fill its files: not enough free inodes")
 	disk(1<<50, 1<<30, 1003)
 	if _, err := checkLimits(mixed, &fillSkips{}); err == nil {
 		t.Error("a file, two folders and a link with 1003 free inodes passed, want 1004 needed")
@@ -214,7 +214,7 @@ func TestLimitFreeSpace(t *testing.T) {
 		return 0, 0, 0, &os.PathError{Op: "statfs", Path: "a\nb", Err: syscall.EIO}
 	})
 	_, err = checkLimits(thousand, &fillSkips{})
-	limitErr(t, "statfs failing", err, "HS015", "The replay could not fill its files: the free space of the temp folder's disk cannot be read: "+syscall.EIO.Error())
+	limitErr(t, "statfs failing", err, "SC015", "The replay could not fill its files: the free space of the temp folder's disk cannot be read: "+syscall.EIO.Error())
 }
 
 // dfRow is df's line for dir, its numbers keyed by df's header in lower case; it fails without key.
@@ -331,7 +331,7 @@ func TestLimitKernelPath(t *testing.T) {
 // refused with the path escaped (macOS PATH_MAX counts the NUL). checkTemp sets tmp to the real
 // path, dir and the deadline.
 func TestLimitPathLength(t *testing.T) {
-	made := filepath.Join(t.TempDir(), "hs-verify-1")
+	made := filepath.Join(t.TempDir(), "scar-verify-1")
 	if err := os.Mkdir(made, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestLimitPathLength(t *testing.T) {
 		t.Errorf("tmp %q, dir %q, until in %v; want %q, its wt and 60 s", fl.tmp, fl.dir, time.Until(fl.until), real)
 	}
 	err = checkTemp(&fill{tmp: made}, []fillEntry{at, over})
-	limitErr(t, "a path of 1024 bytes", err, "HS002", "Hindsight does not replay this commit: a path in this commit is too long: "+visible(over.path))
+	limitErr(t, "a path of 1024 bytes", err, "SC002", "Scarline does not replay this commit: a path in this commit is too long: "+visible(over.path))
 }
 
 // The temp folder opens only as a folder and never through a link; a failed open names only the
@@ -382,10 +382,10 @@ func TestLimitTempOpenRules(t *testing.T) {
 		fl := &fill{tmp: c.tmp}
 		err := checkTemp(fl, nil)
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS015" || !slices.ContainsFunc(c.want, func(w string) bool {
+		if !errors.As(err, &herr) || herr.Code != "SC015" || !slices.ContainsFunc(c.want, func(w string) bool {
 			return herr.Message == "The replay could not fill its files: the temp folder cannot be opened: "+w
 		}) {
-			t.Errorf("%s: %#v, want HS015 ending in one of %q", c.how, err, c.want)
+			t.Errorf("%s: %#v, want SC015 ending in one of %q", c.how, err, c.want)
 		}
 		if fl.tmp != c.tmp || fl.dir != "" || !fl.until.IsZero() {
 			t.Errorf("%s: tmp %q, dir %q, until %v; want them unchanged", c.how, fl.tmp, fl.dir, fl.until)
@@ -395,7 +395,7 @@ func TestLimitTempOpenRules(t *testing.T) {
 
 // A temp folder whose name holds ":" and a newline gives one line, the path escaped.
 func TestLimitTempPathEscaped(t *testing.T) {
-	made := filepath.Join(t.TempDir(), "a:\nb", "hs-verify-1")
+	made := filepath.Join(t.TempDir(), "a:\nb", "scar-verify-1")
 	if err := os.MkdirAll(made, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -404,8 +404,8 @@ func TestLimitTempPathEscaped(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = checkTemp(&fill{tmp: made}, nil)
-	herr := limitErr(t, "a folder named a:\\nb", err, "HS015", "The replay could not fill its files: the temp folder's path holds a \":\": "+visible(real))
-	if herr != nil && (strings.Contains(herr.Message, "\n") || !strings.Contains(herr.Message, `a:\nb/hs-verify-1`)) {
+	herr := limitErr(t, "a folder named a:\\nb", err, "SC015", "The replay could not fill its files: the temp folder's path holds a \":\": "+visible(real))
+	if herr != nil && (strings.Contains(herr.Message, "\n") || !strings.Contains(herr.Message, `a:\nb/scar-verify-1`)) {
 		t.Errorf("%q, want one line with the newline escaped", herr.Message)
 	}
 }
@@ -414,7 +414,7 @@ func TestLimitTempPathEscaped(t *testing.T) {
 // "<path> (deleted)", is refused and sets nothing.
 func TestLimitTempPathNamesTheFolder(t *testing.T) {
 	base := t.TempDir()
-	made, other := filepath.Join(base, "hs-verify-1"), filepath.Join(base, "other")
+	made, other := filepath.Join(base, "scar-verify-1"), filepath.Join(base, "other")
 	for _, d := range []string{made, other} {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -435,7 +435,7 @@ func TestLimitTempPathNamesTheFolder(t *testing.T) {
 		limitSeam(t, &fillKernelPath, func(*os.File) (string, error) { return c.path, nil })
 		fl := &fill{tmp: made}
 		err := checkTemp(fl, nil)
-		limitErr(t, c.how, err, "HS015", "The replay could not fill its files: the temp folder's real path cannot be read: "+c.reason)
+		limitErr(t, c.how, err, "SC015", "The replay could not fill its files: the temp folder's real path cannot be read: "+c.reason)
 		if fl.tmp != made || fl.dir != "" || !fl.until.IsZero() {
 			t.Errorf("%s: tmp %q, dir %q, until %v; want them unchanged", c.how, fl.tmp, fl.dir, fl.until)
 		}
@@ -446,7 +446,7 @@ func TestLimitTempPathNamesTheFolder(t *testing.T) {
 	}
 }
 
-// A ":" in the temp folder's real path is HS015 with its Fix, also when TMPDIR is a link to such
+// A ":" in the temp folder's real path is SC015 with its Fix, also when TMPDIR is a link to such
 // a folder, and the fill leaves nothing behind.
 func TestLimitTempPathColon(t *testing.T) {
 	f := newFixture(t)
@@ -466,10 +466,10 @@ func TestLimitTempPathColon(t *testing.T) {
 		t.Setenv("TMPDIR", tmpdir)
 		_, err := fillTree(dir, rev)
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS015" || herr.Exit != 1 ||
+		if !errors.As(err, &herr) || herr.Code != "SC015" || herr.Exit != 1 ||
 			!strings.HasPrefix(herr.Message, "The replay could not fill its files: the temp folder's path holds a \":\": ") ||
-			!strings.Contains(herr.Message, "/a:b/hs-verify-") || !slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder whose path has no \":\""}) {
-			t.Errorf("TMPDIR %s: %#v, want HS015 for the \":\"", tmpdir, err)
+			!strings.Contains(herr.Message, "/a:b/scar-verify-") || !slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder whose path has no \":\""}) {
+			t.Errorf("TMPDIR %s: %#v, want SC015 for the \":\"", tmpdir, err)
 		}
 		if left, err := os.ReadDir(colon); err != nil || len(left) > 0 {
 			t.Errorf("TMPDIR %s left %v (%v)", tmpdir, left, err)
@@ -525,13 +525,13 @@ func TestLimitStepDeadline(t *testing.T) {
 		t.Errorf("before the deadline: %v", err)
 	}
 	fl.until = time.Now().Add(-time.Second)
-	limitErr(t, "past the deadline", fillStep(fl), "HS015", timeErr)
+	limitErr(t, "past the deadline", fillStep(fl), "SC015", timeErr)
 	fl.until = time.Now().Add(time.Hour)
 	limitSeam(t, &fillStepSeam, func(f *fill) { f.until = time.Now().Add(-time.Second) })
-	limitErr(t, "a seam that ran past the deadline", fillStep(fl), "HS015", timeErr)
+	limitErr(t, "a seam that ran past the deadline", fillStep(fl), "SC015", timeErr)
 }
 
-// The deadline through its seam: the fill stops with HS015 and leaves nothing behind.
+// The deadline through its seam: the fill stops with SC015 and leaves nothing behind.
 func TestLimitDeadlineLeavesNothing(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -540,13 +540,13 @@ func TestLimitDeadlineLeavesNothing(t *testing.T) {
 	t.Setenv("TMPDIR", tmpdir)
 	limitSeam(t, &fillDeadline, 0)
 	_, err := fillTree(dir, f.git(dir, "rev-parse", "HEAD"))
-	limitErr(t, "a deadline of 0", err, "HS015", "The replay could not fill its files: filling the files took longer than 60 s")
+	limitErr(t, "a deadline of 0", err, "SC015", "The replay could not fill its files: filling the files took longer than 60 s")
 	if left, err := os.ReadDir(tmpdir); err != nil || len(left) > 0 {
 		t.Errorf("the timed-out fill left %v (%v)", left, err)
 	}
 }
 
-// Past until, a failed read is the fill's HS015, not the runner's HS002 about the repo; before
+// Past until, a failed read is the fill's SC015, not the runner's SC002 about the repo; before
 // it, the read's own error stays.
 func TestLimitBlobPastUntil(t *testing.T) {
 	soon := time.Now().Add(time.Hour)
@@ -559,7 +559,7 @@ func TestLimitBlobPastUntil(t *testing.T) {
 	past := time.Now().Add(-time.Second)
 	fl = &fill{tree: &objTree{blobs: map[string]string{"ok": strings.Repeat("a", 40)}, until: past}, until: past}
 	_, err = fl.blob("ok")
-	limitErr(t, "the reader's deadline past until", err, "HS015", "The replay could not fill its files: filling the files took longer than 60 s")
+	limitErr(t, "the reader's deadline past until", err, "SC015", "The replay could not fill its files: filling the files took longer than 60 s")
 }
 
 // --- a cancel stops the fill for good: the cancel flag sticks, so each case runs in a child ---
@@ -660,7 +660,7 @@ func limitChild(t *testing.T, mode string) {
 			fmt.Println("returned after the cancel:", r)
 		case <-time.After(2 * time.Second):
 		}
-		if ents, _ := filepath.Glob(filepath.Join(os.TempDir(), "hs-verify-*")); len(ents) > 0 {
+		if ents, _ := filepath.Glob(filepath.Join(os.TempDir(), "scar-verify-*")); len(ents) > 0 {
 			fmt.Println("a fill was made after the cancel:", ents)
 		}
 	case "temp": // a step of fillTree fails after the temp folder exists, the cancel in first
@@ -740,13 +740,13 @@ func TestLimitBatchErrorKeepsHowGitDied(t *testing.T) {
 	if !errors.As(err, &ee) || !diedOfCancel(ee.ProcessState) {
 		t.Errorf("the read's error %#v holds no exit by SIGINT", err)
 	}
-	limitErr(t, "the read", err, "HS002", "git stopped halfway through a file in this repo")
-	if got := replayErr(err); got.Code != "HS002" || got.Message != "git stopped halfway through a file in this repo" {
-		t.Errorf("replayErr: %#v, want the runner's HS002", got)
+	limitErr(t, "the read", err, "SC002", "git stopped halfway through a file in this repo")
+	if got := replayErr(err); got.Code != "SC002" || got.Message != "git stopped halfway through a file in this repo" {
+		t.Errorf("replayErr: %#v, want the runner's SC002", got)
 	}
 }
 
-// The SIGTERM hs sends git itself, past the output cap or for an out-of-step answer, is no cancel:
+// The SIGTERM scar sends git itself, past the output cap or for an out-of-step answer, is no cancel:
 // run then prints its error at once instead of waiting for a handler.
 func TestLimitOwnSIGTERMIsNoCancel(t *testing.T) {
 	t.Run("a call past the cap", func(t *testing.T) {
@@ -800,7 +800,7 @@ func TestLimitOwnSIGTERMIsNoCancel(t *testing.T) {
 // signal handler's 130: fillStep (also past the deadline), a blob read that fails (also past the
 // deadline), and fillTree before and after the temp folder exists, which is then gone.
 func TestLimitCancelStopsTheFill(t *testing.T) {
-	if mode := os.Getenv("HS_LIMIT_CHILD"); mode != "" {
+	if mode := os.Getenv("SCAR_LIMIT_CHILD"); mode != "" {
 		limitChild(t, mode)
 		return
 	}
@@ -811,7 +811,7 @@ func TestLimitCancelStopsTheFill(t *testing.T) {
 	for _, mode := range []string{"late", "blob", "tree", "temp"} {
 		t.Run(mode, func(t *testing.T) {
 			cmd := exec.Command(exe, "-test.run=^TestLimitCancelStopsTheFill$")
-			cmd.Env = append(os.Environ(), "HS_LIMIT_CHILD="+mode, "TMPDIR="+t.TempDir())
+			cmd.Env = append(os.Environ(), "SCAR_LIMIT_CHILD="+mode, "TMPDIR="+t.TempDir())
 			var out strings.Builder
 			cmd.Stdout, cmd.Stderr = &out, &out
 			if err := cmd.Start(); err != nil {
@@ -851,14 +851,14 @@ func TestLimitRelativeTMPDIRWithoutAWorkingFolder(t *testing.T) {
 	limitRoomyDisk(t)
 	_, err := checkLimits(limitFiles(1, 1), &fillSkips{})
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS015" || !strings.HasPrefix(herr.Message, "The replay could not fill its files: the temp folder cannot be found: ") ||
+	if !errors.As(err, &herr) || herr.Code != "SC015" || !strings.HasPrefix(herr.Message, "The replay could not fill its files: the temp folder cannot be found: ") ||
 		!slices.Equal(herr.Fix, []string{"Set TMPDIR to an absolute path"}) {
-		t.Errorf("a relative TMPDIR with the working folder gone: %#v, want HS015 asking for an absolute TMPDIR", err)
+		t.Errorf("a relative TMPDIR with the working folder gone: %#v, want SC015 asking for an absolute TMPDIR", err)
 	}
 }
 
 // A blob git finds damaged (a bad checksum in its loose object or in a pack, or a loose object cut
-// short) is HS012 naming the object, through the fill and through a grep check's reader, never HS002 about the repo.
+// short) is SC012 naming the object, through the fill and through a grep check's reader, never SC002 about the repo.
 func TestLimitDamagedObjectIsMissing(t *testing.T) {
 	for _, how := range []string{"loose", "packed", "cut"} {
 		t.Run(how, func(t *testing.T) {
@@ -921,7 +921,7 @@ func TestLimitDamagedObjectIsMissing(t *testing.T) {
 			}
 			msg := "A file of this commit is not in this clone: a damaged git object " + obj
 			_, err = fillTree(dir, rev)
-			limitErr(t, "the fill", err, "HS012", msg)
+			limitErr(t, "the fill", err, "SC012", msg)
 			if left, err := os.ReadDir(os.TempDir()); err != nil || len(left) > 0 {
 				t.Errorf("the fill left %v (%v)", left, err)
 			}
@@ -931,25 +931,25 @@ func TestLimitDamagedObjectIsMissing(t *testing.T) {
 			}
 			defer tree.Close()
 			_, err = tree.Read("a.txt")
-			limitErr(t, "a grep check's read", err, "HS012", msg)
+			limitErr(t, "a grep check's read", err, "SC012", msg)
 		})
 	}
 }
 
 // git out of memory (inflate's or malloc's) is about this machine, not a damaged object: the batch
-// reader's failure is HS015 "git failed", whatever else git printed. Each of git's words for a
-// damaged object alone is HS012, and a stop with none of them stays HS002.
+// reader's failure is SC015 "git failed", whatever else git printed. Each of git's words for a
+// damaged object alone is SC012, and a stop with none of them stays SC002.
 func TestLimitGitOutOfMemoryIsNotDamage(t *testing.T) {
 	obj := strings.Repeat("a", 40)
 	gitFailed := fillMachine("git failed: ", "").Message
 	for _, c := range []struct{ stderr, code string }{
-		{"fatal: inflate: out of memory", "HS015"},
-		{"fatal: Out of memory, malloc failed (tried to allocate 5 bytes)", "HS015"},
-		{"error: inflate: out of memory (no message)\nfatal: unable to stream " + obj + " to stdout", "HS015"},
-		{"error: inflate: data stream error (incorrect data check)", "HS012"},
-		{"fatal: loose object " + obj + " (stored in x) is corrupt", "HS012"},
-		{"fatal: unable to stream " + obj + " to stdout", "HS012"},
-		{"fatal: something else", "HS002"},
+		{"fatal: inflate: out of memory", "SC015"},
+		{"fatal: Out of memory, malloc failed (tried to allocate 5 bytes)", "SC015"},
+		{"error: inflate: out of memory (no message)\nfatal: unable to stream " + obj + " to stdout", "SC015"},
+		{"error: inflate: data stream error (incorrect data check)", "SC012"},
+		{"fatal: loose object " + obj + " (stored in x) is corrupt", "SC012"},
+		{"fatal: unable to stream " + obj + " to stdout", "SC012"},
+		{"fatal: something else", "SC002"},
 	} {
 		useGitCandidates(t, fakeGit(t, "read obj; echo \"$obj blob 5\"; echo '"+c.stderr+"' >&2; exit 128\n"))
 		b, err := startGitBatchUntil(fakeRepo(t), time.Time{})
@@ -959,7 +959,7 @@ func TestLimitGitOutOfMemoryIsNotDamage(t *testing.T) {
 		_, err = b.read(obj)
 		b.close()
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != c.code || c.code == "HS015" && (!strings.HasPrefix(herr.Message, gitFailed) ||
+		if !errors.As(err, &herr) || herr.Code != c.code || c.code == "SC015" && (!strings.HasPrefix(herr.Message, gitFailed) ||
 			!strings.Contains(strings.ToLower(herr.Message), "out of memory") || herr.Why != replayErr(errors.New("x")).Why) {
 			t.Errorf("git that printed %q: %#v, want %s", c.stderr, err, c.code)
 		}
@@ -971,7 +971,7 @@ func TestLimitFillSweepsFirst(t *testing.T) {
 	tmpdir := t.TempDir()
 	t.Setenv("TMPDIR", tmpdir)
 	limitSeam(t, &fillAge, 0)
-	old := filepath.Join(tmpdir, "hs-verify-x")
+	old := filepath.Join(tmpdir, "scar-verify-x")
 	putFile(t, filepath.Join(old, "wt", "f"), "f\n")
 	fx := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -1019,7 +1019,7 @@ func TestLimitFillMarksItsWrites(t *testing.T) {
 	}
 }
 
-// A temp folder inside a repository is HS015 naming the entry that marks it, with its Fix, whatever
+// A temp folder inside a repository is SC015 naming the entry that marks it, with its Fix, whatever
 // marks the repo: a .git folder or file, a .hg, a bare layout's HEAD, in TMPDIR itself or above it,
 // also through a link to such a folder; the walk goes by the kernel's path. Without the mark, the same path passes.
 func TestLimitTempOutsideAnyRepository(t *testing.T) {
@@ -1082,7 +1082,7 @@ func TestLimitTempOutsideAnyRepository(t *testing.T) {
 				t.Fatal(rerr)
 			}
 			entry := filepath.Join(real, strings.TrimSuffix(c.marks[0], "/"))
-			herr := limitErr(t, c.how, err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(entry))
+			herr := limitErr(t, c.how, err, "SC015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(entry))
 			if herr != nil && !slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder outside any repository"}) {
 				t.Errorf("%s: Fix %q", c.how, herr.Fix)
 			}
@@ -1136,10 +1136,10 @@ func TestLimitTempUnderARepositoryAtRoot(t *testing.T) {
 			})
 			err = checkTemp(f, nil)
 			if mark == "parent" {
-				limitErr(t, "a repository just above TMPDIR", err, "HS015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(filepath.Join(real, ".git")))
+				limitErr(t, "a repository just above TMPDIR", err, "SC015", "The replay could not fill its files: the temp folder is inside a repository: "+visible(filepath.Join(real, ".git")))
 				return
 			}
-			herr := limitErr(t, "a repository at /", err, "HS015", "The replay could not fill its files: the root folder is a repository: /"+mark)
+			herr := limitErr(t, "a repository at /", err, "SC015", "The replay could not fill its files: the root folder is a repository: /"+mark)
 			if herr != nil && !slices.Equal(herr.Fix, []string{"Replays cannot run on this machine until that entry is gone"}) {
 				t.Errorf("a repository at /: Fix %q", herr.Fix)
 			}

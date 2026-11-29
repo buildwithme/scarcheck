@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// layerRepo is a repo with a minimal .git, docs/a.md and an empty .hindsight/state, under a folder of its own.
+// layerRepo is a repo with a minimal .git, docs/a.md and an empty .scarline/state, under a folder of its own.
 func layerRepo(t *testing.T) (string, *repoDir) {
 	t.Helper()
 	root := layerRoot(t)
@@ -31,7 +31,7 @@ func layerRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 	root := filepath.Join(base, "repo")
-	for _, d := range []string{".git/objects", ".git/refs", ".git/hooks", ".hindsight/state"} {
+	for _, d := range []string{".git/objects", ".git/refs", ".git/hooks", ".scarline/state"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func TestRepoFileReader(t *testing.T) {
 	symlink(t, "../"+filepath.Base(root)+"/ok.txt", in("back"))
 	symlink(t, "ok.txt", in("lnk-ok"))
 	symlink(t, "docs", in("ldocs"))
-	symlink(t, "../docs", in(".hindsight/lessons"))
+	symlink(t, "../docs", in(".scarline/lessons"))
 	symlink(t, ".git/config", in("g"))
 	symlink(t, ".git/hooks", in("lnk"))
 	symlink(t, "lnk/../config", in("CLAUDE.md"))
@@ -147,8 +147,8 @@ func TestRepoFileReader(t *testing.T) {
 	os.Mkdir(in(longDir), 0o755)
 	symlink(t, linkTarget("ok.txt", readlinkSize-1), in("long"))
 	symlink(t, linkTarget("ok.txt", readlinkSize-2), in("long-ok"))
-	symlink(t, ".hindsight/config.toml", in("hl"))
-	putFile(t, in(".hindsight/config.toml"), "version = 1\n")
+	symlink(t, ".scarline/config.toml", in("hl"))
+	putFile(t, in(".scarline/config.toml"), "version = 1\n")
 	for i := 0; i < 41; i++ {
 		target := "c" + strconv.Itoa(i+1)
 		if i == 40 {
@@ -191,7 +191,7 @@ func TestRepoFileReader(t *testing.T) {
 		{"an 8 GB sparse file", "big", inRepoLinks, reasonOver(mb)},
 		{"noLinks, a link at the last part", "lnk-ok", noLinks, reasonLink},
 		{"noLinks, a link at a folder part", "ldocs/a.md", noLinks, reasonLink},
-		{"noLinks, a link under .hindsight", ".hindsight/lessons/a.md", noLinks, reasonHSLink},
+		{"noLinks, a link under .scarline", ".scarline/lessons/a.md", noLinks, reasonHSLink},
 		{"a link into .git", "g", inRepoLinks, reasonGit},
 		{"lnk/../config with lnk -> .git/hooks", "CLAUDE.md", inRepoLinks, reasonGit},
 		{"a real sub/.GIT/x by a link", "s", inRepoLinks, reasonGit},
@@ -201,8 +201,8 @@ func TestRepoFileReader(t *testing.T) {
 		{"over 4096 steps", "st1", inRepoLinks, reasonTooMany},
 		{"1025 parts", strings.Repeat("a/", 1024) + "a", noLinks, reasonTooMany},
 		{"over 1024 parts through links", "p1", inRepoLinks, reasonTooMany},
-		{"inRepoLinks into .hindsight", "hl", inRepoLinks, reasonHS},
-		{"inRepoLinks at .hindsight itself", ".hindsight/config.toml", inRepoLinks, reasonHS},
+		{"inRepoLinks into .scarline", "hl", inRepoLinks, reasonHS},
+		{"inRepoLinks at .scarline itself", ".scarline/config.toml", inRepoLinks, reasonHS},
 		{"a part like .git in rel", ".git/config", noLinks, reasonGit},
 		{"a .. in rel", "docs/../ok.txt", noLinks, reasonOpen(syscall.EINVAL)},
 		{"a NUL in rel", "ok\x00.txt", noLinks, reasonOpen(syscall.EINVAL)},
@@ -238,9 +238,9 @@ func TestRepoFileReader(t *testing.T) {
 	}
 	_, noLimit := d.readIn("ok.txt", -1, noLinks)
 	wantRefused(t, "a read with no limit", noLimit, reasonOpen(syscall.EINVAL))
-	// A check skips .hindsight without a count: missing, not refused, also by a link from the top or below.
-	symlink(t, "../.hindsight/config.toml", in("docs/hl"))
-	for _, rel := range []string{".hindsight/config.toml", "hl", "docs/hl"} {
+	// A check skips .scarline without a count: missing, not refused, also by a link from the top or below.
+	symlink(t, "../.scarline/config.toml", in("docs/hl"))
+	for _, rel := range []string{".scarline/config.toml", "hl", "docs/hl"} {
 		if _, err := d.readIn(rel, mb, checkRead); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("checkRead %s: %v, want fs.ErrNotExist", rel, err)
 		}
@@ -331,25 +331,25 @@ func TestRepoFileReader(t *testing.T) {
 	}
 }
 
-// A disk that folds ſ into s (APFS that ignores letter case) finds .hindſight as .hindsight: judged by identity, it is refused.
-func TestRepoFileHindsightByIdentity(t *testing.T) {
+// A disk that folds ſ into s (APFS that ignores letter case) finds .ſcarline as .scarline: judged by identity, it is refused.
+func TestRepoFileScarlineByIdentity(t *testing.T) {
 	root, d := layerRepo(t)
 	in := func(p string) string { return filepath.Join(root, p) }
-	putFile(t, in(".hindsight/config.toml"), "version = 1\n")
-	symlink(t, ".hindſight/config.toml", in("CLAUDE.md"))
-	if _, err := os.Stat(in(".hindſight")); err != nil {
-		t.Skip("this disk does not fold ſ into s, so .hindſight is another folder here")
+	putFile(t, in(".scarline/config.toml"), "version = 1\n")
+	symlink(t, ".ſcarline/config.toml", in("CLAUDE.md"))
+	if _, err := os.Stat(in(".ſcarline")); err != nil {
+		t.Skip("this disk does not fold ſ into s, so .ſcarline is another folder here")
 	}
 	_, err := d.readIn("CLAUDE.md", 1<<20, inRepoLinks)
-	wantRefused(t, "CLAUDE.md -> .hindſight/config.toml", err, reasonHS)
+	wantRefused(t, "CLAUDE.md -> .ſcarline/config.toml", err, reasonHS)
 	err = d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks)
-	wantRefused(t, "a write to CLAUDE.md -> .hindſight/config.toml", err, reasonHS)
-	if b, _ := os.ReadFile(in(".hindsight/config.toml")); string(b) != "version = 1\n" {
+	wantRefused(t, "a write to CLAUDE.md -> .ſcarline/config.toml", err, reasonHS)
+	if b, _ := os.ReadFile(in(".scarline/config.toml")); string(b) != "version = 1\n" {
 		t.Errorf("config.toml: %q", b)
 	}
 }
 
-// Folders are judged by identity, whatever their name: a walk that enters the git folder or .hindsight by another name is refused.
+// Folders are judged by identity, whatever their name: a walk that enters the git folder or .scarline by another name is refused.
 func TestRepoFileFoldersByIdentity(t *testing.T) {
 	root, d := layerRepo(t)
 	putFile(t, filepath.Join(root, "ok.txt"), "ok\n")
@@ -378,20 +378,20 @@ func TestRepoFileFoldersByIdentity(t *testing.T) {
 	_, err = as(func(t *repoTop) { t.dotGit = ok }).readIn("ok.txt", 1<<20, noLinks)
 	wantRefused(t, "ok.txt as the top's .git file", err, reasonGit)
 	_, err = as(func(t *repoTop) { t.hs, t.hasHS = docs, true }).readIn("docs/a.md", 1<<20, inRepoLinks)
-	wantRefused(t, "docs as .hindsight", err, reasonHS)
+	wantRefused(t, "docs as .scarline", err, reasonHS)
 	if _, err := as(func(t *repoTop) { t.hs, t.hasHS = docs, true }).readIn("docs/a.md", 1<<20, noLinks); err != nil {
-		t.Errorf("noLinks reads in .hindsight: %v", err)
+		t.Errorf("noLinks reads in .scarline: %v", err)
 	}
 	// The same folders as the last name, not entered: a stat or a key of the folder itself.
 	_, err = as(func(t *repoTop) { t.git = docs }).statIn("docs", noLinks)
 	wantRefused(t, "statIn of docs as the git folder", err, reasonGit)
 	_, err = as(func(t *repoTop) { t.common = docs }).resolveIn("docs", inRepoLinks)
 	wantRefused(t, "resolveIn of docs as the common folder", err, reasonGit)
-	symlink(t, ".hindsight", filepath.Join(root, "x"))
+	symlink(t, ".scarline", filepath.Join(root, "x"))
 	_, err = d.statIn("x", inRepoLinks)
-	wantRefused(t, "statIn of x -> .hindsight", err, reasonHS)
+	wantRefused(t, "statIn of x -> .scarline", err, reasonHS)
 	_, err = d.resolveIn("x", inRepoLinks)
-	wantRefused(t, "resolveIn of x -> .hindsight", err, reasonHS)
+	wantRefused(t, "resolveIn of x -> .scarline", err, reasonHS)
 	if fi, err := d.statIn("docs", noLinks); err != nil || !fi.IsDir() {
 		t.Errorf("positive control: statIn of docs: %v, %v", fi, err)
 	}
@@ -483,23 +483,23 @@ func TestRepoFileWriter(t *testing.T) {
 	}
 
 	// noLinks: a link at the last part or at a folder part is refused, and its target keeps its bytes.
-	os.RemoveAll(in(".hindsight/state"))
-	symlink(t, "../docs", in(".hindsight/state"))
-	err := d.writeIn(".hindsight/state/s.json", []byte("x"), 0o600, noLinks)
+	os.RemoveAll(in(".scarline/state"))
+	symlink(t, "../docs", in(".scarline/state"))
+	err := d.writeIn(".scarline/state/s.json", []byte("x"), 0o600, noLinks)
 	wantRefused(t, "state -> ../docs", err, reasonHSLink)
-	err = d.appendIn(".hindsight/state/events.jsonl", []byte("x\n"))
+	err = d.appendIn(".scarline/state/events.jsonl", []byte("x\n"))
 	wantRefused(t, "an append under state -> ../docs", err, reasonHSLink)
 	docs("state -> ../docs")
-	control(".hindsight/state/s.json", "docs/s.json")
-	os.Remove(in(".hindsight/state"))
-	os.MkdirAll(in(".hindsight/state"), 0o700)
-	symlink(t, "../../docs", in(".hindsight/state/sessions"))
-	err = d.writeIn(".hindsight/state/sessions/s.json", []byte("x"), 0o600, noLinks)
+	control(".scarline/state/s.json", "docs/s.json")
+	os.Remove(in(".scarline/state"))
+	os.MkdirAll(in(".scarline/state"), 0o700)
+	symlink(t, "../../docs", in(".scarline/state/sessions"))
+	err = d.writeIn(".scarline/state/sessions/s.json", []byte("x"), 0o600, noLinks)
 	wantRefused(t, "state/sessions -> ../../docs", err, reasonHSLink)
 	docs("state/sessions -> ../../docs")
-	control(".hindsight/state/sessions/s.json", "docs/s.json")
-	symlink(t, "../../docs/a.md", in(".hindsight/state/x.json"))
-	err = d.writeIn(".hindsight/state/x.json", []byte("x"), 0o600, noLinks)
+	control(".scarline/state/sessions/s.json", "docs/s.json")
+	symlink(t, "../../docs/a.md", in(".scarline/state/x.json"))
+	err = d.writeIn(".scarline/state/x.json", []byte("x"), 0o600, noLinks)
 	wantRefused(t, "state/x.json -> ../../docs/a.md", err, reasonHSLink)
 	docs("state/x.json -> ../../docs/a.md")
 
@@ -520,18 +520,18 @@ func TestRepoFileWriter(t *testing.T) {
 	for _, c := range []struct{ name, target, reason string }{
 		{"g1", ".git/config", reasonGit},
 		{"g2", "x/.git", reasonGit},
-		{"g3", ".hindsight/config.toml", reasonHS},
+		{"g3", ".scarline/config.toml", reasonHS},
 		{"g4", "../outside.txt", reasonLeaves},
 	} {
 		symlink(t, c.target, in(c.name))
 		err := d.writeIn(c.name, []byte("x"), 0o644, inRepoLinks)
 		wantRefused(t, c.name+" -> "+c.target, err, c.reason)
 	}
-	if read(".git/config") != "[core]\n" || fileExists(in("x/.git")) || fileExists(in(".hindsight/config.toml")) || fileExists(filepath.Join(filepath.Dir(root), "outside.txt")) {
+	if read(".git/config") != "[core]\n" || fileExists(in("x/.git")) || fileExists(in(".scarline/config.toml")) || fileExists(filepath.Join(filepath.Dir(root), "outside.txt")) {
 		t.Error("a refused write changed its target")
 	}
 	control("g2", "x/.git")
-	control("g3", ".hindsight/config.toml")
+	control("g3", ".scarline/config.toml")
 	control("g4", "../outside.txt")
 	// A FIFO at the name: nothing is written, nothing waits.
 	mkfifo(t, in("fifo"))
@@ -585,7 +585,7 @@ func TestRepoFileWriter(t *testing.T) {
 	if read(".git/config") != "[core]\n\tbare = false\n" {
 		t.Error("the fixture's g1 does not lead to .git/config")
 	}
-	os.WriteFile(in(".hindsight/state/x.json"), []byte("docs\n"), 0o644)
+	os.WriteFile(in(".scarline/state/x.json"), []byte("docs\n"), 0o644)
 	if read("docs/a.md") != "docs\n" {
 		t.Error("the fixture's state/x.json does not lead to docs/a.md")
 	}
@@ -644,20 +644,20 @@ func TestRepoFileWriterSwaps(t *testing.T) {
 func TestRepoFileAppends(t *testing.T) {
 	root, d := layerRepo(t)
 	in := func(p string) string { return filepath.Join(root, p) }
-	os.RemoveAll(in(".hindsight/state"))
-	if err := d.appendIn(".hindsight/state/sessions/s.files.jsonl", []byte("a\n")); err != nil {
+	os.RemoveAll(in(".scarline/state"))
+	if err := d.appendIn(".scarline/state/sessions/s.files.jsonl", []byte("a\n")); err != nil {
 		t.Fatal(err)
 	}
-	for p, want := range map[string]os.FileMode{".hindsight/state": 0o700, ".hindsight/state/sessions": 0o700, ".hindsight/state/sessions/s.files.jsonl": 0o600, ".hindsight/state/.gitignore": 0o600} {
+	for p, want := range map[string]os.FileMode{".scarline/state": 0o700, ".scarline/state/sessions": 0o700, ".scarline/state/sessions/s.files.jsonl": 0o600, ".scarline/state/.gitignore": 0o600} {
 		if fi, err := os.Lstat(in(p)); err != nil || fi.Mode().Perm() != want {
 			t.Errorf("%s: %v, want %v", p, err, want)
 		}
 	}
-	if b, _ := os.ReadFile(in(".hindsight/state/.gitignore")); string(b) != stateIgnoreText {
+	if b, _ := os.ReadFile(in(".scarline/state/.gitignore")); string(b) != stateIgnoreText {
 		t.Errorf("state/.gitignore: %q", b)
 	}
-	d.appendIn(".hindsight/state/sessions/s.files.jsonl", []byte("b\n"))
-	if b, _ := os.ReadFile(in(".hindsight/state/sessions/s.files.jsonl")); string(b) != "a\nb\n" {
+	d.appendIn(".scarline/state/sessions/s.files.jsonl", []byte("b\n"))
+	if b, _ := os.ReadFile(in(".scarline/state/sessions/s.files.jsonl")); string(b) != "a\nb\n" {
 		t.Errorf("two appends: %q", b)
 	}
 
@@ -665,34 +665,34 @@ func TestRepoFileAppends(t *testing.T) {
 	tries := 0
 	repoFileSeam = func(string) {
 		tries++
-		os.Symlink("../../docs/a.md", in(".hindsight/state/events.jsonl"))
+		os.Symlink("../../docs/a.md", in(".scarline/state/events.jsonl"))
 	}
-	err := d.appendIn(".hindsight/state/events.jsonl", []byte("x\n"))
+	err := d.appendIn(".scarline/state/events.jsonl", []byte("x\n"))
 	repoFileSeam = nil
 	wantRefused(t, "a link planted before the create", err, reasonHSLink)
 	if b, _ := os.ReadFile(in("docs/a.md")); string(b) != "docs\n" || tries != 1 {
 		t.Errorf("docs/a.md is %q after %d creates", b, tries)
 	}
-	os.Remove(in(".hindsight/state/events.jsonl"))
+	os.Remove(in(".scarline/state/events.jsonl"))
 
 	// A hard-linked state file is refused: an append writes through every name.
-	if err := os.Link(in("docs/a.md"), in(".hindsight/state/trusted.jsonl")); err != nil {
+	if err := os.Link(in("docs/a.md"), in(".scarline/state/trusted.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, "a hard-linked state file", d.appendIn(".hindsight/state/trusted.jsonl", []byte("x\n")), reasonHardLink)
-	err = d.withLog(".hindsight/state/trusted.jsonl", func(io.Reader, func([]byte) error) error { t.Error("fn ran"); return nil })
+	wantRefused(t, "a hard-linked state file", d.appendIn(".scarline/state/trusted.jsonl", []byte("x\n")), reasonHardLink)
+	err = d.withLog(".scarline/state/trusted.jsonl", func(io.Reader, func([]byte) error) error { t.Error("fn ran"); return nil })
 	wantRefused(t, "a hard-linked allowance log", err, reasonHardLink)
 	if b, _ := os.ReadFile(in("docs/a.md")); string(b) != "docs\n" {
 		t.Errorf("docs/a.md is %q", b)
 	}
-	mkfifo(t, in(".hindsight/state/hooks.jsonl"))
+	mkfifo(t, in(".scarline/state/hooks.jsonl"))
 	quick(t, "an append to a FIFO", func() {
-		wantRefused(t, "an append to a FIFO", d.appendIn(".hindsight/state/hooks.jsonl", []byte("x\n")), reasonNotRegular)
+		wantRefused(t, "an append to a FIFO", d.appendIn(".scarline/state/hooks.jsonl", []byte("x\n")), reasonNotRegular)
 	})
 	wantRefused(t, "an append outside state", d.appendIn("docs/a.md", []byte("x\n")), reasonOpen(syscall.EINVAL))
 
 	// Positive controls: a path append through the hard link and the link lands in docs/a.md.
-	f, _ := os.OpenFile(in(".hindsight/state/trusted.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+	f, _ := os.OpenFile(in(".scarline/state/trusted.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
 	f.Write([]byte("more\n"))
 	f.Close()
 	if b, _ := os.ReadFile(in("docs/a.md")); string(b) != "docs\nmore\n" {
@@ -703,11 +703,11 @@ func TestRepoFileAppends(t *testing.T) {
 // Check 6, the unit part: the lock never waits, and fn reads the file that was locked, never one opened again by path.
 func TestRepoFileAllowanceLog(t *testing.T) {
 	root, d := layerRepo(t)
-	log := filepath.Join(root, ".hindsight", "state", "allowances.jsonl")
+	log := filepath.Join(root, ".scarline", "state", "allowances.jsonl")
 	putFile(t, log, "old\n")
 	os.Chmod(log, 0o600)
 	var got string
-	err := d.withLog(".hindsight/state/allowances.jsonl", func(records io.Reader, add func([]byte) error) error {
+	err := d.withLog(".scarline/state/allowances.jsonl", func(records io.Reader, add func([]byte) error) error {
 		putFile(t, log+".new", "new\n")
 		if err := os.Rename(log+".new", log); err != nil {
 			t.Fatal(err)
@@ -735,7 +735,7 @@ func TestRepoFileAllowanceLog(t *testing.T) {
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
-		done <- d.withLog(".hindsight/state/allowances.jsonl", func(io.Reader, func([]byte) error) error {
+		done <- d.withLog(".scarline/state/allowances.jsonl", func(io.Reader, func([]byte) error) error {
 			t.Error("fn ran without the lock")
 			return nil
 		})
@@ -768,7 +768,7 @@ func TestRepoFileAllowanceLog(t *testing.T) {
 	got = ""
 	done = make(chan error, 1)
 	go func() {
-		done <- d.withLog(".hindsight/state/allowances.jsonl", func(records io.Reader, _ func([]byte) error) error {
+		done <- d.withLog(".scarline/state/allowances.jsonl", func(records io.Reader, _ func([]byte) error) error {
 			b, _ := io.ReadAll(records)
 			got = string(b)
 			return nil
@@ -786,7 +786,7 @@ func TestRepoFileAllowanceLog(t *testing.T) {
 // No file the layer opens reaches a process started later: every open has O_CLOEXEC.
 func TestRepoFileCloseOnExec(t *testing.T) {
 	root, d := layerRepo(t)
-	log := filepath.Join(root, ".hindsight", "state", "allowances.jsonl")
+	log := filepath.Join(root, ".scarline", "state", "allowances.jsonl")
 	putFile(t, log, "")
 	os.Chmod(log, 0o600)
 	var want syscall.Stat_t
@@ -794,7 +794,7 @@ func TestRepoFileCloseOnExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := false
-	d.withLog(".hindsight/state/allowances.jsonl", func(io.Reader, func([]byte) error) error {
+	d.withLog(".scarline/state/allowances.jsonl", func(io.Reader, func([]byte) error) error {
 		for fd := 3; fd < 4096; fd++ {
 			var st syscall.Stat_t
 			if syscall.Fstat(fd, &st) != nil || st.Dev != want.Dev || st.Ino != want.Ino {
@@ -818,9 +818,9 @@ func TestRepoFileCalls(t *testing.T) {
 	in := func(p string) string { return filepath.Join(root, p) }
 	putFile(t, in("cfg/claude/settings.json"), "{}\n")
 	symlink(t, "cfg/claude", in(".claude"))
-	putFile(t, in(".hindsight/lessons/L-2.md"), "two\n")
-	putFile(t, in(".hindsight/lessons/L-1.md"), "one\n")
-	symlink(t, "../../docs/a.md", in(".hindsight/lessons/L-3.md"))
+	putFile(t, in(".scarline/lessons/L-2.md"), "two\n")
+	putFile(t, in(".scarline/lessons/L-1.md"), "one\n")
+	symlink(t, "../../docs/a.md", in(".scarline/lessons/L-3.md"))
 
 	// statIn tells missing and refused apart; a folder is a folder.
 	if fi, err := d.statIn(".claude/settings.json", inRepoLinks); err != nil || fi.Name() != "settings.json" || !fi.Mode().IsRegular() || fi.Size() != 3 {
@@ -836,7 +836,7 @@ func TestRepoFileCalls(t *testing.T) {
 	}
 
 	// listIn: entries by name, each as fstatat shows it, a link itself; a FIFO in place of the folder is refused.
-	ents, err := d.listIn(".hindsight/lessons", noLinks)
+	ents, err := d.listIn(".scarline/lessons", noLinks)
 	var names []string
 	for _, e := range ents {
 		names = append(names, e.Name())
@@ -862,9 +862,9 @@ func TestRepoFileCalls(t *testing.T) {
 	}
 
 	// openIn stops at the size at the open, so lines appended later are not read; a file over its limit is refused.
-	state := in(".hindsight/state/events.jsonl")
+	state := in(".scarline/state/events.jsonl")
 	putFile(t, state, "1\n")
-	r, err := d.openIn(".hindsight/state/events.jsonl", 64<<20)
+	r, err := d.openIn(".scarline/state/events.jsonl", 64<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,14 +875,14 @@ func TestRepoFileCalls(t *testing.T) {
 		t.Errorf("openIn read %q, want only the line there at the open", b)
 	}
 	r.Close()
-	_, err = d.openIn(".hindsight/state/events.jsonl", 3)
+	_, err = d.openIn(".scarline/state/events.jsonl", 3)
 	wantRefused(t, "openIn over its limit", err, reasonOver(3))
 
 	// removeIn: the file the links lead to under inRepoLinks, a link itself under noLinks, never a folder.
 	if err := d.removeIn(".claude/settings.json", inRepoLinks); err != nil || fileExists(in("cfg/claude/settings.json")) {
 		t.Errorf("removeIn through .claude: %v", err)
 	}
-	if err := d.removeIn(".hindsight/lessons/L-3.md", noLinks); err != nil || isLink(in(".hindsight/lessons/L-3.md")) || !fileExists(in("docs/a.md")) {
+	if err := d.removeIn(".scarline/lessons/L-3.md", noLinks); err != nil || isLink(in(".scarline/lessons/L-3.md")) || !fileExists(in("docs/a.md")) {
 		t.Errorf("removeIn of a link under noLinks: %v", err)
 	}
 	if err := d.removeIn("docs", noLinks); !errors.Is(err, syscall.EISDIR) || !fileExists(in("docs")) {
@@ -890,14 +890,14 @@ func TestRepoFileCalls(t *testing.T) {
 	}
 
 	// renameIn renames inside one folder, never through a link; mkdirIn makes the folders.
-	if err := d.renameIn(".hindsight/lessons", "L-1.md", "L-9.md"); err != nil || !fileExists(in(".hindsight/lessons/L-9.md")) {
+	if err := d.renameIn(".scarline/lessons", "L-1.md", "L-9.md"); err != nil || !fileExists(in(".scarline/lessons/L-9.md")) {
 		t.Errorf("renameIn: %v", err)
 	}
 	wantRefused(t, "renameIn through a link", d.renameIn(".claude", "a", "b"), reasonLink)
-	if err := d.mkdirIn(".hindsight/state/hook-backups", 0o700); err != nil {
+	if err := d.mkdirIn(".scarline/state/hook-backups", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Lstat(in(".hindsight/state/hook-backups")); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+	if fi, err := os.Lstat(in(".scarline/state/hook-backups")); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 		t.Errorf("mkdirIn: %v, %v", fi, err)
 	}
 	wantRefused(t, "mkdirIn through a link", d.mkdirIn(".claude/x", 0o755), reasonLink)
@@ -908,16 +908,16 @@ func TestRepoFileMemoryStop(t *testing.T) {
 	root, d := layerRepo(t)
 	in := func(p string) string { return filepath.Join(root, p) }
 	putFile(t, in("f"), "x")
-	putFile(t, in(".hindsight/state/events.jsonl"), "")
-	os.Chmod(in(".hindsight/state/events.jsonl"), 0o600)
+	putFile(t, in(".scarline/state/events.jsonl"), "")
+	os.Chmod(in(".scarline/state/events.jsonl"), 0o600)
 	h := hooksDir{dir: in(".git/hooks"), parts: []string{".git", "hooks"}}
 	gitMemoryErr(nil)
 	t.Cleanup(func() { takeMemoryHit() })
 	for name, call := range map[string]func() error{
 		"writeIn":  func() error { return d.writeIn("g", []byte("x"), 0o644, noLinks) },
-		"appendIn": func() error { return d.appendIn(".hindsight/state/events.jsonl", []byte("x\n")) },
+		"appendIn": func() error { return d.appendIn(".scarline/state/events.jsonl", []byte("x\n")) },
 		"withLog": func() error {
-			return d.withLog(".hindsight/state/a.jsonl", func(io.Reader, func([]byte) error) error { return nil })
+			return d.withLog(".scarline/state/a.jsonl", func(io.Reader, func([]byte) error) error { return nil })
 		},
 		"removeIn":     func() error { return d.removeIn("f", noLinks) },
 		"renameIn":     func() error { return d.renameIn("docs", "a.md", "b.md") },
@@ -930,10 +930,10 @@ func TestRepoFileMemoryStop(t *testing.T) {
 			t.Errorf("%s after a memory stop: %v", name, err)
 		}
 	}
-	if fileExists(in("g")) || !fileExists(in("f")) || fileExists(in("m")) || fileExists(in(".git/hooks/pre-commit")) || !fileExists(in("docs/a.md")) || fileExists(in(".hindsight/state/a.jsonl")) {
+	if fileExists(in("g")) || !fileExists(in("f")) || fileExists(in("m")) || fileExists(in(".git/hooks/pre-commit")) || !fileExists(in("docs/a.md")) || fileExists(in(".scarline/state/a.jsonl")) {
 		t.Error("a file changed after a memory stop")
 	}
-	if b, _ := os.ReadFile(in(".hindsight/state/events.jsonl")); len(b) != 0 {
+	if b, _ := os.ReadFile(in(".scarline/state/events.jsonl")); len(b) != 0 {
 		t.Errorf("events.jsonl: %q", b)
 	}
 }
@@ -949,10 +949,10 @@ func TestRepoFileHooksWalk(t *testing.T) {
 	if err != nil || h.common || h.global || strings.Join(h.parts, "/") != ".git/hooks" {
 		t.Fatalf("hooksDirOf: %+v, %v", h, err)
 	}
-	putFile(t, in("scripts/pc"), "hs check --staged\n")
+	putFile(t, in("scripts/pc"), "scar check --staged\n")
 	os.Remove(in(".git/hooks/pre-commit"))
 	symlink(t, "../../scripts/pc", in(".git/hooks/pre-commit"))
-	if b, err := d.readHookIn(h, "pre-commit", 1<<20, inRepoLinks); err != nil || string(b) != "hs check --staged\n" {
+	if b, err := d.readHookIn(h, "pre-commit", 1<<20, inRepoLinks); err != nil || string(b) != "scar check --staged\n" {
 		t.Errorf("status through ../../scripts/pc: %q, %v", b, err)
 	}
 	if p, err := d.resolveHookIn(h, "pre-commit"); err != nil || p != "scripts/pc" {
@@ -1021,7 +1021,7 @@ func TestRepoFileLinkedWorktree(t *testing.T) {
 		t.Fatalf("hooksDirOf in a linked worktree: %+v, %v", h, err)
 	}
 	main, _ := filepath.EvalSymlinks(tr.root)
-	putFile(t, filepath.Join(main, "pc"), "hs check --staged\n")
+	putFile(t, filepath.Join(main, "pc"), "scar check --staged\n")
 	symlink(t, "../../pc", filepath.Join(main, ".git", "hooks", "pre-commit"))
 	_, err = d.readHookIn(h, "pre-commit", 1<<20, inRepoLinks)
 	wantRefused(t, "a link at pre-commit outside the top", err, reasonLink)
@@ -1032,22 +1032,22 @@ func TestRepoFileLinkedWorktree(t *testing.T) {
 func TestRepoFileStatOutside(t *testing.T) {
 	base, _ := filepath.EvalSymlinks(t.TempDir())
 	in := func(p string) string { return filepath.Join(base, p) }
-	putFile(t, in("a/.hindsight/config.toml"), "version = 1\n")
+	putFile(t, in("a/.scarline/config.toml"), "version = 1\n")
 	symlink(t, "a", in("l"))
-	symlink(t, "a/.hindsight", in(".hindsight"))
-	if fi, err := statOutside(in("a/.hindsight")); err != nil || !fi.IsDir() || fi.Name() != ".hindsight" {
+	symlink(t, "a/.scarline", in(".scarline"))
+	if fi, err := statOutside(in("a/.scarline")); err != nil || !fi.IsDir() || fi.Name() != ".scarline" {
 		t.Errorf("statOutside of a folder: %v, %v", fi, err)
 	}
-	if _, err := statOutside(in("b/.hindsight")); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := statOutside(in("b/.scarline")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("statOutside of a missing folder: %v", err)
 	}
-	_, err := statOutside(in("l/.hindsight"))
+	_, err := statOutside(in("l/.scarline"))
 	wantRefused(t, "statOutside through a link", err, reasonLink)
-	_, err = statOutside(in(".hindsight"))
-	wantRefused(t, "statOutside of a .hindsight link", err, reasonHSLink)
-	_, err = statOutside("a/.hindsight")
+	_, err = statOutside(in(".scarline"))
+	wantRefused(t, "statOutside of a .scarline link", err, reasonHSLink)
+	_, err = statOutside("a/.scarline")
 	wantRefused(t, "statOutside of a relative path", err, reasonOpen(syscall.EINVAL))
-	if fi, err := os.Stat(in("l/.hindsight")); err != nil || !fi.IsDir() {
+	if fi, err := os.Stat(in("l/.scarline")); err != nil || !fi.IsDir() {
 		t.Errorf("positive control: os.Stat follows l: %v", err)
 	}
 }
@@ -1058,21 +1058,21 @@ func TestRepoFileRefusalErr(t *testing.T) {
 		err        error
 		want       HSError
 	}{
-		{"HS041", "", &fileRefused{".claude/settings.json", reasonNotRegular}, HSError{Code: "HS041", Message: ".claude/settings.json cannot be read, so it was not changed: is not a regular file"}},
-		{"HS020", "", isFolder(".hindsight/lessons/L-1.md"), HSError{Code: "HS020", Message: ".hindsight/lessons/L-1.md cannot be read: is a folder"}},
-		{"HS030", "", notExist(".hindsight/config.toml"), HSError{Code: "HS030", Message: ".hindsight/config.toml cannot be read: no such file or directory"}},
-		{"HS020", "", errors.New("x"), HSError{Code: "HS020", Message: "a file in this repo cannot be read: x"}},
-		{"HS041", "CLAUDE.md", &fileRefused{"CLAUDE.md", reasonLeaves}, HSError{Code: "HS020", Message: "CLAUDE.md links outside this repo, so it was not changed"}},
-		{"HS041", "", &fileRefused{".claude/settings.json", reasonGit}, HSError{Code: "HS020", Message: ".claude/settings.json links into the repo's git folder, so it was not changed"}},
-		{"HS020", "", &fileRefused{"CLAUDE.md", reasonHS}, HSError{Code: "HS020", Message: "CLAUDE.md links into .hindsight, so it was not changed"}},
-		{"HS020", "", refuseRepo("x"), HSError{Code: "HS002", Message: "Hindsight does not read this repo: x"}},
+		{"SC041", "", &fileRefused{".claude/settings.json", reasonNotRegular}, HSError{Code: "SC041", Message: ".claude/settings.json cannot be read, so it was not changed: is not a regular file"}},
+		{"SC020", "", isFolder(".scarline/lessons/L-1.md"), HSError{Code: "SC020", Message: ".scarline/lessons/L-1.md cannot be read: is a folder"}},
+		{"SC030", "", notExist(".scarline/config.toml"), HSError{Code: "SC030", Message: ".scarline/config.toml cannot be read: no such file or directory"}},
+		{"SC020", "", errors.New("x"), HSError{Code: "SC020", Message: "a file in this repo cannot be read: x"}},
+		{"SC041", "CLAUDE.md", &fileRefused{"CLAUDE.md", reasonLeaves}, HSError{Code: "SC020", Message: "CLAUDE.md links outside this repo, so it was not changed"}},
+		{"SC041", "", &fileRefused{".claude/settings.json", reasonGit}, HSError{Code: "SC020", Message: ".claude/settings.json links into the repo's git folder, so it was not changed"}},
+		{"SC020", "", &fileRefused{"CLAUDE.md", reasonHS}, HSError{Code: "SC020", Message: "CLAUDE.md links into .scarline, so it was not changed"}},
+		{"SC020", "", refuseRepo("x"), HSError{Code: "SC002", Message: "Scarline does not read this repo: x"}},
 		// The OS failing a change is a write error, with a fix for a write, whoever asks.
-		{"HS020", "", &fs.PathError{Op: "write", Path: "CLAUDE.md", Err: syscall.ENOSPC}, HSError{Code: "HS020", Exit: 1, Message: "CLAUDE.md cannot be written: " + syscall.ENOSPC.Error(), Fix: []string{writeFix}}},
-		{"HS020", "", &fs.PathError{Op: "create", Path: ".husky/pre-commit", Err: syscall.EROFS}, HSError{Code: "HS020", Exit: 1, Message: ".husky/pre-commit cannot be written: " + syscall.EROFS.Error(), Fix: []string{writeFix}}},
-		{"HS041", "", &fs.PathError{Op: "rename", Path: ".claude/settings.json", Err: syscall.EACCES}, HSError{Code: "HS041", Exit: 1, Message: ".claude/settings.json cannot be written: " + syscall.EACCES.Error(), Fix: []string{writeFix}}},
-		{"HS020", "", &fs.PathError{Op: "mkdir", Path: "nd/CLAUDE.md", Err: syscall.EACCES}, HSError{Code: "HS020", Exit: 1, Message: "nd/CLAUDE.md cannot be written: " + syscall.EACCES.Error(), Fix: []string{writeFix}}},
-		{"HS020", "x.md", &fs.PathError{Op: "remove", Path: "x.md", Err: syscall.EPERM}, HSError{Code: "HS020", Exit: 1, Message: "x.md cannot be written: " + syscall.EPERM.Error(), Fix: []string{writeFix}}},
-		{"HS030", "", &os.LinkError{Op: "rename", Old: "creds.tmp", New: "creds", Err: syscall.EDQUOT}, HSError{Code: "HS030", Exit: 2, Message: "creds cannot be written: " + syscall.EDQUOT.Error(), Fix: []string{writeFix}}},
+		{"SC020", "", &fs.PathError{Op: "write", Path: "CLAUDE.md", Err: syscall.ENOSPC}, HSError{Code: "SC020", Exit: 1, Message: "CLAUDE.md cannot be written: " + syscall.ENOSPC.Error(), Fix: []string{writeFix}}},
+		{"SC020", "", &fs.PathError{Op: "create", Path: ".husky/pre-commit", Err: syscall.EROFS}, HSError{Code: "SC020", Exit: 1, Message: ".husky/pre-commit cannot be written: " + syscall.EROFS.Error(), Fix: []string{writeFix}}},
+		{"SC041", "", &fs.PathError{Op: "rename", Path: ".claude/settings.json", Err: syscall.EACCES}, HSError{Code: "SC041", Exit: 1, Message: ".claude/settings.json cannot be written: " + syscall.EACCES.Error(), Fix: []string{writeFix}}},
+		{"SC020", "", &fs.PathError{Op: "mkdir", Path: "nd/CLAUDE.md", Err: syscall.EACCES}, HSError{Code: "SC020", Exit: 1, Message: "nd/CLAUDE.md cannot be written: " + syscall.EACCES.Error(), Fix: []string{writeFix}}},
+		{"SC020", "x.md", &fs.PathError{Op: "remove", Path: "x.md", Err: syscall.EPERM}, HSError{Code: "SC020", Exit: 1, Message: "x.md cannot be written: " + syscall.EPERM.Error(), Fix: []string{writeFix}}},
+		{"SC030", "", &os.LinkError{Op: "rename", Old: "creds.tmp", New: "creds", Err: syscall.EDQUOT}, HSError{Code: "SC030", Exit: 2, Message: "creds cannot be written: " + syscall.EDQUOT.Error(), Fix: []string{writeFix}}},
 	} {
 		got := refusalErr(c.code, c.name, c.err)
 		if got.Code != c.want.Code || got.Message != c.want.Message {
@@ -1086,12 +1086,12 @@ func TestRepoFileRefusalErr(t *testing.T) {
 
 const writeFix = "Free some space on its disk, or make its folder writable for you, then run this again"
 
-// wantChanged fails unless err is the repo check's HS002 for a top or .git that changed after it.
+// wantChanged fails unless err is the repo check's SC002 for a top or .git that changed after it.
 func wantChanged(t *testing.T, what string, err error) {
 	t.Helper()
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "HS002" || !strings.Contains(herr.Message, "changed after Hindsight checked it") {
-		t.Errorf("%s: %v, want HS002 changed after Hindsight checked it", what, err)
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "changed after Scarline checked it") {
+		t.Errorf("%s: %v, want SC002 changed after Scarline checked it", what, err)
 	}
 }
 
@@ -1148,21 +1148,21 @@ func TestRepoFileTopChecked(t *testing.T) {
 	}
 }
 
-// .hindsight made after the top opened (by hs init) is judged by identity too.
-func TestRepoFileHindsightMadeLater(t *testing.T) {
+// .scarline made after the top opened (by scar init) is judged by identity too.
+func TestRepoFileScarlineMadeLater(t *testing.T) {
 	root := layerRoot(t)
 	in := func(p string) string { return filepath.Join(root, p) }
-	os.RemoveAll(in(".hindsight"))
+	os.RemoveAll(in(".scarline"))
 	d, _ := (&Repo{Root: root}).files()
 	if tp, err := d.ready("x"); err != nil || tp.hasHS {
-		t.Fatalf("the top opened with .hindsight there (%v) or failed: %v", tp != nil && tp.hasHS, err)
+		t.Fatalf("the top opened with .scarline there (%v) or failed: %v", tp != nil && tp.hasHS, err)
 	}
-	putFile(t, in(".hindsight/config.toml"), "version = 1\n")
-	symlink(t, ".hindsight/config.toml", in("CLAUDE.md"))
+	putFile(t, in(".scarline/config.toml"), "version = 1\n")
+	symlink(t, ".scarline/config.toml", in("CLAUDE.md"))
 	_, err := d.readIn("CLAUDE.md", 1<<20, inRepoLinks)
-	wantRefused(t, "a read through CLAUDE.md -> a .hindsight made later", err, reasonHS)
+	wantRefused(t, "a read through CLAUDE.md -> a .scarline made later", err, reasonHS)
 	wantRefused(t, "a write through it", d.writeIn("CLAUDE.md", []byte("x"), 0o644, inRepoLinks), reasonHS)
-	if b, _ := os.ReadFile(in(".hindsight/config.toml")); string(b) != "version = 1\n" {
+	if b, _ := os.ReadFile(in(".scarline/config.toml")); string(b) != "version = 1\n" {
 		t.Errorf("config.toml: %q", b)
 	}
 }
@@ -1171,12 +1171,12 @@ func TestRepoFileHindsightMadeLater(t *testing.T) {
 func TestRepoFileUnseenNames(t *testing.T) {
 	root, d := layerRepo(t)
 	in := func(p string) string { return filepath.Join(root, p) }
-	os.RemoveAll(in(".hindsight"))
+	os.RemoveAll(in(".scarline"))
 	long := strings.Repeat("n", maxName+1)
 	for _, c := range []struct{ target, reason, made string }{
 		{"nd/.git/x", reasonGit, "nd"},
 		{"nd/" + long + "/x", reasonOpen(syscall.ENAMETOOLONG), "nd"},
-		{".hindsight/x", reasonHS, ".hindsight"},
+		{".scarline/x", reasonHS, ".scarline"},
 	} {
 		os.Remove(in("CLAUDE.md"))
 		symlink(t, c.target, in("CLAUDE.md"))
@@ -1209,9 +1209,9 @@ func TestRepoFileUnseenNames(t *testing.T) {
 	if b, _ := os.ReadFile(in("nd/x")); string(b) != "x" {
 		t.Errorf("nd/x: %q", b)
 	}
-	// noLinks makes .hindsight: hs init and the state writers do.
-	if err := d.appendIn(".hindsight/state/events.jsonl", []byte("x\n")); err != nil {
-		t.Errorf("an append that makes .hindsight: %v", err)
+	// noLinks makes .scarline: scar init and the state writers do.
+	if err := d.appendIn(".scarline/state/events.jsonl", []byte("x\n")); err != nil {
+		t.Errorf("an append that makes .scarline: %v", err)
 	}
 	// Positive control: the disk refuses the long name too.
 	if err := os.Mkdir(in(long), 0o755); !errors.Is(err, syscall.ENAMETOOLONG) {
@@ -1240,18 +1240,18 @@ func TestRepoFileWriteFailures(t *testing.T) {
 		t.Skip("root writes in a read-only folder")
 	}
 	os.MkdirAll(in("ro"), 0o755)
-	putFile(t, in(".hindsight/state/.gitignore"), stateIgnoreText)
+	putFile(t, in(".scarline/state/.gitignore"), stateIgnoreText)
 	os.Chmod(in("ro"), 0o555)
-	os.Chmod(in(".hindsight/state"), 0o500)
-	t.Cleanup(func() { os.Chmod(in("ro"), 0o755); os.Chmod(in(".hindsight/state"), 0o700) })
+	os.Chmod(in(".scarline/state"), 0o500)
+	t.Cleanup(func() { os.Chmod(in("ro"), 0o755); os.Chmod(in(".scarline/state"), 0o700) })
 	for rel, write := range map[string]func() error{
 		"ro/nd/f": func() error { return d.writeIn("ro/nd/f", []byte("x"), 0o644, noLinks) },
 		"ro/f":    func() error { return d.writeIn("ro/f", []byte("x"), 0o644, noLinks) },
-		".hindsight/state/e.jsonl": func() error {
-			return d.appendIn(".hindsight/state/e.jsonl", []byte("x\n"))
+		".scarline/state/e.jsonl": func() error {
+			return d.appendIn(".scarline/state/e.jsonl", []byte("x\n"))
 		},
 	} {
-		herr := refusalErr("HS020", "", write())
+		herr := refusalErr("SC020", "", write())
 		if herr.Message != rel+" cannot be written: "+syscall.EACCES.Error() || strings.Join(herr.Fix, "") != writeFix {
 			t.Errorf("a write of %s in a read-only folder: %q %q", rel, herr.Message, herr.Fix)
 		}
@@ -1261,7 +1261,7 @@ func TestRepoFileWriteFailures(t *testing.T) {
 // openIn and withLog stop at 64 MB, whatever limit a caller passes.
 func TestRepoFileStreamLimits(t *testing.T) {
 	root, d := layerRepo(t)
-	const rel = ".hindsight/state/allowances.jsonl"
+	const rel = ".scarline/state/allowances.jsonl"
 	log := filepath.Join(root, rel)
 	putFile(t, log, "")
 	os.Chmod(log, 0o600)
@@ -1305,7 +1305,7 @@ func fdOf(p string) int {
 // withLog's records and add fail once it returns, even when another file took the log's number.
 func TestRepoFileLogAfterReturn(t *testing.T) {
 	root, d := layerRepo(t)
-	const rel = ".hindsight/state/allowances.jsonl"
+	const rel = ".scarline/state/allowances.jsonl"
 	log := filepath.Join(root, rel)
 	putFile(t, log, "old\n")
 	os.Chmod(log, 0o600)
@@ -1429,10 +1429,10 @@ func TestRepoFileWalkHoldsFewFolders(t *testing.T) {
 }
 
 // writeHome never loosens a file: an existing one keeps its mode, tightened to mode; a new one gets
-// mode &^ umask. A folder of hs's own is tightened to 0700; the home folder itself is the person's.
+// mode &^ umask. A folder of scar's own is tightened to 0700; the home folder itself is the person's.
 func TestRepoFileHomeModes(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
-	t.Setenv("HS_TEST_HOME", home)
+	t.Setenv("SCAR_TEST_HOME", home)
 	os.Chmod(home, 0o755)
 	mode := func(k homeKind, rel string) os.FileMode {
 		p, _ := homePath(k, rel)
@@ -1492,7 +1492,7 @@ func TestRepoFileLogPanicFreesWriteMu(t *testing.T) {
 	repoFileSeam = func(string) { panic("in openLog") }
 	func() {
 		defer func() { recover() }()
-		d.withLog(".hindsight/state/new.jsonl", func(io.Reader, func([]byte) error) error { return nil })
+		d.withLog(".scarline/state/new.jsonl", func(io.Reader, func([]byte) error) error { return nil })
 	}()
 	repoFileSeam = nil
 	if !writeMu.TryLock() {
@@ -1515,22 +1515,22 @@ func wantLinkNamed(t *testing.T, what string, err error, rel, reason string) {
 func TestRepoFileNamesTheLink(t *testing.T) {
 	root, d := layerRepo(t)
 	in := func(p string) string { return filepath.Join(root, p) }
-	os.RemoveAll(in(".hindsight/state"))
-	symlink(t, "../docs", in(".hindsight/state"))
-	err := d.writeIn(".hindsight/state/sessions/s.json", []byte("x"), 0o600, noLinks)
-	wantLinkNamed(t, "a write under state -> ../docs", err, ".hindsight/state", reasonHSLink)
-	_, err = d.readIn(".hindsight/state/trusted.jsonl", 1<<20, noLinks)
-	wantLinkNamed(t, "a read under state -> ../docs", err, ".hindsight/state", reasonHSLink)
-	if got, want := refusalErr("HS020", ".hindsight/state/trusted.jsonl", err).Message, ".hindsight/state/trusted.jsonl cannot be read: .hindsight/state "+reasonHSLink; got != want {
+	os.RemoveAll(in(".scarline/state"))
+	symlink(t, "../docs", in(".scarline/state"))
+	err := d.writeIn(".scarline/state/sessions/s.json", []byte("x"), 0o600, noLinks)
+	wantLinkNamed(t, "a write under state -> ../docs", err, ".scarline/state", reasonHSLink)
+	_, err = d.readIn(".scarline/state/trusted.jsonl", 1<<20, noLinks)
+	wantLinkNamed(t, "a read under state -> ../docs", err, ".scarline/state", reasonHSLink)
+	if got, want := refusalErr("SC020", ".scarline/state/trusted.jsonl", err).Message, ".scarline/state/trusted.jsonl cannot be read: .scarline/state "+reasonHSLink; got != want {
 		t.Errorf("refusalErr with the file named:\n got %q\nwant %q", got, want)
 	}
-	if got, want := refusalErr("HS020", "", err).Message, ".hindsight/state cannot be read: "+reasonHSLink; got != want {
+	if got, want := refusalErr("SC020", "", err).Message, ".scarline/state cannot be read: "+reasonHSLink; got != want {
 		t.Errorf("refusalErr:\n got %q\nwant %q", got, want)
 	}
-	os.Rename(in(".hindsight"), in("shared"))
-	symlink(t, "shared", in(".hindsight"))
-	_, err = d.readIn(".hindsight/config.toml", 256<<10, noLinks)
-	wantLinkNamed(t, "a read under a linked .hindsight", err, ".hindsight", reasonHSLink)
+	os.Rename(in(".scarline"), in("shared"))
+	symlink(t, "shared", in(".scarline"))
+	_, err = d.readIn(".scarline/config.toml", 256<<10, noLinks)
+	wantLinkNamed(t, "a read under a linked .scarline", err, ".scarline", reasonHSLink)
 	symlink(t, "docs", in("ldocs"))
 	_, err = d.readIn("ldocs/a.md", 1<<20, noLinks)
 	wantLinkNamed(t, "noLinks, a link at a folder part", err, "ldocs", reasonLink)
@@ -1549,8 +1549,8 @@ func TestRepoFileNamesTheLink(t *testing.T) {
 		t.Error("a hook was written through lnk")
 	}
 	// Positive control: by path, each link leads where the walk refused to go.
-	if b, _ := os.ReadFile(in(".hindsight/state/a.md")); string(b) != "docs\n" {
-		t.Error("positive control: .hindsight/state does not lead to docs")
+	if b, _ := os.ReadFile(in(".scarline/state/a.md")); string(b) != "docs\n" {
+		t.Error("positive control: .scarline/state does not lead to docs")
 	}
 	if b, _ := os.ReadFile(in("ldocs/a.md")); string(b) != "docs\n" {
 		t.Error("positive control: ldocs does not lead to docs")
@@ -1612,7 +1612,7 @@ func TestRepoFileHomeOpenRefused(t *testing.T) {
 		t.Skip("root opens a mode-000 file")
 	}
 	home := t.TempDir()
-	t.Setenv("HS_TEST_HOME", home)
+	t.Setenv("SCAR_TEST_HOME", home)
 	p, _ := homePath(homeConfig, "credentials")
 	putFile(t, p, "{}\n")
 	os.Chmod(p, 0)
@@ -1620,7 +1620,7 @@ func TestRepoFileHomeOpenRefused(t *testing.T) {
 	wantRefused(t, "readHome of a mode-000 file", err, reasonOpen(syscall.EACCES))
 	_, err = openHome(homeConfig, "credentials")
 	wantRefused(t, "openHome of a mode-000 file", err, reasonOpen(syscall.EACCES))
-	if got := refusalErr("HS030", "credentials", err).Message; got != "credentials cannot be read: "+reasonOpen(syscall.EACCES) {
+	if got := refusalErr("SC030", "credentials", err).Message; got != "credentials cannot be read: "+reasonOpen(syscall.EACCES) {
 		t.Errorf("refusalErr: %q", got)
 	}
 	if _, err := readHome(homeConfig, "missing", 1<<10); !errors.Is(err, fs.ErrNotExist) {
@@ -1631,7 +1631,7 @@ func TestRepoFileHomeOpenRefused(t *testing.T) {
 // Home writes the person did not ask for, the allowance key and a crash report, are not counted in
 // what a cancel says was written; a file the person asked for is.
 func TestRepoFileHomeWritesCounted(t *testing.T) {
-	t.Setenv("HS_TEST_HOME", t.TempDir())
+	t.Setenv("SCAR_TEST_HOME", t.TempDir())
 	count := func() int { writeMu.Lock(); defer writeMu.Unlock(); return wrote }
 	n := count()
 	if len(allowKey()) != 32 {
@@ -1660,10 +1660,10 @@ func TestRepoFileHomeWritesCounted(t *testing.T) {
 // most one chunk of names past maxNames.
 func TestListCapNames(t *testing.T) {
 	root, d := layerRepo(t)
-	dir := filepath.Join(root, ".hindsight", "lessons")
+	dir := filepath.Join(root, ".scarline", "lessons")
 	putFile(t, filepath.Join(dir, "L-1.md"), "")
 	manyNames(t, dir, 1, maxNames)
-	t.Setenv("HS_TEST_HOME", t.TempDir())
+	t.Setenv("SCAR_TEST_HOME", t.TempDir())
 	sessions, _ := homePath(homeConfig, "sessions")
 	if err := os.MkdirAll(filepath.Dir(sessions), 0o755); err != nil {
 		t.Fatal(err)
@@ -1683,7 +1683,7 @@ func TestListCapNames(t *testing.T) {
 		raw   bool // its error is errManyNames itself, which its callers turn into the reason
 		list  func() (int, error)
 	}{
-		{"listIn", maxNames, false, func() (int, error) { e, err := d.listIn(".hindsight/lessons", noLinks); return len(e), err }},
+		{"listIn", maxNames, false, func() (int, error) { e, err := d.listIn(".scarline/lessons", noLinks); return len(e), err }},
 		{"readNames", maxNames, true, func() (int, error) { n, err := readNames(fd); return len(n), err }},
 		{"lessonCount", 1, false, func() (int, error) { return lessonCount(pathHome{home: root}) }},
 		{"listHome", maxNames, false, func() (int, error) { e, err := listHome(homeConfig, "sessions"); return len(e), err }},
@@ -1713,24 +1713,24 @@ func TestListCapNames(t *testing.T) {
 	}
 }
 
-// Check 7: hs check stops with HS020 when .hindsight/lessons holds more than maxNames entries.
+// Check 7: scar check stops with SC020 when .scarline/lessons holds more than maxNames entries.
 func TestListCapCheck(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	dir := filepath.Join(tr.root, ".hindsight", "lessons")
+	dir := filepath.Join(tr.root, ".scarline", "lessons")
 	there, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	manyNames(t, dir, 0, maxNames-len(there))
-	// Positive control: at maxNames entries hs check reads the folder.
+	// Positive control: at maxNames entries scar check reads the folder.
 	if code, so, se := hsRun(tr.root, "check"); code != 0 || strings.Contains(so+se, reasonManyNames) {
-		t.Errorf("hs check with %d entries in .hindsight/lessons: exit %d, want 0:\n%s%s", maxNames, code, so, se)
+		t.Errorf("scar check with %d entries in .scarline/lessons: exit %d, want 0:\n%s%s", maxNames, code, so, se)
 	}
 	manyNames(t, dir, maxNames-len(there), maxNames+1-len(there))
-	want := ".hindsight/lessons cannot be read: " + reasonManyNames
-	if code, so, se := hsRun(tr.root, "check"); code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, want) {
-		t.Errorf("hs check with %d entries in .hindsight/lessons: exit %d, want 1 with HS020 %q:\n%s%s", maxNames+1, code, want, so, se)
+	want := ".scarline/lessons cannot be read: " + reasonManyNames
+	if code, so, se := hsRun(tr.root, "check"); code != 1 || !strings.Contains(se, "SC020") || !strings.Contains(se, want) {
+		t.Errorf("scar check with %d entries in .scarline/lessons: exit %d, want 1 with SC020 %q:\n%s%s", maxNames+1, code, want, so, se)
 	}
 }
 

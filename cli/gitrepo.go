@@ -54,7 +54,7 @@ const repoCheckSlow = "the repo check took too long"
 // repoWalkStarted is called for every repo walk findRepo starts (a test seam).
 var repoWalkStarted func(dir string)
 
-// repoWalk is one find: start is the folder hs runs in, and left counts down maxRepoEntries.
+// repoWalk is one find: start is the folder scar runs in, and left counts down maxRepoEntries.
 type repoWalk struct {
 	start string
 	left  int
@@ -85,12 +85,12 @@ func checkedTop(dotGit fs.FileInfo) (fs.FileInfo, bool) {
 	return top, ok
 }
 
-// refuseRepo is HS002 with a reason that names a file. The reason can hold names the repo chose,
+// refuseRepo is SC002 with a reason that names a file. The reason can hold names the repo chose,
 // so it is escaped here (visible): callers pass it raw.
 func refuseRepo(reason string) *HSError {
-	return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not read this repo: " + visible(reason),
-		Why: "Hindsight checks a repo's .git before git runs there, so that git reads only that repo\nand writes nothing outside it.",
-		Fix: []string{"Fix or remove what it names, or run hs in a plain clone of the repo"}}
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline does not read this repo: " + visible(reason),
+		Why: "Scarline checks a repo's .git before git runs there, so that git reads only that repo\nand writes nothing outside it.",
+		Fix: []string{"Fix or remove what it names, or run scar in a plain clone of the repo"}}
 }
 
 // sub joins a name to a folder as text, as git does: filepath.Join would clean a ".." away
@@ -155,7 +155,7 @@ func findRepoFrom(start string, depth int, w *repoWalk) (foundRepo, error) {
 			return r, err
 		}
 		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return foundRepo{}, errOutsideRepo // a folder hs cannot look into: git is not asked either
+			return foundRepo{}, errOutsideRepo // a folder scar cannot look into: git is not asked either
 		}
 		if holdsAll(d, "HEAD", "objects", "refs") {
 			return foundRepo{}, errOutsideRepo
@@ -176,9 +176,9 @@ func holdsAll(dir string, names ...string) bool {
 }
 
 // ceilingDirs are the GIT_CEILING_DIRECTORIES entries, in test builds only: elsewhere the
-// variable could make hs think it is outside a repo.
+// variable could make scar think it is outside a repo.
 func ceilingDirs() map[string]bool {
-	if !hstestBuild {
+	if !scartestBuild {
 		return nil
 	}
 	m := map[string]bool{}
@@ -227,7 +227,7 @@ func checkDotGit(top string, fi fs.FileInfo, depth int, w *repoWalk) (foundRepo,
 	default:
 		return foundRepo{}, refuseRepo(tilde(p) + " is a link or a special file")
 	}
-	// Git skips its own ownership check (safe.directory) for a repo named in GIT_DIR, so hs keeps it.
+	// Git skips its own ownership check (safe.directory) for a repo named in GIT_DIR, so scar keeps it.
 	for _, d := range []string{top, r.gitDir, r.common, parent} {
 		if d == "" {
 			continue
@@ -373,7 +373,7 @@ func listDir(p string, absentOK bool, w *repoWalk, fix string, fn func(fs.DirEnt
 // walkNoLinks lists p and every folder under it, and fails on the first entry that is neither a
 // folder nor a regular file. Folders wait on a list, so only one is open at a time. A folder
 // below p may be gone by the time it is listed: deleting a branch, fetch --prune and pack-refs
-// remove empty ref folders while hs runs.
+// remove empty ref folders while scar runs.
 func walkNoLinks(p string, absentOK bool, w *repoWalk) string {
 	todo := []string{p}
 	for len(todo) > 0 {

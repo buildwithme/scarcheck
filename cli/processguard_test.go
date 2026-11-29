@@ -3,7 +3,7 @@ package main
 // The process guard: git starts only at the git runner's two starts (gitx.go: gitExec and
 // startGitBatchUntil), a command only in check.go:runCommand through startCommand, and other
 // processes only in the functions named here. The fill (fill*.go, cancel*.go) reaches git only
-// through listTree and its own batch reader, and the rest of hs hands it no value that reaches
+// through listTree and its own batch reader, and the rest of scar hands it no value that reaches
 // git. No build lane edits this file; the lead checks every merge leaves it alone.
 
 import (
@@ -56,7 +56,7 @@ var runnerInternals = map[string]func(file, fn string) bool{
 	"endCommand":         inRunCommand,
 }
 
-// onceCalls are what these functions call exactly once: the only process builds and starts hs has.
+// onceCalls are what these functions call exactly once: the only process builds and starts scar has.
 var onceCalls = map[string][]string{
 	"gitx.go:gitCommand":         {"os/exec.CommandContext"},
 	"gitx.go:gitExec":            {"gitCommand", ".Start"},
@@ -74,7 +74,7 @@ var runsOnce = map[string]struct {
 	what  string
 }{"fill_write.go:listTree": {[]string{"git", "runGit", "gitEach"}, "the runner"}, "fill.go:fillTree": {[]string{"listTree"}, "listTree"}}
 
-// The raw system calls hs makes: syscall.SYS_ names, and macOS numbers Go's syscall package has no name for.
+// The raw system calls scar makes: syscall.SYS_ names, and macOS numbers Go's syscall package has no name for.
 var (
 	allowedSysNames  = []string{"FCNTL", "POLL", "PPOLL", "OPENAT", "UNLINKAT", "FSTATAT", "NEWFSTATAT", "FCHMODAT", "WAITID", "SETATTRLISTAT", "READLINKAT", "LINKAT"}
 	allowedSysDarwin = map[int64]string{173: "waitid", 202: "sysctl", 336: "proc_info", 463: "openat", 465: "renameat", 467: "fchmodat", 470: "fstatat64", 471: "linkat", 472: "unlinkat", 473: "readlinkat", 475: "mkdirat", 524: "setattrlistat"}
@@ -1187,7 +1187,7 @@ func TestNoOtherProcessStarts(t *testing.T) {
 	}
 	base := guardTree(t, ".")
 	if bad := processStarts(t, base); len(bad) > 0 {
-		t.Fatalf("the process guard (processguard_test.go) refuses these. hs starts git and commands only where the guard names, so do not add a process start, in gitx.go or anywhere: ask the lead.\n%s", strings.Join(bad, "\n"))
+		t.Fatalf("the process guard (processguard_test.go) refuses these. scar starts git and commands only where the guard names, so do not add a process start, in gitx.go or anywhere: ask the lead.\n%s", strings.Join(bad, "\n"))
 	}
 	// Each planted row breaks the guard exactly as wanted; one that is allowed breaks nothing. A
 	// file name starting with "+" adds the source to the real file.

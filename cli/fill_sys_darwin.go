@@ -141,7 +141,7 @@ func fdRoot(d *os.File) (*os.Root, error) {
 	return os.OpenRoot("/dev/fd/" + strconv.Itoa(int(d.Fd())))
 }
 
-// deathSignal asks the kernel to kill the command when hs dies, where the system has a way; macOS has none.
+// deathSignal asks the kernel to kill the command when scar dies, where the system has a way; macOS has none.
 func deathSignal(a *syscall.SysProcAttr) {}
 
 // changeTime is the inode's change time, which a command cannot set back the way it can the modification time.

@@ -41,7 +41,7 @@ func fdRoot(d *os.File) (*os.Root, error) {
 	return os.OpenRoot("/proc/self/fd/" + strconv.Itoa(int(d.Fd())))
 }
 
-// deathSignal asks the kernel to kill the command when hs dies, where the system has a way.
+// deathSignal asks the kernel to kill the command when scar dies, where the system has a way.
 func deathSignal(a *syscall.SysProcAttr) {
 	a.Pdeathsig = syscall.SIGKILL
 }

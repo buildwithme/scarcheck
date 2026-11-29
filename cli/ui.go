@@ -119,7 +119,7 @@ func envColor() colorLevel {
 }
 
 func asciiOnly() bool {
-	if os.Getenv("HS_ASCII") == "1" {
+	if os.Getenv("SCAR_ASCII") == "1" {
 		return true
 	}
 	for _, k := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
@@ -236,7 +236,7 @@ func (u *UI) Hint(format string, a ...any) {
 // runs net, which only catches what a builder missed.
 
 // net writes each control, hidden or blank character still raw in s as the escape visible uses.
-// It keeps a tab, the color codes paint and bold write, and with lines a newline (a block hs
+// It keeps a tab, the color codes paint and bold write, and with lines a newline (a block scar
 // writes on several lines). It never touches a backslash, so escaped text, which holds none of
 // these characters, prints unchanged and nothing is escaped twice.
 func (u *UI) net(s string, lines bool) string {
@@ -403,7 +403,7 @@ type jsonErr struct {
 }
 
 func (u *UI) PrintJSON(command string, exit int, data any, e *HSError) {
-	env := envelope{Schema: "hindsight/v1", Command: command, OK: exit == 0, ExitCode: exit, Data: data, Warnings: u.warnings}
+	env := envelope{Schema: "scarline/v1", Command: command, OK: exit == 0, ExitCode: exit, Data: data, Warnings: u.warnings}
 	if env.Warnings == nil {
 		env.Warnings = []string{}
 	}
@@ -412,7 +412,7 @@ func (u *UI) PrintJSON(command string, exit int, data any, e *HSError) {
 		for _, f := range e.Fix {
 			fix = append(fix, u.net(f, false))
 		}
-		env.Error = &jsonErr{Code: e.Code, Message: u.net(e.Message, false), Why: u.net(e.Why, true), Fix: fix, Docs: "https://hindsight.dev/errors/" + e.Code}
+		env.Error = &jsonErr{Code: e.Code, Message: u.net(e.Message, false), Why: u.net(e.Why, true), Fix: fix, Docs: "https://github.com/buildwithme/scarline/blob/main/design/cli/cli.md#10-error-catalogue"}
 	}
 	b, _ := json.MarshalIndent(env, "", "  ")
 	fmt.Fprintln(u.out, string(b))
@@ -471,8 +471,8 @@ var trustTTY func() (tty io.ReadWriter, foreground int, ok bool)
 
 // askTrust asks the person at the terminal "Trust this command on this machine? <command> [y/N]"
 // and is true only on a yes (section 10 of docs/specs/workspace.md). The question goes to
-// /dev/tty, opened with O_NOCTTY, and only while its foreground process group (tcgetpgrp) is hs's
-// own, so a background or piped hs never asks. Callers rule out --yes, --no-input and an agent
+// /dev/tty, opened with O_NOCTTY, and only while its foreground process group (tcgetpgrp) is scar's
+// own, so a background or piped scar never asks. Callers rule out --yes, --no-input and an agent
 // shell first.
 func (u *UI) askTrust(command string) bool {
 	var tty io.ReadWriter
@@ -480,7 +480,7 @@ func (u *UI) askTrust(command string) bool {
 	switch {
 	case trustTTY != nil:
 		tty, foreground, ok = trustTTY()
-	case hstestBuild:
+	case scartestBuild:
 		return false
 	default:
 		f, err := os.OpenFile("/dev/tty", os.O_RDWR|syscall.O_NOCTTY, 0)
@@ -501,7 +501,7 @@ func (u *UI) askTrust(command string) bool {
 }
 
 func needInput(flag string) *HSError {
-	return &HSError{Code: "HS070", Exit: 2, Message: "This needs an interactive terminal",
+	return &HSError{Code: "SC070", Exit: 2, Message: "This needs an interactive terminal",
 		Why: "A question needed an answer, but input is off (a pipe, CI or --no-input).",
 		Fix: []string{"Pass the answer as a flag: " + flag}}
 }

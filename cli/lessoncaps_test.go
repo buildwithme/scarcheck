@@ -10,14 +10,14 @@ import (
 	"time"
 )
 
-// Check 7 of docs/specs/hands-off-p1e-budgets.md, its reader and writer parts: hs reads at most
+// Check 7 of docs/specs/hands-off-p1e-budgets.md, its reader and writer parts: scar reads at most
 // 1000 lesson files and 8 MB of lessons, and every writer checks for room before it writes.
 
 const (
-	tooManyLessons = ".hindsight/lessons cannot be read: it holds more than 1000 lessons"
-	tooBigLessons  = ".hindsight/lessons cannot be read: it holds more than 8 MB of lessons"
-	noRoomCount    = "No room for another lesson: .hindsight/lessons holds 1000 lessons"
-	noRoomBytes    = "No room for this lesson: .hindsight/lessons would pass 8 MB"
+	tooManyLessons = ".scarline/lessons cannot be read: it holds more than 1000 lessons"
+	tooBigLessons  = ".scarline/lessons cannot be read: it holds more than 8 MB of lessons"
+	noRoomCount    = "No room for another lesson: .scarline/lessons holds 1000 lessons"
+	noRoomBytes    = "No room for this lesson: .scarline/lessons would pass 8 MB"
 )
 
 // capLesson is a verified lesson file of id L-<n> with a grep check that matches nothing, padded
@@ -30,10 +30,10 @@ func capLesson(n, size int) string {
 	return s
 }
 
-// fillLessons writes the lesson files L-<from> to L-<to> in root's .hindsight/lessons, each of size bytes.
+// fillLessons writes the lesson files L-<from> to L-<to> in root's .scarline/lessons, each of size bytes.
 func fillLessons(t *testing.T, root string, from, to, size int) {
 	t.Helper()
-	dir := filepath.Join(root, ".hindsight", "lessons")
+	dir := filepath.Join(root, ".scarline", "lessons")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -44,10 +44,10 @@ func fillLessons(t *testing.T, root string, from, to, size int) {
 	}
 }
 
-// lessonNames is the L-*.md names in root's .hindsight/lessons.
+// lessonNames is the L-*.md names in root's .scarline/lessons.
 func lessonNames(t *testing.T, root string) []string {
 	t.Helper()
-	m, err := filepath.Glob(filepath.Join(root, ".hindsight", "lessons", "L-*.md"))
+	m, err := filepath.Glob(filepath.Join(root, ".scarline", "lessons", "L-*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,10 +76,10 @@ func capHook(t *testing.T, tr *testRepo) int {
 
 // failClosed sets guards.fail = "closed" in tr's config.
 func failClosed(tr *testRepo) {
-	tr.write(".hindsight/config.toml", strings.Replace(tr.read(".hindsight/config.toml"), `fail = "open"`, `fail = "closed"`, 1))
+	tr.write(".scarline/config.toml", strings.Replace(tr.read(".scarline/config.toml"), `fail = "open"`, `fail = "closed"`, 1))
 }
 
-// Past either cap, hs check exits 1 with the reader's HS020 and reads no lesson file; a
+// Past either cap, scar check exits 1 with the reader's SC020 and reads no lesson file; a
 // pre-tool-use checks nothing and exits 0, or 2 with guards.fail = "closed". Positive control:
 // 1000 lessons, and 35 of 230 KB (8050 KB), load and check.
 func TestLessonCapReader(t *testing.T) {
@@ -112,11 +112,11 @@ func TestLessonCapReader(t *testing.T) {
 			}
 			*reads = 0
 			_, se := tr.hs(1, "check")
-			if !strings.Contains(se, c.want) || !strings.Contains(se, "HS020 · exit 1") || !strings.Contains(se, "archived lessons count too") {
-				t.Errorf("hs check:\n%s", se)
+			if !strings.Contains(se, c.want) || !strings.Contains(se, "SC020 · exit 1") || !strings.Contains(se, "archived lessons count too") {
+				t.Errorf("scar check:\n%s", se)
 			}
 			if *reads != 0 {
-				t.Errorf("hs check read %d lesson files past the cap, want none", *reads)
+				t.Errorf("scar check read %d lesson files past the cap, want none", *reads)
 			}
 			if code := capHook(t, tr); code != 0 || *reads != 0 {
 				t.Errorf("pre-tool-use: exit %d, %d reads; want 0 and none", code, *reads)
@@ -145,7 +145,7 @@ func TestLessonCapReaderGrowth(t *testing.T) {
 			grown = true
 		}
 	}
-	if _, err := tr.repo().loadLessons(); err == nil || lessonErr(err).Code != "HS020" || err.Error() != tooBigLessons {
+	if _, err := tr.repo().loadLessons(); err == nil || lessonErr(err).Code != "SC020" || err.Error() != tooBigLessons {
 		t.Fatalf("loadLessons after the growth: %v", err)
 	}
 	if *reads != 33 { // 33 x 250 KB is the first sum over 8192 KB
@@ -153,28 +153,28 @@ func TestLessonCapReaderGrowth(t *testing.T) {
 	}
 }
 
-// At 1000 lessons hs learn stops with the writer's HS020 before its prompt (without --yes it
-// would ask, which --no-input refuses with HS070) and writes no file. Saving a changed lesson that
-// has its file still works. Positive control: at 999, hs learn writes L-1000.
+// At 1000 lessons scar learn stops with the writer's SC020 before its prompt (without --yes it
+// would ask, which --no-input refuses with SC070) and writes no file. Saving a changed lesson that
+// has its file still works. Positive control: at 999, scar learn writes L-1000.
 func TestLessonCapLearn(t *testing.T) {
 	tr := commitFix(t, "Use dayjs")
 	learn := []string{"learn", "--from-commit", "HEAD", "--rule", "Use dayjs, not moment.", "--check", "grep:moment", "--draft"}
 	fillLessons(t, tr.root, 1, 999, 0)
 	tr.hs(0, append(learn, "--yes")...)
-	if !strings.Contains(tr.read(".hindsight/lessons/L-1000.md"), "Use dayjs, not moment.") {
-		t.Fatal("positive control: at 999 lessons hs learn did not write L-1000")
+	if !strings.Contains(tr.read(".scarline/lessons/L-1000.md"), "Use dayjs, not moment.") {
+		t.Fatal("positive control: at 999 lessons scar learn did not write L-1000")
 	}
 	for _, args := range [][]string{append(learn, "--yes"), learn} {
 		_, se := tr.hs(1, args...)
-		if !strings.Contains(se, noRoomCount) || !strings.Contains(se, "HS020 · exit 1") || !strings.Contains(se, "archived lessons count too") {
-			t.Errorf("hs %v at 1000 lessons:\n%s", args, se)
+		if !strings.Contains(se, noRoomCount) || !strings.Contains(se, "SC020 · exit 1") || !strings.Contains(se, "archived lessons count too") {
+			t.Errorf("scar %v at 1000 lessons:\n%s", args, se)
 		}
 		if got := len(lessonNames(t, tr.root)); got != 1000 {
-			t.Errorf("hs %v at 1000 lessons: %d lesson files, want 1000", args, got)
+			t.Errorf("scar %v at 1000 lessons: %d lesson files, want 1000", args, got)
 		}
 	}
 	tr.hs(0, "lessons", "archive", "L-001", "--reason", "Replaced by L-1000")
-	if !strings.Contains(tr.read(".hindsight/lessons/L-001.md"), "Replaced by L-1000") {
+	if !strings.Contains(tr.read(".scarline/lessons/L-001.md"), "Replaced by L-1000") {
 		t.Error("at 1000 lessons, archiving L-001 did not save it")
 	}
 }
@@ -193,22 +193,22 @@ func TestLessonCapReplaceBytes(t *testing.T) {
 	fillLessons(t, tr.root, 2, 33, 255<<10)
 	rest := maxLessonBytes + 1 - len(l.Marshal()) - 32*(255<<10) // L-034, so the archived L-001 is one byte too many
 	fillLessons(t, tr.root, 34, 34, rest)
-	before := tr.read(".hindsight/lessons/L-001.md")
+	before := tr.read(".scarline/lessons/L-001.md")
 	_, se := tr.hs(1, "lessons", "archive", "L-001", "--reason", "Replaced")
-	if !strings.Contains(se, noRoomBytes) || !strings.Contains(se, "HS020 · exit 1") || !strings.Contains(se, "archived lessons count too") {
+	if !strings.Contains(se, noRoomBytes) || !strings.Contains(se, "SC020 · exit 1") || !strings.Contains(se, "archived lessons count too") {
 		t.Errorf("an archive past 8 MB:\n%s", se)
 	}
-	if tr.read(".hindsight/lessons/L-001.md") != before {
+	if tr.read(".scarline/lessons/L-001.md") != before {
 		t.Error("an archive past 8 MB changed L-001.md")
 	}
 	fillLessons(t, tr.root, 34, 34, rest-1)
 	tr.hs(0, "lessons", "archive", "L-001", "--reason", "Replaced")
-	if got := tr.read(".hindsight/lessons/L-001.md"); got != string(l.Marshal()) {
+	if got := tr.read(".scarline/lessons/L-001.md"); got != string(l.Marshal()) {
 		t.Errorf("positive control: at exactly 8 MB the archive saved L-001.md as\n%s", got)
 	}
 }
 
-// The draft import of hs init takes all found rules or none: with room for one of its two rules
+// The draft import of scar init takes all found rules or none: with room for one of its two rules
 // it writes no draft. Positive control: with room for both it writes both.
 func TestLessonCapImport(t *testing.T) {
 	for _, c := range []struct {
@@ -218,7 +218,7 @@ func TestLessonCapImport(t *testing.T) {
 		tr.write("CLAUDE.md", "# Rules\n\n- Always run the tests before you commit\n- Never push to main without a review\n")
 		fillLessons(t, tr.root, 1, c.have, 0)
 		_, se := tr.hs(c.code, "init", "--yes", "--no-hooks", "--targets", "claude-code")
-		if c.code == 1 && (!strings.Contains(se, noRoomCount) || !strings.Contains(se, "HS020 · exit 1")) {
+		if c.code == 1 && (!strings.Contains(se, noRoomCount) || !strings.Contains(se, "SC020 · exit 1")) {
 			t.Errorf("an import with room for 1 of 2 rules:\n%s", se)
 		}
 		if got := len(lessonNames(t, tr.root)); got != c.want {
@@ -227,10 +227,10 @@ func TestLessonCapImport(t *testing.T) {
 	}
 }
 
-// pulledFiles is how many of the lessons L-2000 to L-2019 a pull wrote in root's .hindsight/lessons.
+// pulledFiles is how many of the lessons L-2000 to L-2019 a pull wrote in root's .scarline/lessons.
 func pulledFiles(root string) (n int) {
 	for i := 2000; i < 2020; i++ {
-		if fileExists(filepath.Join(root, ".hindsight", "lessons", fmt.Sprintf("L-%d.md", i))) {
+		if fileExists(filepath.Join(root, ".scarline", "lessons", fmt.Sprintf("L-%d.md", i))) {
 			n++
 		}
 	}

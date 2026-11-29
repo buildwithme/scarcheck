@@ -15,7 +15,7 @@ func clearFlags(dirfd int, name string) error {
 	return nil
 }
 
-// chmodDir fails closed: no fill is ever made where hs runs no git (memwatch_other.go).
+// chmodDir fails closed: no fill is ever made where scar runs no git (memwatch_other.go).
 func chmodDir(dirfd int, name string, fi fs.FileInfo, mode uint32) error {
 	return errors.ErrUnsupported
 }
@@ -25,10 +25,10 @@ func fdRoot(d *os.File) (*os.Root, error) {
 	return nil, errors.ErrUnsupported
 }
 
-// deathSignal asks the kernel to kill the command when hs dies, where the system has a way.
+// deathSignal asks the kernel to kill the command when scar dies, where the system has a way.
 func deathSignal(a *syscall.SysProcAttr) {}
 
-// changeTime fails closed: no fill is ever old enough to sweep where hs runs no git (memwatch_other.go).
+// changeTime fails closed: no fill is ever old enough to sweep where scar runs no git (memwatch_other.go).
 func changeTime(st *syscall.Stat_t) time.Time {
 	return time.Now()
 }

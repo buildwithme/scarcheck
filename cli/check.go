@@ -113,7 +113,7 @@ func (c *listCap) room(text int) bool {
 }
 
 // part is one entry of a run in today's order: a lesson's code check with what it found, or a
-// lesson's HS_ALLOW, or a command check pre-commit skips. The pass fills the grep parts; finish puts
+// lesson's SCAR_ALLOW, or a command check pre-commit skips. The pass fills the grep parts; finish puts
 // every part's results in the run's lists.
 type part struct {
 	l        *Lesson
@@ -128,41 +128,41 @@ type part struct {
 	first    Finding       // the first of them, without its text
 }
 
-var allowRe = regexp.MustCompile(`hs:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
+var allowRe = regexp.MustCompile(`scar:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
 
 // managedFiles hold lesson text, so content checks skip them (they would match their own rules).
-var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".cursor/rules/hindsight.mdc": true,
-	".clinerules/hindsight.md": true, ".clinerules": true, ".github/copilot-instructions.md": true}
+var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".cursor/rules/scarline.mdc": true,
+	".clinerules/scarline.md": true, ".clinerules": true, ".github/copilot-instructions.md": true}
 
-func skipPath(p string) bool { return strings.HasPrefix(p, ".hindsight/") }
+func skipPath(p string) bool { return strings.HasPrefix(p, ".scarline/") }
 
-// ownFile: one of Hindsight's own files, which no check reads or counts: a managed file, or in
-// .hindsight its ignore file, its config, a lesson file, and what state and cache hold.
+// ownFile: one of Scarline's own files, which no check reads or counts: a managed file, or in
+// .scarline its ignore file, its config, a lesson file, and what state and cache hold.
 func ownFile(p string) bool {
-	switch rest, hs := strings.CutPrefix(p, ".hindsight/"); {
+	switch rest, hs := strings.CutPrefix(p, ".scarline/"); {
 	case !hs:
 		return managedFiles[p]
 	case rest == ".gitignore", rest == "config.toml", rest == "config.local.toml", rest == "lessons/.gitkeep",
 		strings.HasPrefix(rest, "state/"), strings.HasPrefix(rest, "cache/"):
 		return true
 	}
-	lesson, _ := path.Match(".hindsight/lessons/L-*.md", p)
+	lesson, _ := path.Match(".scarline/lessons/L-*.md", p)
 	return lesson
 }
 
 // The reasons a grep check counts a file that its paths name and that it does not read, besides
-// the file layer's reasonHS (a link into .hindsight). A check with no paths skips the three
+// the file layer's reasonHS (a link into .scarline). A check with no paths skips the three
 // without a count.
 const (
 	reasonBinary = "is a binary file"
-	reasonInHS   = "is in .hindsight"
+	reasonInHS   = "is in .scarline"
 )
 
 // run queues every code check of a lesson as the run's next parts; finish runs them.
 func (cr *checkRun) run(l *Lesson) {
 	if cr.allowEnv[l.ID] {
 		if cr.allowedCap.room(0) { // its reason is a constant
-			cr.parts = append(cr.parts, &part{allowed: []Allowed{{Lesson: l.ID, Reason: "HS_ALLOW"}}})
+			cr.parts = append(cr.parts, &part{allowed: []Allowed{{Lesson: l.ID, Reason: "SCAR_ALLOW"}}})
 		}
 		return
 	}
@@ -176,7 +176,7 @@ func (cr *checkRun) run(l *Lesson) {
 		}
 		if c.Kind() == "command" && (!cr.ci || cr.unreviewed[l.Path]) && !cr.trusted[commandHash(c.Command)] {
 			// A teammate's lesson can bring a new command in with a git pull; it runs here only
-			// after someone on this machine has seen it (hs learn or hs lessons verify).
+			// after someone on this machine has seen it (scar learn or scar lessons verify).
 			// --ci skips this only for lesson files git has unchanged at HEAD: a pull request
 			// reviewed those. An edited one needs trust in CI too.
 			cr.untrusted = append(cr.untrusted, Skipped{l.ID, "command", c.Command})
@@ -204,7 +204,7 @@ func (cr *checkRun) add(l *Lesson, c Check) *part {
 
 // finish runs the pass for the grep parts, then the command parts, and puts each part's results in
 // the run's lists in today's order: lesson, then check, then file. It returns the read cap's
-// HS002, and then no command has run.
+// SC002, and then no command has run.
 func (cr *checkRun) finish() *HSError {
 	if herr := cr.pass(); herr != nil {
 		return herr
@@ -254,17 +254,17 @@ func (e *fileReadErr) Unwrap() []error { return []error{errTreeRead, e.err} }
 // errReadCap: the run would read more than checkReadCap of distinct content.
 var errReadCap = errors.New("over the read cap")
 
-// readCapErr is HS002 for a run stopped at the read cap; no finding is shown.
+// readCapErr is SC002 for a run stopped at the read cap; no finding is shown.
 func readCapErr() *HSError {
 	n := sizeText(int(checkReadCap))
-	return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight stopped this check: it would read more than " + n,
-		Why: "Hindsight reads at most " + n + " of files in one check, so a repo cannot make it read without end.",
-		Fix: []string{"Check fewer files: name them (hs check <paths>) or use --base <ref>"}}
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline stopped this check: it would read more than " + n,
+		Why: "Scarline reads at most " + n + " of files in one check, so a repo cannot make it read without end.",
+		Fix: []string{"Check fewer files: name them (scar check <paths>) or use --base <ref>"}}
 }
 
 // notShownLine follows the findings in text output when n of them were past a cap.
 func notShownLine(n int) string {
-	return fmt.Sprintf("%d more repeats not shown: Hindsight keeps at most %d repeats and %s of their lines per check", n, checkKeepCap, sizeText(checkTextCap))
+	return fmt.Sprintf("%d more repeats not shown: Scarline keeps at most %d repeats and %s of their lines per check", n, checkKeepCap, sizeText(checkTextCap))
 }
 
 // skipReason is why a check skips a file it could not read, and false for an error that fails the run.
@@ -429,7 +429,7 @@ type treeKeys struct {
 // pass reads each file the grep parts need once and runs every part that applies on that one read:
 // files outer, parts inner. Each content (contentKey) is read once, and again only for a part no
 // earlier path with it needed; what a part found in it goes to every path with it, and in a tree it
-// is kept only while a later path has that content. Past the read cap it returns HS002: in a tree
+// is kept only while a later path has that content. Past the read cap it returns SC002: in a tree
 // before its first content read, in the work tree before the read that would pass it.
 func (cr *checkRun) pass() *HSError {
 	if !slices.ContainsFunc(cr.parts, func(p *part) bool { return p.re != nil && p.err == nil }) {
@@ -476,8 +476,8 @@ func (cr *checkRun) pass() *HSError {
 }
 
 // needs appends to need the grep parts that read f, by index: in the part's paths if it has any,
-// and with no error yet. No part reads one of Hindsight's own files, and another file in
-// .hindsight is needed only by the parts whose paths name it, which count it unread.
+// and with no error yet. No part reads one of Scarline's own files, and another file in
+// .scarline is needed only by the parts whose paths name it, which count it unread.
 func (cr *checkRun) needs(f string, need []int) []int {
 	if ownFile(f) {
 		return need
@@ -673,7 +673,7 @@ func (cr *checkRun) sawBinary(f string) {
 }
 
 // fail gives part p path f's read error: nothing for a deleted file or a folder (a submodule, a
-// nested repo), or for a link into .hindsight unless p's paths name it; a counted skip for that
+// nested repo), or for a link into .scarline unless p's paths name it; a counted skip for that
 // link, for one the layer refused or over the per-file cap; and else the error that fails the run.
 // listed says an earlier part has f in its skips, which counts f for the run (checkRun.skip takes
 // the first in part order); it returns whether a part has it now.
@@ -816,8 +816,8 @@ func grepFile(re *regexp.Regexp, l *Lesson, base Finding, f string, data []byte,
 }
 
 // grepLines runs re over src as a check reports it: hit for each match on a line (loc, its byte
-// range there), hit with loc nil for a line an "hs:allow <id>" with no reason is on or above, and
-// allow for each line an "hs:allow <id> <reason>" allows. note is set when a marker was not a
+// range there), hit with loc nil for a line a "scar:allow <id>" with no reason is on or above, and
+// allow for each line a "scar:allow <id> <reason>" allows. note is set when a marker was not a
 // comment because its line starts inside a string, so the match is still reported.
 func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int, loc []int, note string), allow func(i int, reason string)) {
 	start := waiverCarry(path, src)
@@ -842,12 +842,12 @@ func grepLines(re *regexp.Regexp, id, path string, src []string, hit func(i int,
 }
 
 // lineFinding is base's finding at line i of src: a match at loc, its text and frame from line, or
-// with loc nil an hs:allow that needs a reason.
+// with loc nil a scar:allow that needs a reason.
 func lineFinding(base Finding, id string, src []string, i int, loc []int, line func(j int) string) Finding {
 	fd := base
 	fd.Line = i + 1
 	if loc == nil {
-		fd.Message = "hs:allow " + id + " needs a reason"
+		fd.Message = "scar:allow " + id + " needs a reason"
 		return fd
 	}
 	ln := src[i]
@@ -865,7 +865,7 @@ func lineFinding(base Finding, id string, src []string, i int, loc []int, line f
 	return fd
 }
 
-// allowedAt finds "hs:allow <id> <reason>" in a comment on line i or the line above.
+// allowedAt finds "scar:allow <id> <reason>" in a comment on line i or the line above.
 // A marker inside a string or a block comment is not one. A // language also accepts
 // a one-line /* */ comment. A format with no comments has no inline waiver.
 func allowedAt(path string, src []string, start []qstate, i int, id string) (reason string, found bool) {
@@ -925,7 +925,7 @@ func buriedAllow(path string, src []string, start []qstate, i int, id string) st
 		return ""
 	}
 	for _, j := range []int{i, i - 1} {
-		if j < 0 || j >= len(src) || !strings.Contains(src[j], "hs:allow "+id) {
+		if j < 0 || j >= len(src) || !strings.Contains(src[j], "scar:allow "+id) {
 			continue
 		}
 		st := start[j]
@@ -934,9 +934,9 @@ func buriedAllow(path string, src []string, start []qstate, i int, id string) st
 			continue
 		}
 		if st.unsure || end.unsure {
-			return "hs:allow " + id + " was not applied because an earlier line is a YAML block, a nested template, or an unclosed string this check does not parse, so this line was still checked"
+			return "scar:allow " + id + " was not applied because an earlier line is a YAML block, a nested template, or an unclosed string this check does not parse, so this line was still checked"
 		}
-		return "hs:allow " + id + " is inside a string, so it was not a comment and this line was still checked"
+		return "scar:allow " + id + " is inside a string, so it was not a comment and this line was still checked"
 	}
 	return ""
 }
@@ -1133,7 +1133,7 @@ func yamlIndicators(rest string) bool {
 // errCantRun marks a command that could not run at all, as opposed to one that failed.
 var errCantRun = errors.New("could not run")
 
-// f is the replay's fill the command runs in, or nil (hs check).
+// f is the replay's fill the command runs in, or nil (scar check).
 func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, msg string, err error) {
 	if f != nil && (dir != f.dir || !filepath.IsAbs(f.dir)) {
 		return false, "", fmt.Errorf("%w: a replay's command runs only in its fill", errCantRun)
@@ -1153,7 +1153,7 @@ func runCommand(command, dir string, timeout time.Duration, f *fill) (ok bool, m
 			return false, "", fillMachine("the temp folder's lock cannot be passed to the command: "+errnoText(err), "Set TMPDIR to a folder you can write to")
 		}
 		defer lock.Close()
-		// The command holds its own shared lock: no sweep takes the fill while its process lives, hs dead or not.
+		// The command holds its own shared lock: no sweep takes the fill while its process lives, scar dead or not.
 		cmd.ExtraFiles = []*os.File{lock}
 	}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -1228,7 +1228,7 @@ func luaPath(v string) string {
 	return v
 }
 
-// commandEnv is hs's environment without GIT_* (the commit in progress); in a fill, git stops at the fill and refuses bare repos, and no loader path points into it.
+// commandEnv is scar's environment without GIT_* (the commit in progress); in a fill, git stops at the fill and refuses bare repos, and no loader path points into it.
 func commandEnv(environ []string, f *fill) []string {
 	env := []string{}
 	path := false
@@ -1280,11 +1280,11 @@ func commandEnv(environ []string, f *fill) []string {
 	return env
 }
 
-// --- hs check ---
+// --- scar check ---
 
-// skipUnsetFlag is hs check --staged --skip-unset (section 7 of docs/specs/workspace.md): a repo
-// with no home skips its checks with one line instead of HS003, so a pre-commit hook in a hooks
-// folder many repos share never blocks a repo with no Hindsight.
+// skipUnsetFlag is scar check --staged --skip-unset (section 7 of docs/specs/workspace.md): a repo
+// with no home skips its checks with one line instead of SC003, so a pre-commit hook in a hooks
+// folder many repos share never blocks a repo with no Scarline.
 const skipUnsetFlag = "skip-unset"
 
 func cmdCheck(g *Global, args []string) (any, *HSError) {
@@ -1294,16 +1294,16 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 		return nil, perr
 	}
 	if f.has("fix") {
-		return nil, notBuilt("hs check --fix")
+		return nil, notBuilt("scar check --fix")
 	}
 	if f.has(skipUnsetFlag) && !f.has("staged") {
-		return nil, usageErr("--skip-unset only goes with --staged", "hs check --staged --skip-unset")
+		return nil, usageErr("--skip-unset only goes with --staged", "scar check --staged --skip-unset")
 	}
 	format := f.str("format", "text")
 	switch format {
 	case "text", "json", "github":
 	case "sarif", "junit":
-		return nil, notBuilt("hs check --format " + format)
+		return nil, notBuilt("scar check --format " + format)
 	default:
 		return nil, usageErr("Unknown format "+visible(format), "Formats: text, json, github")
 	}
@@ -1319,12 +1319,12 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	}
 	r, herr := openRepo(g.dir)
 	if herr != nil {
-		if herr.Code == "HS003" && f.has(skipUnsetFlag) {
+		if herr.Code == "SC003" && f.has(skipUnsetFlag) {
 			where := g.dir
 			if h, err := findHome(g.dir); err == nil && h.tree != "" {
 				where = h.tree
 			}
-			fmt.Fprintln(g.ui.err, g.ui.net("hindsight: "+visible(tilde(where))+" is not set up, lesson checks skipped", false))
+			fmt.Fprintln(g.ui.err, g.ui.net("scarline: "+visible(tilde(where))+" is not set up, lesson checks skipped", false))
 			return nil, nil
 		}
 		return nil, herr
@@ -1332,8 +1332,8 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 	return checkRepo(g, r, f, format, ci, f.pos, "")
 }
 
-// checkRoot is hs check at a folder with no home (section 5 of docs/specs/workspace.md): each
-// set-up repo the scan finds below it is checked as hs -C <repo> check would check it, in path
+// checkRoot is scar check at a folder with no home (section 5 of docs/specs/workspace.md): each
+// set-up repo the scan finds below it is checked as scar -C <repo> check would check it, in path
 // order, one block each, then one summary line. With paths, each goes to its own repo, a folder
 // with no home is scanned, and a file with no home is skipped. ok false: not a root, or nothing
 // to check, so the caller gives today's error.
@@ -1343,9 +1343,9 @@ func checkRoot(g *Global, f *flags, format string) (any, *HSError, bool) {
 		return nil, nil, false
 	}
 	if h.way == outerHome {
-		// Step 2 decides an outer candidate: an outer index that does not track the folder (HS003)
+		// Step 2 decides an outer candidate: an outer index that does not track the folder (SC003)
 		// leaves it with no home.
-		if _, herr := openRepo(g.dir); herr == nil || herr.Code != "HS003" {
+		if _, herr := openRepo(g.dir); herr == nil || herr.Code != "SC003" {
 			return nil, nil, false
 		}
 	}
@@ -1373,7 +1373,7 @@ func checkRoot(g *Global, f *flags, format string) (any, *HSError, bool) {
 			u.Warn(fmt.Sprintf("Stopped looking for repos after %d folders; run it in a smaller folder", scanMax), "")
 		}
 		if err != nil {
-			at(dir).herr = refusalErr("HS030", "", err)
+			at(dir).herr = refusalErr("SC030", "", err)
 			return
 		}
 		for _, s := range found {
@@ -1395,12 +1395,12 @@ func checkRoot(g *Global, f *flags, format string) (any, *HSError, bool) {
 		}
 		h, err := findHome(abs)
 		if err != nil {
-			at(abs).herr = refusalErr("HS030", "", err)
+			at(abs).herr = refusalErr("SC030", "", err)
 			continue
 		}
 		real, err := resolveLink(abs)
 		if err != nil {
-			at(abs).herr = refusalErr("HS030", "", err)
+			at(abs).herr = refusalErr("SC030", "", err)
 			continue
 		}
 		dir := real // the deepest folder of the path that exists
@@ -1417,7 +1417,7 @@ func checkRoot(g *Global, f *flags, format string) (any, *HSError, bool) {
 				}
 				t.pos = append(t.pos, abs)
 				continue
-			case herr.Code != "HS003":
+			case herr.Code != "SC003":
 				at(h.tree).herr = herr
 				continue
 			}
@@ -1534,7 +1534,7 @@ func countOf(v any) (int, bool) {
 	return 0, false
 }
 
-// checkRepo is hs check in the one repo r: pos are the paths typed, absolute or relative to the
+// checkRepo is scar check in the one repo r: pos are the paths typed, absolute or relative to the
 // working folder; prefix, a root's path to r, goes before each file of a github annotation.
 func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []string, prefix string) (map[string]any, *HSError) {
 	if f.has("staged") {
@@ -1560,11 +1560,11 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		}
 		cr.timeout = time.Duration(n) * time.Millisecond
 	}
-	allowVar := os.Getenv("HS_ALLOW")
+	allowVar := os.Getenv("SCAR_ALLOW")
 	if allowVar != "" && inAgentShell() && !r.Cfg.Guards.AgentAllow {
-		// A script the agent wrote can set HS_ALLOW where the pre-tool-use hook cannot see it.
-		r.logEvent(Event{Type: "refused", Source: "check", Detail: "HS_ALLOW in an agent shell"})
-		g.ui.Warn("HS_ALLOW is ignored in an agent's shell", "Ask the user; they can reply: hs:allow <id> <reason>")
+		// A script the agent wrote can set SCAR_ALLOW where the pre-tool-use hook cannot see it.
+		r.logEvent(Event{Type: "refused", Source: "check", Detail: "SCAR_ALLOW in an agent shell"})
+		g.ui.Warn("SCAR_ALLOW is ignored in an agent's shell", "Ask the user; they can reply: scar:allow <id> <reason>")
 		allowVar = ""
 	}
 	for _, id := range strings.Split(allowVar, ",") {
@@ -1609,8 +1609,8 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		if _, herr := resolveCommit(r.Root, ref); herr != nil {
 			herr.Message = "Cannot find " + visible(ref) + " in this clone"
 			if s, _ := git(r.Root, "rev-parse", "--is-shallow-repository"); s == "true" {
-				herr.Why = "The checkout is shallow, so Hindsight cannot work out\nwhich files this change touched."
-				herr.Fix = []string{"Set fetch-depth: 0 on actions/checkout, or run hs check --ci --all"}
+				herr.Why = "The checkout is shallow, so Scarline cannot work out\nwhich files this change touched."
+				herr.Fix = []string{"Set fetch-depth: 0 on actions/checkout, or run scar check --ci --all"}
 			}
 			return nil, herr
 		}
@@ -1620,8 +1620,8 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 			if herr := (*HSError)(nil); errors.As(err, &herr) {
 				why = herr.Message // the runner's own error, built escaped
 			}
-			return nil, &HSError{Code: "HS012", Exit: 2, Message: "No merge base with " + visible(ref), Why: why,
-				Fix: []string{"git fetch, or run hs check --all"}}
+			return nil, &HSError{Code: "SC012", Exit: 2, Message: "No merge base with " + visible(ref), Why: why,
+				Fix: []string{"git fetch, or run scar check --all"}}
 		}
 		if files, err = gitNames(r.Root, "diff", "--name-only", "-z", "--diff-filter=ACMR", mb); err != nil {
 			return nil, gitListErr(err)
@@ -1695,7 +1695,7 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 	if len(cr.skips) > 0 {
 		line := skipLine(cr.skips)
 		if (ci || len(pos) > 0) && !f.has("allow-skip") {
-			skipErr = &HSError{Code: "HS016", Exit: 1, Message: plural(len(cr.skips), "file", "files") + " could not be checked", Why: line,
+			skipErr = &HSError{Code: "SC016", Exit: 1, Message: plural(len(cr.skips), "file", "files") + " could not be checked", Why: line,
 				Fix: skipFix(cr.skips)}
 			summaryNotes = append(summaryNotes, "Failed: "+line)
 		} else {
@@ -1710,8 +1710,8 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		}
 	}
 	for _, a := range cr.allowed {
-		if a.Reason == "HS_ALLOW" {
-			r.logEvent(Event{Type: "allowed", Lesson: a.Lesson, Source: "check", Detail: "HS_ALLOW"})
+		if a.Reason == "SCAR_ALLOW" {
+			r.logEvent(Event{Type: "allowed", Lesson: a.Lesson, Source: "check", Detail: "SCAR_ALLOW"})
 		}
 	}
 
@@ -1721,7 +1721,7 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		"allowed_not_shown": cr.allowedCap.notShown, "skipped_not_shown": cr.skippedCap.notShown}
 
 	for _, s := range cr.untrusted {
-		fix := "Read it, then run it once: hs lessons verify " + s.Lesson
+		fix := "Read it, then run it once: scar lessons verify " + s.Lesson
 		if ci {
 			fix = "Review the lesson in a pull request and commit it: --ci runs only lessons committed at HEAD"
 		}
@@ -1749,9 +1749,9 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 	var herr2 *HSError
 	if len(cr.cantRun) > 0 {
 		c := cr.cantRun[0]
-		e := &HSError{Code: "HS015", Exit: 1, Message: c.Lesson + " could not run its " + c.Check + " check",
+		e := &HSError{Code: "SC015", Exit: 1, Message: c.Lesson + " could not run its " + c.Check + " check",
 			Why: visibleSource(strings.TrimPrefix(c.Reason, errCantRun.Error()+": ")),
-			Fix: []string{"Install the tool or raise check.timeout_ms in .hindsight/config.toml"}}
+			Fix: []string{"Install the tool or raise check.timeout_ms in .scarline/config.toml"}}
 		if ci && !f.has("allow-skip") {
 			e.Why += "\nIn CI a check that cannot run counts as a failure."
 			e.Fix = append(e.Fix, "or allow skips: --allow-skip")
@@ -1825,16 +1825,16 @@ func stats0(cr *checkRun, files []string, scopeWord string, start time.Time) str
 	return fmt.Sprintf("%s · %s · %s", plural(cr.lessonsOK, "lesson", "lessons"), plural(len(files), strings.TrimSuffix(scopeWord, "s"), scopeWord), ms(time.Since(start)))
 }
 
-// stagedMissing is HS012 for hs check --staged: an object a staged file needs is not in this clone,
+// stagedMissing is SC012 for scar check --staged: an object a staged file needs is not in this clone,
 // as fillMissing is for a replay. path is escaped.
 func stagedMissing(path string) *HSError {
-	return &HSError{Code: "HS012", Exit: 2, Message: "A staged file is not in this clone: " + path,
-		Why: "hs check --staged reads staged files from git's objects, and one this file needs is missing\n(a damaged clone or index).",
+	return &HSError{Code: "SC012", Exit: 2, Message: "A staged file is not in this clone: " + path,
+		Why: "scar check --staged reads staged files from git's objects, and one this file needs is missing\n(a damaged clone or index).",
 		Fix: []string{"Stage the file again with git add, or re-clone the repo from a source you trust"}}
 }
 
-// gitListErr is a failed listing call of hs check. git's exit 128 is its fatal error about the
-// repo (a damaged index, a tree it cannot read), so it is HS002 with git's message, not a crash.
+// gitListErr is a failed listing call of scar check. git's exit 128 is its fatal error about the
+// repo (a damaged index, a tree it cannot read), so it is SC002 with git's message, not a crash.
 func gitListErr(err error) *HSError {
 	if exitCode(err) != 128 {
 		return internalErr(err)
@@ -1843,10 +1843,10 @@ func gitListErr(err error) *HSError {
 	errors.As(err, &ee)
 	_, msg, _ := strings.Cut(err.Error(), ee.Error()+": ")
 	if strings.Contains(msg, "index") {
-		return &HSError{Code: "HS002", Exit: 3, Message: "git cannot read this repo's index", Why: "git says: " + visible(msg),
+		return &HSError{Code: "SC002", Exit: 3, Message: "git cannot read this repo's index", Why: "git says: " + visible(msg),
 			Fix: []string{"Delete the index (.git/index in a plain clone), then run git reset: your files stay, staged changes become unstaged"}}
 	}
-	return &HSError{Code: "HS002", Exit: 3, Message: "git cannot list this repo's files", Why: "git says: " + visible(msg),
+	return &HSError{Code: "SC002", Exit: 3, Message: "git cannot list this repo's files", Why: "git says: " + visible(msg),
 		Fix: []string{"Run git fsck to find what is damaged, or re-clone the repo from a source you trust"}}
 }
 
@@ -1864,7 +1864,7 @@ func writeStepSummary(fs []Finding, stats string, notes ...string) {
 		return
 	}
 	var b strings.Builder
-	b.WriteString("### Hindsight\n\n")
+	b.WriteString("### Scarline\n\n")
 	if len(fs) == 0 {
 		b.WriteString("No repeats · " + stats + "\n")
 	} else {
@@ -1885,13 +1885,13 @@ func writeStepSummary(fs []Finding, stats string, notes ...string) {
 
 // skipCauses name a skip's reason in the skip line; any other reason drops its leading "is ".
 var skipCauses = map[string]string{reasonNotRegular: "not a regular file", reasonAbsLink: "an absolute link",
-	reasonLeaves: "a link out of the repo", reasonBadLink: "a link hs cannot read", reasonGit: "into the repo's git folder",
-	reasonHS: "a link into .hindsight", reasonTooMany: "too many parts or links"}
+	reasonLeaves: "a link out of the repo", reasonBadLink: "a link scar cannot read", reasonGit: "into the repo's git folder",
+	reasonHS: "a link into .scarline", reasonTooMany: "too many parts or links"}
 
 // pathSkips are the reasons a check counts a file only because a lesson's paths name it.
 var pathSkips = []string{reasonBinary, reasonInHS, reasonHS}
 
-// skipFix is HS016's Fix for skips: one line for the files the layer refused or found too big, one
+// skipFix is SC016's Fix for skips: one line for the files the layer refused or found too big, one
 // for the files a lesson's paths name.
 func skipFix(skips []skippedFile) []string {
 	var fix []string
@@ -1930,16 +1930,16 @@ func skipLine(skips []skippedFile) string {
 	return line
 }
 
-// warnSkippedFile is hs learn's and hs lessons verify's line for a file a replay's check did not read.
+// warnSkippedFile is scar learn's and scar lessons verify's line for a file a replay's check did not read.
 func warnSkippedFile(u *UI, s skippedFile) {
-	why := "Hindsight reads only regular files inside the repo, links followed inside it; this one was skipped."
+	why := "Scarline reads only regular files inside the repo, links followed inside it; this one was skipped."
 	switch {
 	case strings.HasPrefix(s.Reason, "is over "):
-		why = "Hindsight reads files up to " + sizeText(gitOutCap) + "; a bigger one is skipped, like a binary file."
+		why = "Scarline reads files up to " + sizeText(gitOutCap) + "; a bigger one is skipped, like a binary file."
 	case s.Reason == reasonBinary:
-		why = "Hindsight checks text files only; this one holds a NUL byte, and the lesson's paths name it."
+		why = "Scarline checks text files only; this one holds a NUL byte, and the lesson's paths name it."
 	case s.Reason == reasonInHS:
-		why = "Hindsight does not check files in .hindsight; the lesson's paths name this one."
+		why = "Scarline does not check files in .scarline; the lesson's paths name this one."
 	}
 	u.Warn(visible(s.Path)+" was not checked: it "+visible(s.Reason), why)
 }
@@ -1950,12 +1950,12 @@ func warnTrust(u *UI, id string, err error) {
 	if err == nil {
 		return
 	}
-	fix := "Then run hs lessons verify " + id
+	fix := "Then run scar lessons verify " + id
 	var fr *fileRefused
 	if errors.As(err, &fr) && fr.Reason == reasonHSLink {
-		// Rel is the part that is the link (.hindsight/state), not the file asked for: deleting
+		// Rel is the part that is the link (.scarline/state), not the file asked for: deleting
 		// that file would delete the link's target.
-		fix = "Delete the link " + visible(fr.Rel) + ", then run hs lessons verify " + id
+		fix = "Delete the link " + visible(fr.Rel) + ", then run scar lessons verify " + id
 	}
 	u.Warn("This machine could not record that you trust the command", visible(err.Error())+"\n"+fix)
 }
@@ -1971,9 +1971,9 @@ func unreviewedLessons(r *Repo, ls []*Lesson) map[string]bool {
 		}
 		return m
 	}
-	// --ignored too: a repo that keeps lessons out of git (hs init --local) has them only as
+	// --ignored too: a repo that keeps lessons out of git (scar init --local) has them only as
 	// ignored files, and git status lists those only with it ("!! path").
-	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".hindsight/lessons")
+	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".scarline/lessons")
 	if err != nil || !hasHead(r.Root) {
 		for _, l := range ls {
 			m[l.Path] = true
@@ -1988,7 +1988,7 @@ func unreviewedLessons(r *Repo, ls []*Lesson) map[string]bool {
 	return m
 }
 
-// --- trust on first use for command checks: .hindsight/state/trusted.jsonl, local only ---
+// --- trust on first use for command checks: .scarline/state/trusted.jsonl, local only ---
 
 // commandHash is keyed by this user's allow key: a trusted.jsonl from git, or a line an
 // agent appended without the key, trusts nothing. "" (no key) trusts nothing either.
@@ -2008,7 +2008,7 @@ type trustRecord struct {
 
 func (r *Repo) trustedCommands() map[string]bool {
 	m := map[string]bool{}
-	readJSONL(r, ".hindsight/state/trusted.jsonl", func(t trustRecord) {
+	readJSONL(r, ".scarline/state/trusted.jsonl", func(t trustRecord) {
 		if t.SHA256 != "" {
 			m[t.SHA256] = true
 		}
@@ -2021,7 +2021,7 @@ func (r *Repo) trust(checks []Check) error {
 	have := r.trustedCommands()
 	for _, c := range checks {
 		if h := commandHash(c.Command); c.Kind() == "command" && h != "" && !have[h] {
-			if err := appendJSONL(r, ".hindsight/state/trusted.jsonl", trustRecord{h}); err != nil {
+			if err := appendJSONL(r, ".scarline/state/trusted.jsonl", trustRecord{h}); err != nil {
 				return err
 			}
 			have[h] = true
@@ -2085,7 +2085,7 @@ func allowHintText(id, file string) string {
 	if mark == "" {
 		return "no inline waiver: " + file + " has no comments"
 	}
-	s := mark + " hs:allow " + id + " <reason>"
+	s := mark + " scar:allow " + id + " <reason>"
 	switch mark {
 	case "<!--":
 		s += " -->"
@@ -2185,7 +2185,7 @@ func namedPath(cwd, p string) string {
 	return realPath(abs)
 }
 
-// underPaths keeps files inside the given paths (relative to where hs was started).
+// underPaths keeps files inside the given paths (relative to where scar was started).
 func underPaths(root, cwd string, files, paths []string) []string {
 	var prefixes []string
 	for _, p := range paths {
@@ -2225,7 +2225,7 @@ func annotation(fd Finding) string {
 	if fd.Column > 0 {
 		props = append(props, fmt.Sprintf("col=%d,endColumn=%d", fd.Column, fd.EndColumn))
 	}
-	props = append(props, "title="+escProp.Replace("Hindsight "+fd.Lesson))
+	props = append(props, "title="+escProp.Replace("Scarline "+fd.Lesson))
 	msg := fd.Rule
 	if fd.Fix != "" {
 		msg += " Fix: " + fd.Fix
@@ -2299,7 +2299,7 @@ func byteAt(s string, n int) int {
 }
 
 // inAgentShell is true under an agent's shell tool: Claude Code sets CLAUDE_CODE_CHILD_SESSION=1
-// (not in IDE terminals, so a person there keeps HS_ALLOW) and Codex sets CODEX_THREAD_ID. A
+// (not in IDE terminals, so a person there keeps SCAR_ALLOW) and Codex sets CODEX_THREAD_ID. A
 // script can clear those, so it is also true when a parent process is an agent (section 10 of
 // docs/specs/workspace.md); a process the agent detaches from itself has none (Accepted limits).
 func inAgentShell() bool {
@@ -2310,21 +2310,21 @@ func inAgentShell() bool {
 	case agentParentSeam != nil:
 		_, ok := agentParentSeam()
 		return ok
-	case hstestBuild:
+	case scartestBuild:
 		return false
 	}
 	_, ok := agentParent(0)
 	return ok
 }
 
-// agentParentSeam, when a test sets it, stands in for the walk from hs's parent. A test build
+// agentParentSeam, when a test sets it, stands in for the walk from scar's parent. A test build
 // that leaves it nil walks nothing, so no test depends on the agent that runs it.
 var agentParentSeam func() (who string, ok bool)
 
 // The parent walk's limit, and the name a step it cannot read gets: such a step counts as an agent.
 const (
 	maxParentSteps = 64
-	unreadableStep = "a process Hindsight cannot read"
+	unreadableStep = "a process Scarline cannot read"
 )
 
 // statParent reads the short name and parent of a Linux /proc/<pid>/stat,

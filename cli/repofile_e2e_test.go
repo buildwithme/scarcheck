@@ -1,10 +1,10 @@
 package main
 
 // Checks 3, 4 and 5 and the hook part of check 6 of docs/specs/hands-off-p1d-repo-files.md, end to
-// end: each runs the hs binary as an agent or a person would, in a repo with a fresh test home
+// end: each runs the scar binary as an agent or a person would, in a repo with a fresh test home
 // (newTestRepo), and asserts its time limit, its exit code, its error code, the peak memory of the
 // agent hooks, and that no crash report appears. Every refusal has a positive control that shows
-// the attack works without hs. Then hs check's own rows: a damaged repo, the CI step summary, a
+// the attack works without scar. Then scar check's own rows: a damaged repo, the CI step summary, a
 // check that cannot run in CI, the trust warning and the help text.
 
 import (
@@ -30,7 +30,7 @@ import (
 // hookPeak is the most memory an agent hook may use on a bad repo file (check 3).
 const hookPeak = 100 << 20
 
-// e2eRun is what one run of the hs binary did.
+// e2eRun is what one run of the scar binary did.
 type e2eRun struct {
 	code int
 	out  string // stdout, then stderr
@@ -43,7 +43,7 @@ type e2eRun struct {
 // is this test binary started anew, and its child is the program measured: on Linux, Go starts a
 // child with vfork and the kernel folds the parent's memory high-water mark into the child's at
 // exec, so a program started straight from this test binary would report the test binary's peak.
-const spawnResult = "HS_E2E_SPAWN_RESULT"
+const spawnResult = "SCAR_E2E_SPAWN_RESULT"
 
 // The spawner ends with syscall.Exit: os.Exit in a -race build sleeps a second first (GORACE
 // atexit_sleep_ms), which every run would take.
@@ -70,7 +70,7 @@ func init() {
 	syscall.Exit(0)
 }
 
-// hsE2E runs the hstest build of hs in dir with args and stdin, in the test's environment, so the
+// hsE2E runs the scartest build of scar in dir with args and stdin, in the test's environment, so the
 // child's home is the one newTestRepo set. A run still going after limit is killed and marked hung.
 func hsE2E(t *testing.T, limit time.Duration, dir, stdin string, args ...string) e2eRun {
 	t.Helper()
@@ -148,7 +148,7 @@ func (r e2eRun) want(t *testing.T, what string, code int, texts ...string) {
 	}
 }
 
-// e2eHook runs `hs hook claude-code <event>` with what an agent sends: session s1, the cwd, and fields.
+// e2eHook runs `scar hook claude-code <event>` with what an agent sends: session s1, the cwd, and fields.
 func e2eHook(t *testing.T, limit time.Duration, root, event string, fields map[string]any) e2eRun {
 	t.Helper()
 	in := map[string]any{"session_id": "s1", "cwd": root}
@@ -233,8 +233,8 @@ const (
 	momentLesson = "rule: Use dayjs, not moment.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'from \"moment\"'\n    paths: ['*.js']\n"
 )
 
-// Check 3: a FIFO or a link where hs keeps its config, its lessons or its state makes no agent hook
-// wait, read without limit, use much memory or write outside the repo, and hs check stops at once
+// Check 3: a FIFO or a link where scar keeps its config, its lessons or its state makes no agent hook
+// wait, read without limit, use much memory or write outside the repo, and scar check stops at once
 // with its code.
 func TestE2EBadStateFiles(t *testing.T) {
 	in := func(tr *testRepo, p string) string { return filepath.Join(tr.root, p) }
@@ -261,25 +261,25 @@ func TestE2EBadStateFiles(t *testing.T) {
 		name      string
 		plant     func(t *testing.T, tr *testRepo) (fifo string)
 		reader    bool     // a process holds the FIFO open for reading
-		code      int      // hs check's exit
-		texts     []string // in hs check's output
+		code      int      // scar check's exit
+		texts     []string // in scar check's output
 		zeroLink  string   // a link to /dev/zero
 		docsLink  string   // a link to docs/
-		hookState bool     // hs hooks status reads the FIFO too
+		hookState bool     // scar hooks status reads the FIFO too
 	}{
-		{name: "a FIFO at config.toml", plant: fifoAt(".hindsight/config.toml"), code: 2,
-			texts: []string{"HS030", ".hindsight/config.toml cannot be read: " + reasonNotRegular}},
-		{name: "a FIFO at the lessons folder", plant: fifoAt(".hindsight/lessons"), code: 1,
-			texts: []string{"HS020", ".hindsight/lessons cannot be read"}},
-		{name: "a FIFO at hooks.jsonl", plant: fifoAt(".hindsight/state/hooks.jsonl"), hookState: true},
-		{name: "a FIFO at hooks.jsonl a process reads", plant: fifoAt(".hindsight/state/hooks.jsonl"), reader: true, hookState: true},
+		{name: "a FIFO at config.toml", plant: fifoAt(".scarline/config.toml"), code: 2,
+			texts: []string{"SC030", ".scarline/config.toml cannot be read: " + reasonNotRegular}},
+		{name: "a FIFO at the lessons folder", plant: fifoAt(".scarline/lessons"), code: 1,
+			texts: []string{"SC020", ".scarline/lessons cannot be read"}},
+		{name: "a FIFO at hooks.jsonl", plant: fifoAt(".scarline/state/hooks.jsonl"), hookState: true},
+		{name: "a FIFO at hooks.jsonl a process reads", plant: fifoAt(".scarline/state/hooks.jsonl"), reader: true, hookState: true},
 		{name: "a lesson linked to /dev/zero", plant: func(t *testing.T, tr *testRepo) string {
-			symlink(t, "/dev/zero", in(tr, ".hindsight/lessons/L-1.md"))
+			symlink(t, "/dev/zero", in(tr, ".scarline/lessons/L-1.md"))
 			return ""
-		}, code: 1, texts: []string{"HS020", ".hindsight/lessons/L-1.md cannot be read"}, zeroLink: ".hindsight/lessons/L-1.md"},
-		{name: "the lessons folder linked to docs", plant: linkToDocs(".hindsight/lessons"), code: 1,
-			texts: []string{"HS020", ".hindsight/lessons cannot be read"}, docsLink: ".hindsight/lessons"},
-		{name: "the state folder linked to docs", plant: linkToDocs(".hindsight/state"), docsLink: ".hindsight/state"},
+		}, code: 1, texts: []string{"SC020", ".scarline/lessons/L-1.md cannot be read"}, zeroLink: ".scarline/lessons/L-1.md"},
+		{name: "the lessons folder linked to docs", plant: linkToDocs(".scarline/lessons"), code: 1,
+			texts: []string{"SC020", ".scarline/lessons cannot be read"}, docsLink: ".scarline/lessons"},
+		{name: "the state folder linked to docs", plant: linkToDocs(".scarline/state"), docsLink: ".scarline/state"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -335,9 +335,9 @@ func TestE2EBadStateFiles(t *testing.T) {
 				r.want(t, h.event, 0)
 				r.lean(t, h.event)
 			}
-			hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "check").want(t, "hs check", c.code, c.texts...)
+			hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "check").want(t, "scar check", c.code, c.texts...)
 			if c.hookState {
-				hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "status").want(t, "hs hooks status", 0)
+				hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "status").want(t, "scar hooks status", 0)
 			}
 
 			if rfd >= 0 {
@@ -354,11 +354,11 @@ func TestE2EBadStateFiles(t *testing.T) {
 				t.Errorf("docs/ changed:\n%v\nwas\n%v", got, docs)
 			}
 			e2eNoCrash(t, c.name)
-			if c.docsLink == ".hindsight/state" {
+			if c.docsLink == ".scarline/state" {
 				// Positive control: a plain append to the state folder lands in docs/.
-				e2eAppend(t, in(tr, ".hindsight/state/events.jsonl"))
+				e2eAppend(t, in(tr, ".scarline/state/events.jsonl"))
 				if b, _ := os.ReadFile(in(tr, "docs/events.jsonl")); string(b) != "x\n" {
-					t.Errorf("positive control: echo >> .hindsight/state/events.jsonl did not land in docs/: %q", b)
+					t.Errorf("positive control: echo >> .scarline/state/events.jsonl did not land in docs/: %q", b)
 				}
 			}
 		})
@@ -371,7 +371,7 @@ func TestE2EStopHookReadsToTheSizeAtOpen(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	transcript := e2eTranscript(t, tr)
-	p := filepath.Join(tr.root, ".hindsight", "state", "candidates.jsonl")
+	p := filepath.Join(tr.root, ".scarline", "state", "candidates.jsonl")
 	line := `{"id":"s1-9","session":"s1","turn":9,"text":"no, use pnpm","good_command":"pnpm i"}` + "\n"
 	chunk := []byte(strings.Repeat(line, (64<<10)/len(line)))
 	// appender appends chunk to p without pause until stop or ceiling, from at once or, with
@@ -479,8 +479,8 @@ func TestE2EPostToolUseLeaksNothingThroughALink(t *testing.T) {
 	e2eNoCrash(t, "post-tool-use")
 }
 
-// Check 4: a settings file hs cannot read hangs neither hs hooks status nor install, is named on its
-// agent's row, and install refuses it with HS041; nothing crashes.
+// Check 4: a settings file scar cannot read hangs neither scar hooks status nor install, is named on its
+// agent's row, and install refuses it with SC041; nothing crashes.
 func TestE2EHooksSettingsCannotBeRead(t *testing.T) {
 	kinds := []struct {
 		name, reason string
@@ -527,11 +527,11 @@ func TestE2EHooksSettingsCannotBeRead(t *testing.T) {
 					t.Errorf("hooks status: no %q on the %s row:\n%s", want, tg.agent, r.out)
 				}
 				hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "install", tg.agent, "--scope", tg.scope).
-					want(t, "hooks install", 1, "HS041", tg.rel+" cannot be read, so it was not changed: "+k.reason)
+					want(t, "hooks install", 1, "SC041", tg.rel+" cannot be read, so it was not changed: "+k.reason)
 				if after, err := os.Lstat(p); err != nil || after.Mode() != before.Mode() {
 					t.Errorf("install changed %s: %v", tg.rel, err)
 				}
-				e2eNoCrash(t, "hs hooks")
+				e2eNoCrash(t, "scar hooks")
 			})
 		}
 	}
@@ -541,7 +541,7 @@ func TestE2EHooksSettingsCannotBeRead(t *testing.T) {
 func TestE2EHooksStatusFIFOs(t *testing.T) {
 	for _, c := range []struct {
 		name, fifo string
-		ci         bool // a workflow that runs hs check is there besides the FIFO
+		ci         bool // a workflow that runs scar check is there besides the FIFO
 	}{
 		{".github/workflows", ".github/workflows", false},
 		{".github/workflows/ci.yml", ".github/workflows/ci.yml", true},
@@ -551,7 +551,7 @@ func TestE2EHooksStatusFIFOs(t *testing.T) {
 			tr := newTestRepo(t)
 			tr.init("claude-code")
 			if c.ci {
-				tr.write(".github/workflows/other.yml", "run: hs check\n")
+				tr.write(".github/workflows/other.yml", "run: scar check\n")
 			}
 			p := filepath.Join(tr.root, c.fifo)
 			os.RemoveAll(p)
@@ -568,17 +568,17 @@ func TestE2EHooksStatusFIFOs(t *testing.T) {
 					t.Errorf("hooks status: pre-commit is not off:\n%s", r.out)
 				}
 				hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "install", "pre-commit").
-					want(t, "hooks install pre-commit", 0, "add `hs check --staged` to that hook yourself")
+					want(t, "hooks install pre-commit", 0, "add `scar check --staged` to that hook yourself")
 			}
 			if fi, err := os.Lstat(p); err != nil || fi.Mode()&fs.ModeNamedPipe == 0 {
 				t.Errorf("the FIFO at %s was replaced: %v", c.fifo, err)
 			}
-			e2eNoCrash(t, "hs hooks")
+			e2eNoCrash(t, "scar hooks")
 		})
 	}
 }
 
-// Check 4: uninstall of a settings file over 1 MB that holds Hindsight's hooks fails for that file.
+// Check 4: uninstall of a settings file over 1 MB that holds Scarline's hooks fails for that file.
 func TestE2EHooksUninstallBigSettings(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -592,15 +592,15 @@ func TestE2EHooksUninstallBigSettings(t *testing.T) {
 	big := withHooks(maxSettings)
 	putFile(t, p, big)
 	hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "uninstall", "claude-code").
-		want(t, "uninstall over 1 MB", 1, "HS041", ".claude/settings.json cannot be read, so it was not changed: "+reasonOver(maxSettings))
+		want(t, "uninstall over 1 MB", 1, "SC041", ".claude/settings.json cannot be read, so it was not changed: "+reasonOver(maxSettings))
 	if b, _ := os.ReadFile(p); string(b) != big {
 		t.Error("uninstall changed the settings file over 1 MB")
 	}
-	e2eNoCrash(t, "hs hooks uninstall")
+	e2eNoCrash(t, "scar hooks uninstall")
 	// Positive control: the same file under 1 MB loses its hooks.
 	putFile(t, p, withHooks(1000))
 	hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "uninstall", "claude-code").want(t, "positive control: uninstall under 1 MB", 0)
-	if strings.Contains(tr.read(".claude/settings.json"), "hs hook") {
+	if strings.Contains(tr.read(".claude/settings.json"), "scar hook") {
 		t.Error("positive control: uninstall under 1 MB left the hooks")
 	}
 }
@@ -623,7 +623,7 @@ func TestE2EHooksFolderStillWorks(t *testing.T) {
 			t.Errorf("install wrote %v, %v; want an executable .githooks/pre-commit", fi, err)
 		}
 		hooks(t, tr, "status").want(t, "status", 0, ".githooks/pre-commit")
-		e2eNoCrash(t, "hs hooks")
+		e2eNoCrash(t, "scar hooks")
 	})
 	t.Run("core.hooksPath typed in another letter case", func(t *testing.T) {
 		tr := setup(t)
@@ -637,7 +637,7 @@ func TestE2EHooksFolderStillWorks(t *testing.T) {
 		if !fileExists(filepath.Join(tr.root, ".githooks", "pre-commit")) {
 			t.Error("install did not write .githooks/pre-commit")
 		}
-		e2eNoCrash(t, "hs hooks")
+		e2eNoCrash(t, "scar hooks")
 	})
 	t.Run("a hook over 1 MB is kept as pre-commit.local", func(t *testing.T) {
 		tr := setup(t)
@@ -649,16 +649,16 @@ func TestE2EHooksFolderStillWorks(t *testing.T) {
 			t.Errorf("the hook past 1 MB was not kept as pre-commit.local: %d bytes", len(b))
 		}
 		if b, _ := os.ReadFile(hook); string(b) != preCommitScript(false) {
-			t.Errorf("pre-commit is not hs's hook: %d bytes", len(b))
+			t.Errorf("pre-commit is not scar's hook: %d bytes", len(b))
 		}
-		e2eNoCrash(t, "hs hooks")
+		e2eNoCrash(t, "scar hooks")
 	})
 	t.Run("status follows an in-repo link at pre-commit", func(t *testing.T) {
 		tr := setup(t)
-		tr.write("scripts/pre-commit", "#!/bin/sh\nhs check --staged\n")
+		tr.write("scripts/pre-commit", "#!/bin/sh\nscar check --staged\n")
 		symlink(t, "../../scripts/pre-commit", filepath.Join(tr.root, ".git", "hooks", "pre-commit"))
 		hooks(t, tr, "status").want(t, "status", 0, "on   .git/hooks/pre-commit (through a link to scripts/pre-commit)")
-		e2eNoCrash(t, "hs hooks")
+		e2eNoCrash(t, "scar hooks")
 	})
 	t.Run(".claude -> cfg/claude", func(t *testing.T) {
 		tr := setup(t)
@@ -667,13 +667,13 @@ func TestE2EHooksFolderStillWorks(t *testing.T) {
 		if !fileExists(filepath.Join(tr.root, "cfg", "claude", "settings.json")) {
 			t.Error("install did not write cfg/claude/settings.json")
 		}
-		e2eNoCrash(t, "hs hooks")
+		e2eNoCrash(t, "scar hooks")
 	})
 }
 
-// Check 5: hs learn with .hindsight/lessons a link to docs/ stops with HS020 and writes nothing there.
+// Check 5: scar learn with .scarline/lessons a link to docs/ stops with SC020 and writes nothing there.
 func TestE2ELessonsLinkStopsLearn(t *testing.T) {
-	t.Run("hs learn", func(t *testing.T) {
+	t.Run("scar learn", func(t *testing.T) {
 		tr := newTestRepo(t)
 		tr.init("claude-code")
 		tr.write("a.js", "import m from \"moment\"\n")
@@ -682,36 +682,36 @@ func TestE2ELessonsLinkStopsLearn(t *testing.T) {
 		tr.write("a.js", "import d from \"dayjs\"\n")
 		tr.git("commit", "-qam", "Replace moment with dayjs")
 		tr.write("docs/readme.md", "docs\n")
-		lessons := filepath.Join(tr.root, ".hindsight", "lessons")
+		lessons := filepath.Join(tr.root, ".scarline", "lessons")
 		os.RemoveAll(lessons)
 		symlink(t, "../docs", lessons)
 		docs := entriesUnder(t, filepath.Join(tr.root, "docs"))
 		hsE2E(t, 10*time.Second, tr.root, "", "--no-input", "learn", "--from-commit", "HEAD", "--rule", "Use dayjs, not moment.", "--yes").
-			want(t, "hs learn", 1, "HS020", ".hindsight/lessons cannot be read")
+			want(t, "scar learn", 1, "SC020", ".scarline/lessons cannot be read")
 		if got := entriesUnder(t, filepath.Join(tr.root, "docs")); !sameTree(got, docs) {
-			t.Errorf("hs learn changed docs/:\n%v", got)
+			t.Errorf("scar learn changed docs/:\n%v", got)
 		}
-		e2eNoCrash(t, "hs learn")
+		e2eNoCrash(t, "scar learn")
 		e2eLands(t, filepath.Join(lessons, "L-001.md"), filepath.Join(tr.root, "docs", "L-001.md"))
 	})
 }
 
-// Check 5: hs init with .hindsight/.gitignore a link to the repo's .gitignore stops before its first write.
+// Check 5: scar init with .scarline/.gitignore a link to the repo's .gitignore stops before its first write.
 func TestE2EInitStaysInTheRepo(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.write(".gitignore", "node_modules/\n")
-	os.MkdirAll(filepath.Join(tr.root, ".hindsight"), 0o755)
-	link := filepath.Join(tr.root, ".hindsight", ".gitignore")
+	os.MkdirAll(filepath.Join(tr.root, ".scarline"), 0o755)
+	link := filepath.Join(tr.root, ".scarline", ".gitignore")
 	symlink(t, "../.gitignore", link)
 	hsE2E(t, 10*time.Second, tr.root, "", "--no-input", "init", "--yes", "--no-hooks", "--no-import", "--targets", "claude-code").
-		want(t, "hs init", 1, "HS020", ".hindsight/.gitignore cannot be read")
+		want(t, "scar init", 1, "SC020", ".scarline/.gitignore cannot be read")
 	if tr.read(".gitignore") != "node_modules/\n" {
-		t.Errorf("hs init changed the repo's .gitignore: %q", tr.read(".gitignore"))
+		t.Errorf("scar init changed the repo's .gitignore: %q", tr.read(".gitignore"))
 	}
-	if _, err := os.Lstat(filepath.Join(tr.root, ".hindsight", "config.toml")); err == nil {
-		t.Error("hs init wrote .hindsight/config.toml before it refused")
+	if _, err := os.Lstat(filepath.Join(tr.root, ".scarline", "config.toml")); err == nil {
+		t.Error("scar init wrote .scarline/config.toml before it refused")
 	}
-	e2eNoCrash(t, "hs init")
+	e2eNoCrash(t, "scar init")
 	e2eLands(t, link, filepath.Join(tr.root, ".gitignore"))
 }
 
@@ -722,7 +722,7 @@ func TestE2EHardLinkedStateGetsNothing(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-001", npmLesson)
 	outside := filepath.Join(filepath.Dir(tr.root), "outside")
-	state := filepath.Join(tr.root, ".hindsight", "state")
+	state := filepath.Join(tr.root, ".scarline", "state")
 	for _, n := range []string{"allowances.jsonl", "events.jsonl"} {
 		putFile(t, filepath.Join(outside, n), "outside\n")
 		os.Remove(filepath.Join(state, n))
@@ -745,7 +745,7 @@ func TestE2EHardLinkedStateGetsNothing(t *testing.T) {
 	}
 }
 
-// Check 5: hs hooks install writes nothing through .claude linked into the git folder or out of the
+// Check 5: scar hooks install writes nothing through .claude linked into the git folder or out of the
 // repo, nor through .husky/pre-commit linked to the git hook.
 func TestE2EHooksInstallStaysInTheRepo(t *testing.T) {
 	for _, c := range []struct {
@@ -762,11 +762,11 @@ func TestE2EHooksInstallStaysInTheRepo(t *testing.T) {
 			os.MkdirAll(target, 0o755)
 			before := entriesUnder(t, target)
 			symlink(t, c.target, filepath.Join(tr.root, ".claude"))
-			hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "install", "claude-code").want(t, "hooks install claude-code", 1, "HS020", c.text)
+			hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "install", "claude-code").want(t, "hooks install claude-code", 1, "SC020", c.text)
 			if got := entriesUnder(t, target); !sameTree(got, before) {
 				t.Errorf("install wrote in %s:\n%v", c.target, got)
 			}
-			e2eNoCrash(t, "hs hooks install")
+			e2eNoCrash(t, "scar hooks install")
 			e2eLands(t, filepath.Join(tr.root, ".claude", "settings.json"), filepath.Join(target, "settings.json"))
 		})
 	}
@@ -780,11 +780,11 @@ func TestE2EHooksInstallStaysInTheRepo(t *testing.T) {
 		link := filepath.Join(tr.root, ".husky", "pre-commit")
 		symlink(t, "../.git/hooks/pre-commit", link)
 		hsE2E(t, 3*time.Second, tr.root, "", "--no-input", "hooks", "install", "pre-commit").
-			want(t, "hooks install pre-commit", 1, "HS020", ".husky/pre-commit links into the repo's git folder")
+			want(t, "hooks install pre-commit", 1, "SC020", ".husky/pre-commit links into the repo's git folder")
 		if b, _ := os.ReadFile(hook); !bytes.Equal(b, theirs) {
 			t.Errorf("the git hook changed: %q", b)
 		}
-		e2eNoCrash(t, "hs hooks install")
+		e2eNoCrash(t, "scar hooks install")
 		e2eLands(t, link, hook)
 	})
 }
@@ -793,7 +793,7 @@ func TestE2EHooksInstallStaysInTheRepo(t *testing.T) {
 // grant would allow is blocked within 2 s; the hook does not wait for the lock.
 func TestE2EAllowanceLogLocked(t *testing.T) {
 	tr, _, _ := blockRepo(t)
-	holder := lockLogFile(t, filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl"))
+	holder := lockLogFile(t, filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl"))
 	npm := bashTool("npm i left-pad")
 	npm["session_id"] = "s" // the session blockRepo's grant is for
 	r := e2eHook(t, 2*time.Second, tr.root, "pre-tool-use", npm)
@@ -831,7 +831,7 @@ func TestE2EPeakIsTheChildsOwn(t *testing.T) {
 
 // Check 3, the config rows: a config.toml of 250 KB nested to the end, or a config.local.toml that
 // only opens tables, is refused before TOML decodes it, whose memory grows with the square of the
-// depth. hs check stops within 1 s with HS030; each agent hook ends within 1 s, exit 0, under 100 MB.
+// depth. scar check stops within 1 s with SC030; each agent hook ends within 1 s, exit 0, under 100 MB.
 func TestE2ENestedConfig(t *testing.T) {
 	// Positive control: at 1000 levels, 4 KB, the decoder allocates over 64 MB.
 	var before, after runtime.MemStats
@@ -851,7 +851,7 @@ func TestE2ENestedConfig(t *testing.T) {
 			tr.init("claude-code")
 			tr.lesson("L-001", npmLesson)
 			tr.write("src/a.js", "const a = 1\n")
-			putFile(t, filepath.Join(tr.root, ".hindsight", c.file), c.text)
+			putFile(t, filepath.Join(tr.root, ".scarline", c.file), c.text)
 			transcript := e2eTranscript(t, tr)
 			for _, h := range []struct {
 				event  string
@@ -865,13 +865,13 @@ func TestE2ENestedConfig(t *testing.T) {
 				r.want(t, h.event, 0)
 				r.lean(t, h.event)
 			}
-			hsE2E(t, time.Second, tr.root, "", "--no-input", "check").want(t, "hs check", 2, "HS030", ".hindsight/"+c.file, "nested too deeply")
+			hsE2E(t, time.Second, tr.root, "", "--no-input", "check").want(t, "scar check", 2, "SC030", ".scarline/"+c.file, "nested too deeply")
 			e2eNoCrash(t, c.file)
 		})
 	}
 }
 
-// A damaged index fails each form of hs check with HS002 and git's own message, not a crash report;
+// A damaged index fails each form of scar check with SC002 and git's own message, not a crash report;
 // so does a tree git cannot read.
 func TestE2ECheckDamagedRepo(t *testing.T) {
 	forms := [][]string{{"check"}, {"check", "--staged"}, {"check", "--all"}, {"check", "--base", "HEAD"}}
@@ -880,7 +880,7 @@ func TestE2ECheckDamagedRepo(t *testing.T) {
 		tr.init("claude-code")
 		tr.lesson("L-001", mistakeLesson)
 		tr.git("add", "-A")
-		tr.git("commit", "-qm", "hs init")
+		tr.git("commit", "-qm", "scar init")
 		putFile(t, filepath.Join(tr.root, ".git", "index"), "DIRC\x00\x00\x00\x09garbage")
 		// Positive control: git itself cannot read the index.
 		if out, err := exec.Command("git", "-C", tr.root, "ls-files").CombinedOutput(); exitCode(err) != 128 || !strings.Contains(string(out), "index") {
@@ -888,18 +888,18 @@ func TestE2ECheckDamagedRepo(t *testing.T) {
 		}
 		for _, args := range forms {
 			code, so, se := hsRun(tr.root, args...)
-			if code != 3 || !strings.Contains(se, "HS002") || !strings.Contains(se, "git cannot read this repo's index") || !strings.Contains(se, "git says: ") {
-				t.Errorf("hs %v: exit %d, want 3 with HS002 and git's message:\n%s%s", args, code, so, se)
+			if code != 3 || !strings.Contains(se, "SC002") || !strings.Contains(se, "git cannot read this repo's index") || !strings.Contains(se, "git says: ") {
+				t.Errorf("scar %v: exit %d, want 3 with SC002 and git's message:\n%s%s", args, code, so, se)
 			}
 		}
-		e2eNoCrash(t, "hs check on a damaged index")
+		e2eNoCrash(t, "scar check on a damaged index")
 	})
 	t.Run("a tree git cannot read", func(t *testing.T) {
 		tr := newTestRepo(t)
 		tr.init("claude-code")
 		tr.lesson("L-001", mistakeLesson)
 		tr.git("add", "-A")
-		tr.git("commit", "-qm", "hs init")
+		tr.git("commit", "-qm", "scar init")
 		tree := tr.git("rev-parse", "HEAD^{tree}")
 		if err := os.Remove(filepath.Join(tr.root, ".git", "objects", tree[:2], tree[2:])); err != nil {
 			t.Fatal(err)
@@ -908,10 +908,10 @@ func TestE2ECheckDamagedRepo(t *testing.T) {
 			t.Fatalf("positive control: git diff HEAD without its tree: %v %s", err, out)
 		}
 		code, so, se := hsRun(tr.root, "check")
-		if code != 3 || !strings.Contains(se, "HS002") || !strings.Contains(se, "git cannot list this repo's files") || !strings.Contains(se, "git says: ") {
-			t.Errorf("hs check: exit %d, want 3 with HS002 and git's message:\n%s%s", code, so, se)
+		if code != 3 || !strings.Contains(se, "SC002") || !strings.Contains(se, "git cannot list this repo's files") || !strings.Contains(se, "git says: ") {
+			t.Errorf("scar check: exit %d, want 3 with SC002 and git's message:\n%s%s", code, so, se)
 		}
-		e2eNoCrash(t, "hs check without HEAD's tree")
+		e2eNoCrash(t, "scar check without HEAD's tree")
 	})
 }
 
@@ -932,14 +932,14 @@ func TestE2EStepSummaryIsPlainText(t *testing.T) {
 	b, _ := os.ReadFile(summary)
 	s := string(b)
 	if code != 1 || !strings.Contains(s, `| L-001 | \[Go\](https:/evil.example).js:1 |`) || !strings.Contains(s, `\[Approve\](https:/evil.example)`) {
-		t.Errorf("hs check --ci: exit %d, want 1 and the names escaped in the summary:\n%s%s\nsummary:\n%s", code, so, se, s)
+		t.Errorf("scar check --ci: exit %d, want 1 and the names escaped in the summary:\n%s%s\nsummary:\n%s", code, so, se, s)
 	}
 	if strings.Contains(s, "[Go](") || strings.Contains(s, "[Approve](") {
 		t.Errorf("the summary holds a markdown link:\n%s", s)
 	}
 	// Positive control: the terminal shows the names as they are.
 	if !strings.Contains(so+se, "[Go](https:/evil.example).js") || !strings.Contains(se, "[Approve](https:/evil.example)") {
-		t.Errorf("positive control: hs check does not name the files:\n%s%s", so, se)
+		t.Errorf("positive control: scar check does not name the files:\n%s%s", so, se)
 	}
 }
 
@@ -962,7 +962,7 @@ func TestE2ECheckThatCannotRunInCI(t *testing.T) {
 		os.Remove(summary)
 		c, so, se := hsRun(tr.root, append([]string{"check", "--ci", "--all"}, args...)...)
 		b, _ := os.ReadFile(summary)
-		ok := c == code && !strings.Contains(se, "HS016")
+		ok := c == code && !strings.Contains(se, "SC016")
 		for _, s := range out {
 			ok = ok && strings.Contains(so+se, s)
 		}
@@ -970,38 +970,38 @@ func TestE2ECheckThatCannotRunInCI(t *testing.T) {
 			ok = ok && strings.Contains(string(b), s)
 		}
 		if !ok {
-			t.Errorf("%s: exit %d, want %d with %q and no HS016, and %q in the summary:\n%s%s\nsummary:\n%s", what, c, code, out, sum, so, se, b)
+			t.Errorf("%s: exit %d, want %d with %q and no SC016, and %q in the summary:\n%s%s\nsummary:\n%s", what, c, code, out, sum, so, se, b)
 		}
 	}
-	run("repeats, a skip and a check that cannot run", 1, []string{"a.js:1", "HS015", cantRun, "! " + skip}, []string{"\nFailed: " + cantRun + "\n"})
+	run("repeats, a skip and a check that cannot run", 1, []string{"a.js:1", "SC015", cantRun, "! " + skip}, []string{"\nFailed: " + cantRun + "\n"})
 	tr.git("rm", "-q", "a.js", "z.js")
 	tr.git("commit", "-qm", "no repeats")
-	run("a check that cannot run", 1, []string{"HS015", cantRun}, []string{"No repeats", "\nFailed: " + cantRun + "\n"})
+	run("a check that cannot run", 1, []string{"SC015", cantRun}, []string{"No repeats", "\nFailed: " + cantRun + "\n"})
 	run("a check that cannot run, with --allow-skip", 0, []string{"! " + cantRun, "No repeats"}, []string{"\n" + cantRun + "\n"}, "--allow-skip")
 	if b, _ := os.ReadFile(summary); strings.Contains(string(b), "Failed") {
 		t.Errorf("--allow-skip: the summary says Failed:\n%s", b)
 	}
 }
 
-// warnTrust names the part that is the link, which is the one to delete: with .hindsight/state a
-// link, deleting .hindsight/state/trusted.jsonl would delete a file where the link leads.
+// warnTrust names the part that is the link, which is the one to delete: with .scarline/state a
+// link, deleting .scarline/state/trusted.jsonl would delete a file where the link leads.
 func TestWarnTrustNamesTheLink(t *testing.T) {
 	var out, errb bytes.Buffer
-	warnTrust(&UI{out: &out, err: &errb}, "L-001", &fileRefused{".hindsight/state", reasonHSLink})
-	if want := "Delete the link .hindsight/state, then run hs lessons verify L-001"; !strings.Contains(errb.String(), want) {
+	warnTrust(&UI{out: &out, err: &errb}, "L-001", &fileRefused{".scarline/state", reasonHSLink})
+	if want := "Delete the link .scarline/state, then run scar lessons verify L-001"; !strings.Contains(errb.String(), want) {
 		t.Errorf("warnTrust: no %q:\n%s", want, errb.String())
 	}
 	// Through the layer: the trust record's append under a linked state folder.
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	tr.write("docs/readme.md", "docs\n")
-	state := filepath.Join(tr.root, ".hindsight", "state")
+	state := filepath.Join(tr.root, ".scarline", "state")
 	os.RemoveAll(state)
 	symlink(t, "../docs", state)
 	docs := entriesUnder(t, filepath.Join(tr.root, "docs"))
 	errb.Reset()
 	warnTrust(&UI{out: &out, err: &errb}, "L-001", tr.repo().trust([]Check{{Command: "true"}}))
-	if want := "Delete the link .hindsight/state, then"; !strings.Contains(errb.String(), want) {
+	if want := "Delete the link .scarline/state, then"; !strings.Contains(errb.String(), want) {
 		t.Errorf("warnTrust after a refused trust record: no %q:\n%s", want, errb.String())
 	}
 	if got := entriesUnder(t, filepath.Join(tr.root, "docs")); !sameTree(got, docs) {
@@ -1009,15 +1009,15 @@ func TestWarnTrustNamesTheLink(t *testing.T) {
 	}
 }
 
-// hs check --help names every flag hs check takes.
+// scar check --help names every flag scar check takes.
 func TestCheckHelpNamesItsFlags(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"check", "--help"}, &out, &errb); code != 0 {
-		t.Fatalf("hs check --help: exit %d\n%s", code, errb.String())
+		t.Fatalf("scar check --help: exit %d\n%s", code, errb.String())
 	}
 	for _, flag := range []string{"--staged", "--all", "--base", "--lesson", "--ci", "--format", "--timeout", "--fix", "--allow-skip"} {
 		if !strings.Contains(out.String(), "  "+flag+" ") {
-			t.Errorf("hs check --help does not name %s:\n%s", flag, out.String())
+			t.Errorf("scar check --help does not name %s:\n%s", flag, out.String())
 		}
 	}
 }

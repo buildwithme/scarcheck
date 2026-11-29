@@ -1,7 +1,7 @@
 package main
 
 // The unit parts of checks 4 and 6 and the hooks part of check 9 of docs/specs/hands-off-p1d-repo-files.md:
-// hs hooks, the agent hooks, the allowance log and the transcript read and write through the file layer.
+// scar hooks, the agent hooks, the allowance log and the transcript read and write through the file layer.
 
 import (
 	"bytes"
@@ -22,14 +22,14 @@ import (
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-// hkRun runs hs in process in dir and gives its exit code and all it printed.
+// hkRun runs scar in process in dir and gives its exit code and all it printed.
 func hkRun(dir string, args ...string) (int, string) {
 	var out, errb bytes.Buffer
 	code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
 	return code, out.String() + errb.String()
 }
 
-// hkTimed is hkRun that fails when hs is still running after d; a reader stuck on fifo is then let go.
+// hkTimed is hkRun that fails when scar is still running after d; a reader stuck on fifo is then let go.
 func hkTimed(t *testing.T, d time.Duration, fifo, dir string, args ...string) (int, string) {
 	t.Helper()
 	type res struct {
@@ -42,7 +42,7 @@ func hkTimed(t *testing.T, d time.Duration, fifo, dir string, args ...string) (i
 	case r := <-done:
 		return r.code, r.out
 	case <-time.After(d):
-		t.Errorf("hs %v is still running after %v", args, d)
+		t.Errorf("scar %v is still running after %v", args, d)
 	}
 	if fifo != "" {
 		releaseFIFO(fifo)
@@ -55,7 +55,7 @@ func hkTimed(t *testing.T, d time.Duration, fifo, dir string, args ...string) (i
 	return -1, ""
 }
 
-// hkRow is the line of hs hooks status for name.
+// hkRow is the line of scar hooks status for name.
 func hkRow(out, name string) string {
 	for _, l := range strings.Split(out, "\n") {
 		if strings.HasPrefix(l, name+" ") {
@@ -103,7 +103,7 @@ func hkHook(event, cwd string, fields map[string]any) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// Check 4: a settings file hs cannot read hangs nothing, crashes nothing, and is named on its row.
+// Check 4: a settings file scar cannot read hangs nothing, crashes nothing, and is named on its row.
 func TestHooksSettingsCannotBeRead(t *testing.T) {
 	kinds := []struct {
 		name, reason string
@@ -144,8 +144,8 @@ func TestHooksSettingsCannotBeRead(t *testing.T) {
 				}
 				code, o = hkTimed(t, 3*time.Second, fifo, tr.root, "hooks", "install", tg.agent, "--scope", tg.scope)
 				want = tg.rel + " cannot be read, so it was not changed: " + k.reason
-				if code != 1 || !strings.Contains(o, "HS041") || !strings.Contains(o, want) {
-					t.Errorf("hooks install: exit %d, want 1 with HS041 and %q:\n%s", code, want, o)
+				if code != 1 || !strings.Contains(o, "SC041") || !strings.Contains(o, want) {
+					t.Errorf("hooks install: exit %d, want 1 with SC041 and %q:\n%s", code, want, o)
 				}
 				if after, err := os.Lstat(p); err != nil || after.Mode() != before.Mode() {
 					t.Errorf("install changed %s: %v, %v", tg.rel, after, err)
@@ -164,7 +164,7 @@ func TestHooksStatusFIFOs(t *testing.T) {
 		ci         bool
 	}{
 		{"workflows", ".github/workflows", nil, false},
-		{"workflow", ".github/workflows/ci.yml", map[string]string{".github/workflows/other.yml": "run: hs check\n"}, true},
+		{"workflow", ".github/workflows/ci.yml", map[string]string{".github/workflows/other.yml": "run: scar check\n"}, true},
 		{"hooks folder", ".git/hooks", nil, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -186,7 +186,7 @@ func TestHooksStatusFIFOs(t *testing.T) {
 					t.Errorf("hooks status: pre-commit is not off:\n%s", o)
 				}
 				code, o = hkTimed(t, 3*time.Second, p, tr.root, "hooks", "install", "pre-commit")
-				if code != 0 || !strings.Contains(o, "pre-commit "+reasonOpen(syscall.ENOTDIR)+"; add `hs check --staged` to that hook yourself") {
+				if code != 0 || !strings.Contains(o, "pre-commit "+reasonOpen(syscall.ENOTDIR)+"; add `scar check --staged` to that hook yourself") {
 					t.Errorf("hooks install pre-commit: exit %d, want 0 with the refusal line:\n%s", code, o)
 				}
 			}
@@ -198,7 +198,7 @@ func TestHooksStatusFIFOs(t *testing.T) {
 	}
 }
 
-// Check 4: uninstall of a settings file it cannot read fails for that file, even when the file may hold Hindsight's hooks.
+// Check 4: uninstall of a settings file it cannot read fails for that file, even when the file may hold Scarline's hooks.
 func TestHooksUninstallBigSettings(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -213,8 +213,8 @@ func TestHooksUninstallBigSettings(t *testing.T) {
 	putFile(t, p, big)
 	code, o := hkRun(tr.root, "hooks", "uninstall", "claude-code")
 	want := ".claude/settings.json cannot be read, so it was not changed: " + reasonOver(maxSettings)
-	if code != 1 || !strings.Contains(o, "HS041") || !strings.Contains(o, want) {
-		t.Errorf("uninstall of a settings file over 1 MB: exit %d, want 1 with HS041 and %q:\n%s", code, want, o)
+	if code != 1 || !strings.Contains(o, "SC041") || !strings.Contains(o, want) {
+		t.Errorf("uninstall of a settings file over 1 MB: exit %d, want 1 with SC041 and %q:\n%s", code, want, o)
 	}
 	if b, _ := os.ReadFile(p); string(b) != big {
 		t.Error("uninstall changed the settings file over 1 MB")
@@ -222,12 +222,12 @@ func TestHooksUninstallBigSettings(t *testing.T) {
 	hkNoCrash(t, tr.home)
 	// Positive control: the same file under 1 MB loses its hooks.
 	putFile(t, p, withHooks(1000))
-	if code, o := hkRun(tr.root, "hooks", "uninstall", "claude-code"); code != 0 || strings.Contains(tr.read(".claude/settings.json"), "hs hook") {
+	if code, o := hkRun(tr.root, "hooks", "uninstall", "claude-code"); code != 0 || strings.Contains(tr.read(".claude/settings.json"), "scar hook") {
 		t.Errorf("positive control: uninstall under 1 MB: exit %d\n%s", code, o)
 	}
 }
 
-// A settings file or .husky/pre-commit that links out of the repo, or by an absolute path, is HS020 and gets nothing.
+// A settings file or .husky/pre-commit that links out of the repo, or by an absolute path, is SC020 and gets nothing.
 func TestHooksSettingsLinks(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -240,8 +240,8 @@ func TestHooksSettingsLinks(t *testing.T) {
 		t.Fatalf("positive control: the OS reads the outside file through the link: %q, %v", b, err)
 	}
 	code, o := hkRun(tr.root, "hooks", "install", "claude-code")
-	if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".claude/settings.json links outside this repo") {
-		t.Errorf("install through a link out: exit %d, want 1 with HS020:\n%s", code, o)
+	if code != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, ".claude/settings.json links outside this repo") {
+		t.Errorf("install through a link out: exit %d, want 1 with SC020:\n%s", code, o)
 	}
 	if _, o := hkRun(tr.root, "hooks", "status"); !strings.Contains(hkRow(o, "claude-code"), ".claude/settings.json cannot be read: "+reasonLeaves) {
 		t.Errorf("hooks status does not name the link out:\n%s", o)
@@ -253,8 +253,8 @@ func TestHooksSettingsLinks(t *testing.T) {
 	tr.write("cfg.json", "{}\n")
 	symlink(t, filepath.Join(tr.root, "cfg.json"), link) // inside the repo, by an absolute path
 	code, o = hkRun(tr.root, "hooks", "install", "claude-code")
-	if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".claude/settings.json cannot be read: "+reasonAbsLink) {
-		t.Errorf("install through an absolute link: exit %d, want 1 with HS020:\n%s", code, o)
+	if code != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, ".claude/settings.json cannot be read: "+reasonAbsLink) {
+		t.Errorf("install through an absolute link: exit %d, want 1 with SC020:\n%s", code, o)
 	}
 	if tr.read("cfg.json") != "{}\n" {
 		t.Error("install wrote through the absolute link")
@@ -263,8 +263,8 @@ func TestHooksSettingsLinks(t *testing.T) {
 	os.MkdirAll(filepath.Dir(husky), 0o755)
 	symlink(t, "../../outside.json", husky)
 	code, o = hkRun(tr.root, "hooks", "install", "pre-commit")
-	if code != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, ".husky/pre-commit links outside this repo") {
-		t.Errorf("husky install through a link out: exit %d, want 1 with HS020:\n%s", code, o)
+	if code != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, ".husky/pre-commit links outside this repo") {
+		t.Errorf("husky install through a link out: exit %d, want 1 with SC020:\n%s", code, o)
 	}
 	if b, _ := os.ReadFile(outside); string(b) != "{}\n" {
 		t.Errorf("the outside file changed: %q", b)
@@ -283,7 +283,7 @@ func TestHooksPathFolderLinkNamed(t *testing.T) {
 		t.Fatalf("positive control: hooksFolder accepts the in-repo link: %q, %v", d, err)
 	}
 	code, o := hkRun(tr.root, "hooks", "install", "pre-commit")
-	if code != 0 || !strings.Contains(o, ".githooks is a link; add `hs check --staged` to that hook yourself") || strings.Contains(o, "scripts/hooks/pre-commit is a link") {
+	if code != 0 || !strings.Contains(o, ".githooks is a link; add `scar check --staged` to that hook yourself") || strings.Contains(o, "scripts/hooks/pre-commit is a link") {
 		t.Errorf("install with .githooks a link: exit %d, want 0 naming .githooks:\n%s", code, o)
 	}
 	if fileExists(filepath.Join(tr.root, "scripts", "hooks", "pre-commit")) {
@@ -291,23 +291,23 @@ func TestHooksPathFolderLinkNamed(t *testing.T) {
 	}
 }
 
-// A workflow that links out of the repo does not count as one that runs hs check.
+// A workflow that links out of the repo does not count as one that runs scar check.
 func TestHooksStatusWorkflowLinkOut(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	outside := filepath.Join(filepath.Dir(tr.root), "ci.yml")
-	putFile(t, outside, "run: hs check\n")
+	putFile(t, outside, "run: scar check\n")
 	wf := filepath.Join(tr.root, ".github", "workflows", "ci.yml")
 	os.MkdirAll(filepath.Dir(wf), 0o755)
 	symlink(t, "../../../ci.yml", wf)
-	if b, _ := os.ReadFile(wf); !strings.Contains(string(b), "hs check") {
+	if b, _ := os.ReadFile(wf); !strings.Contains(string(b), "scar check") {
 		t.Fatal("positive control: the OS reads the workflow through the link")
 	}
 	if _, o := hkRun(tr.root, "hooks", "status"); !strings.Contains(hkRow(o, "ci"), " off ") {
 		t.Errorf("a workflow linked out of the repo counts:\n%s", o)
 	}
 	os.Remove(wf)
-	putFile(t, wf, "run: hs check\n")
+	putFile(t, wf, "run: scar check\n")
 	if _, o := hkRun(tr.root, "hooks", "status"); !strings.Contains(hkRow(o, "ci"), " on ") {
 		t.Errorf("positive control: a workflow in the repo does not count:\n%s", o)
 	}
@@ -349,7 +349,7 @@ func lockLogFile(t *testing.T, p string) *os.File {
 // Check 6: while another process holds the allowance log, a grant is neither used nor recorded, and no hook waits on it.
 func TestAllowanceLogLockedUsesNoGrant(t *testing.T) {
 	tr, _, _ := blockRepo(t)
-	log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+	log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
 	before, _ := os.ReadFile(log)
 	holder := lockLogFile(t, log)
 	npm := map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": "npm i left-pad"}}
@@ -366,8 +366,8 @@ func TestAllowanceLogLockedUsesNoGrant(t *testing.T) {
 		syscall.Flock(int(holder.Fd()), syscall.LOCK_UN)
 		<-done
 	}
-	_, out, _ := hkHook("user-prompt-submit", tr.root, map[string]any{"prompt": "hs:allow L-001 another one"})
-	if !strings.Contains(out, "could not record hs:allow L-001") {
+	_, out, _ := hkHook("user-prompt-submit", tr.root, map[string]any{"prompt": "scar:allow L-001 another one"})
+	if !strings.Contains(out, "could not record scar:allow L-001") {
 		t.Errorf("user-prompt-submit with the log locked:\n%s", out)
 	}
 	if after, _ := os.ReadFile(log); !bytes.Equal(after, before) {
@@ -383,7 +383,7 @@ func TestAllowanceLogLockedUsesNoGrant(t *testing.T) {
 // Check 6: the records are those of the file withAllowances opened and locked, not of what is at the path when it reads.
 func TestAllowanceLogReadsTheLockedFile(t *testing.T) {
 	tr, r, g := blockRepo(t)
-	log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+	log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
 	holder := lockLogFile(t, log)
 	type res struct {
 		reason string
@@ -423,24 +423,24 @@ func TestAllowanceLogReadsTheLockedFile(t *testing.T) {
 
 // Check 9: touchesState and the edit guard fold names as a disk that ignores letter case does.
 func TestStateNamesFoldAsTheDisk(t *testing.T) {
-	folded := []string{".HINDSIGHT/STATE/x", ".hindſight/state/x", ".hindsight/ﬆate/x", ".hind\u200csight/state/x"}
+	folded := []string{".SCARLINE/STATE/x", ".ſcarline/state/x", ".scarline/ﬆate/x", ".scar\u200cline/state/x"}
 	for _, n := range folded {
 		if !touchesState("cat " + n) {
 			t.Errorf("touchesState(cat %s) = false", n)
 		}
 	}
-	if touchesState("cat .hındsight/state/x") || touchesState("ls .hindsight/lessons") {
+	if touchesState("cat .hındsight/state/x") || touchesState("ls .scarline/lessons") {
 		t.Error("touchesState folds a dotless i, or sees state in lessons")
 	}
 	// Positive control: strings.ToLower leaves the long s and the ligature apart.
-	if strings.Contains(strings.ToLower(".hindſight/ﬆate/x"), ".hindsight/state") {
+	if strings.Contains(strings.ToLower(".ſcarline/ﬆate/x"), ".scarline/state") {
 		t.Fatal("positive control: strings.ToLower folds ſ or ﬆ")
 	}
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	for _, n := range folded {
 		in, _ := json.Marshal(map[string]string{"file_path": n, "content": "x"})
-		if code, se := preToolUse(tr, "Write", string(in)); code != 2 || !strings.Contains(se, ".hindsight/state") {
+		if code, se := preToolUse(tr, "Write", string(in)); code != 2 || !strings.Contains(se, ".scarline/state") {
 			t.Errorf("a Write to %s: exit %d, want 2 with the state message:\n%s", n, code, se)
 		}
 	}
@@ -452,7 +452,7 @@ func TestStateNamesFoldAsTheDisk(t *testing.T) {
 			t.Errorf("lockedFile(%s) = false", n)
 		}
 	}
-	if lockedFile(filepath.Join(tr.root, ".hindsight/lessons/L-1.md")) {
+	if lockedFile(filepath.Join(tr.root, ".scarline/lessons/L-1.md")) {
 		t.Error("lockedFile takes a lesson for state")
 	}
 }
@@ -479,14 +479,14 @@ func TestPostToolUseReadsWhereTheToolNamed(t *testing.T) {
 	}
 }
 
-// A config hs cannot use stops a hook with one line on stderr and exit 0.
+// A config scar cannot use stops a hook with one line on stderr and exit 0.
 func TestHookConfigErrorSaysSo(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	tr.write(".hindsight/config.toml", "version = [\n")
+	tr.write(".scarline/config.toml", "version = [\n")
 	code, out, se := hkHook("pre-tool-use", tr.root, map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": "ls"}})
-	if code != 0 || out != "" || strings.Count(se, "\n") != 1 || !strings.Contains(se, "(HS030), so this hook checked nothing") {
-		t.Errorf("pre-tool-use with a broken config: exit %d, want 0 and one HS030 line:\n%s%s", code, out, se)
+	if code != 0 || out != "" || strings.Count(se, "\n") != 1 || !strings.Contains(se, "(SC030), so this hook checked nothing") {
+		t.Errorf("pre-tool-use with a broken config: exit %d, want 0 and one SC030 line:\n%s%s", code, out, se)
 	}
 }
 
@@ -496,7 +496,7 @@ func TestHookRunsWarnNothing(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - block-command: '^npm i'\n")
 	tr.write("docs/s.json", `{"blocked":["L-001"]}`)
-	sess := filepath.Join(tr.root, ".hindsight", "state", "sessions", "s.json")
+	sess := filepath.Join(tr.root, ".scarline", "state", "sessions", "s.json")
 	os.MkdirAll(filepath.Dir(sess), 0o700)
 	symlink(t, "../../../docs/s.json", sess)
 	if b, _ := os.ReadFile(sess); !strings.Contains(string(b), "L-001") {
@@ -509,11 +509,11 @@ func TestHookRunsWarnNothing(t *testing.T) {
 	if s := (&hookCtx{r: tr.repo(), in: hookInput{SessionID: "s"}}).loadSession(); len(s.Blocked) != 0 {
 		t.Errorf("a linked session was read: %+v", s)
 	}
-	if want := ".hindsight/state/sessions/s.json " + reasonHSLink; len(warned) != 1 || warned[0] != want {
+	if want := ".scarline/state/sessions/s.json " + reasonHSLink; len(warned) != 1 || warned[0] != want {
 		t.Errorf("a typed command's read of a linked session warned %q, want one %q", warned, want)
 	}
 	code, _, se := hkHook("pre-tool-use", tr.root, map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": "npm i x"}})
-	if code != 2 || !strings.Contains(se, "Hindsight blocked this command") || len(warned) != 1 {
+	if code != 2 || !strings.Contains(se, "Scarline blocked this command") || len(warned) != 1 {
 		t.Errorf("pre-tool-use: exit %d, warned %q; want 2, the first block's text and no new warning:\n%s", code, warned, se)
 	}
 	if refusedWarn == nil {
@@ -637,7 +637,7 @@ func peakHeap(f func()) uint64 {
 // recording a grant reads no record. 300000 records fill 900 KB, under the 1 MB takeAllowance reads.
 func TestAllowanceLogBigLogNoMemory(t *testing.T) {
 	tr, r, _ := blockRepo(t)
-	log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+	log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
 	f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -662,7 +662,7 @@ func TestAllowanceLogBigLogNoMemory(t *testing.T) {
 func TestAllowanceLogLongLineUsesNoGrant(t *testing.T) {
 	for _, long := range []bool{true, false} {
 		tr, _, g := blockRepo(t)
-		log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+		log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
 		f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -683,11 +683,11 @@ func TestAllowanceLogLongLineUsesNoGrant(t *testing.T) {
 	}
 }
 
-// Post-tool-use skips .hindsight/ and the managed rules files by their names as the disk folds them.
+// Post-tool-use skips .scarline/ and the managed rules files by their names as the disk folds them.
 func TestPostToolUseSkipsFoldedNames(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	if _, err := os.Stat(filepath.Join(tr.root, ".HINDSIGHT")); err != nil {
+	if _, err := os.Stat(filepath.Join(tr.root, ".SCARLINE")); err != nil {
 		t.Skip("this disk does not ignore letter case")
 	}
 	tr.lesson("L-001", "rule: No lines.\nscope: repo\nstatus: verified\nchecks:\n  - grep: '.+'\n")
@@ -696,7 +696,7 @@ func TestPostToolUseSkipsFoldedNames(t *testing.T) {
 	for _, c := range []struct {
 		p    string
 		code int
-	}{{".HINDSIGHT/lessons/L-001.md", 0}, {"claude.md", 0}, {"docs/x.md", 2}} {
+	}{{".SCARLINE/lessons/L-001.md", 0}, {"claude.md", 0}, {"docs/x.md", 2}} {
 		if b, _ := os.ReadFile(filepath.Join(tr.root, c.p)); len(b) == 0 {
 			t.Fatalf("positive control: the disk reads %s", c.p)
 		}
@@ -723,7 +723,7 @@ func TestHooksPathThroughALinkIsNotGlobal(t *testing.T) {
 	if h, err := hooksDirOf(tr.repo()); err == nil || h.global {
 		t.Errorf("hooksDirOf: %+v, %v; want a refusal, never a folder used by path", h, err)
 	}
-	want := code + " is a link; add `hs check --staged` to that hook yourself"
+	want := code + " is a link; add `scar check --staged` to that hook yourself"
 	if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 || !strings.Contains(o, want) || fileExists(hook) {
 		t.Errorf("install: exit %d, hook written %v; want 0, %q and no hook:\n%s", c, fileExists(hook), want, o)
 	}
@@ -750,8 +750,8 @@ func TestHooksWriteErrorsSayWritten(t *testing.T) {
 		tr.init("claude-code")
 		readOnly(t, filepath.Join(tr.root, ".claude"))
 		want := ".claude/settings.json cannot be written: " + perm
-		if c, o := hkRun(tr.root, "hooks", "install", "claude-code"); c != 1 || !strings.Contains(o, "HS041") || !strings.Contains(o, want) {
-			t.Errorf("install: exit %d, want 1 with HS041 and %q:\n%s", c, want, o)
+		if c, o := hkRun(tr.root, "hooks", "install", "claude-code"); c != 1 || !strings.Contains(o, "SC041") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with SC041 and %q:\n%s", c, want, o)
 		}
 	})
 	t.Run("user settings", func(t *testing.T) {
@@ -759,8 +759,8 @@ func TestHooksWriteErrorsSayWritten(t *testing.T) {
 		tr.init("claude-code")
 		readOnly(t, filepath.Join(tr.home, ".claude"))
 		want := ".claude/settings.json cannot be written: " + perm
-		if c, o := hkRun(tr.root, "hooks", "install", "claude-code", "--scope", "user"); c != 1 || !strings.Contains(o, "HS041") || !strings.Contains(o, want) {
-			t.Errorf("install: exit %d, want 1 with HS041 and %q:\n%s", c, want, o)
+		if c, o := hkRun(tr.root, "hooks", "install", "claude-code", "--scope", "user"); c != 1 || !strings.Contains(o, "SC041") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with SC041 and %q:\n%s", c, want, o)
 		}
 	})
 	t.Run("global hooks folder", func(t *testing.T) {
@@ -770,8 +770,8 @@ func TestHooksWriteErrorsSayWritten(t *testing.T) {
 		readOnly(t, hooks)
 		tr.git("config", "--global", "core.hooksPath", hooks)
 		want := "hooks/pre-commit cannot be written: " + perm
-		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, want) {
-			t.Errorf("install: exit %d, want 1 with HS020 and %q:\n%s", c, want, o)
+		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with SC020 and %q:\n%s", c, want, o)
 		}
 	})
 	t.Run("husky", func(t *testing.T) {
@@ -780,8 +780,8 @@ func TestHooksWriteErrorsSayWritten(t *testing.T) {
 		tr.write(".husky/pre-commit", "#!/bin/sh\n")
 		readOnly(t, filepath.Join(tr.root, ".husky"))
 		want := ".husky/pre-commit cannot be written: " + perm
-		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, want) {
-			t.Errorf("install: exit %d, want 1 with HS020 and %q:\n%s", c, want, o)
+		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with SC020 and %q:\n%s", c, want, o)
 		}
 	})
 	t.Run("git hook", func(t *testing.T) {
@@ -790,8 +790,8 @@ func TestHooksWriteErrorsSayWritten(t *testing.T) {
 		hooks := filepath.Join(tr.root, ".git", "hooks")
 		readOnly(t, hooks)
 		want := ".git/hooks/pre-commit cannot be written: " + perm
-		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "HS020") || !strings.Contains(o, want) {
-			t.Errorf("install: exit %d, want 1 with HS020 and %q:\n%s", c, want, o)
+		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 1 || !strings.Contains(o, "SC020") || !strings.Contains(o, want) {
+			t.Errorf("install: exit %d, want 1 with SC020 and %q:\n%s", c, want, o)
 		}
 		os.Chmod(hooks, 0o755)
 		if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 {
@@ -851,7 +851,7 @@ func TestHooksPathOwnIntoTheRepo(t *testing.T) {
 	if h, err := hooksDirOf(tr.repo()); err == nil || h.global {
 		t.Errorf("hooksDirOf: %+v, %v; want a refusal", h, err)
 	}
-	want := "~/code is a link; add `hs check --staged` to that hook yourself"
+	want := "~/code is a link; add `scar check --staged` to that hook yourself"
 	if c, o := hkRun(tr.root, "hooks", "install", "pre-commit"); c != 0 || !strings.Contains(o, want) || fileExists(hook) {
 		t.Errorf("install: exit %d, hook written %v; want 0, %q and no hook:\n%s", c, fileExists(hook), want, o)
 	}
@@ -898,7 +898,7 @@ func TestHooksPathDeepLinkNamed(t *testing.T) {
 	symlink(t, "real", filepath.Join(tr.root, "scripts"))
 	tr.git("config", "core.hooksPath", "scripts/hooks")
 	code, o := hkRun(tr.root, "hooks", "install", "pre-commit")
-	if code != 0 || !strings.Contains(o, "/scripts is a link; add `hs check --staged` to that hook yourself") {
+	if code != 0 || !strings.Contains(o, "/scripts is a link; add `scar check --staged` to that hook yourself") {
 		t.Errorf("install with scripts a link: exit %d, want 0 naming scripts:\n%s", code, o)
 	}
 	if fileExists(filepath.Join(tr.root, "real", "hooks", "pre-commit")) {
@@ -929,7 +929,7 @@ func TestHooksStatusSaysCannotBeRead(t *testing.T) {
 func TestAllowanceLogOverOneMBUsesNoGrant(t *testing.T) {
 	for _, over := range []bool{false, true} {
 		tr, r, _ := blockRepo(t)
-		log := filepath.Join(tr.root, ".hindsight", "state", "allowances.jsonl")
+		log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
 		fi, _ := os.Stat(log)
 		pad := maxAllowLog - int(fi.Size())
 		if over {
@@ -955,38 +955,38 @@ func TestAllowanceLogOverOneMBUsesNoGrant(t *testing.T) {
 func TestHookStateFolderWarned(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	os.MkdirAll(filepath.Join(tr.root, ".hindsight", "state", "sessions", "s.json"), 0o700)
+	os.MkdirAll(filepath.Join(tr.root, ".scarline", "state", "sessions", "s.json"), 0o700)
 	var warned []string
 	old := refusedWarn
 	refusedWarn = func(rel, reason string) { warned = append(warned, rel+" "+reason) }
 	t.Cleanup(func() { refusedWarn = old })
-	if b := readHookState(tr.repo(), ".hindsight/state/sessions/s.json"); b != nil {
+	if b := readHookState(tr.repo(), ".scarline/state/sessions/s.json"); b != nil {
 		t.Errorf("a folder read as %q", b)
 	}
-	if want := ".hindsight/state/sessions/s.json is a folder"; len(warned) != 1 || warned[0] != want {
+	if want := ".scarline/state/sessions/s.json is a folder"; len(warned) != 1 || warned[0] != want {
 		t.Errorf("warned %q, want one %q", warned, want)
 	}
 }
 
-// With no home folder, hs:allow says so instead of naming an empty key path.
+// With no home folder, scar:allow says so instead of naming an empty key path.
 func TestPromptAllowNoHome(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - block-command: '^npm i'\n")
-	t.Setenv("HS_TEST_HOME", "not-absolute") // as a user record with no home
-	_, out, _ := hkHook("user-prompt-submit", tr.root, map[string]any{"prompt": "hs:allow L-001 legacy"})
-	if want := "Hindsight: could not record hs:allow L-001 (the home folder is not known, so there is no allow key), so nothing was allowed.\n"; out != want {
+	t.Setenv("SCAR_TEST_HOME", "not-absolute") // as a user record with no home
+	_, out, _ := hkHook("user-prompt-submit", tr.root, map[string]any{"prompt": "scar:allow L-001 legacy"})
+	if want := "Scarline: could not record scar:allow L-001 (the home folder is not known, so there is no allow key), so nothing was allowed.\n"; out != want {
 		t.Errorf("user-prompt-submit with no home:\n got %q\nwant %q", out, want)
 	}
 }
 
 // Check 7 of docs/specs/hands-off-p1e-budgets.md: a .github/workflows of more than maxNames entries
-// is refused, so hs hooks status returns at once and counts no workflow in it; at maxNames it reads
+// is refused, so scar hooks status returns at once and counts no workflow in it; at maxNames it reads
 // the folder whole.
 func TestListCapHooksStatus(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	tr.write(".github/workflows/ci.yml", "run: hs check\n")
+	tr.write(".github/workflows/ci.yml", "run: scar check\n")
 	wf := filepath.Join(tr.root, ".github", "workflows")
 	manyNames(t, wf, 1, maxNames) // and ci.yml
 	code, o := hkTimed(t, 3*time.Second, "", tr.root, "hooks", "status")

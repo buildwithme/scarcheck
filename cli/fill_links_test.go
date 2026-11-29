@@ -172,10 +172,10 @@ func TestFillLinksRefused(t *testing.T) {
 	}
 }
 
-// Check 6: a link whose name the disk already holds is HS002 like a file: the same name twice in
+// Check 6: a link whose name the disk already holds is SC002 like a file: the same name twice in
 // one tree, a link beside a file of its name, and where the disk ignores letter case, a link
 // readme beside a file README.
-func TestFillLinkSameNameIsHS002(t *testing.T) {
+func TestFillLinkSameNameIsSC002(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
 	box, _ := fillBox(t)
@@ -188,7 +188,7 @@ func TestFillLinkSameNameIsHS002(t *testing.T) {
 	for _, files := range cases {
 		named := files[1].path
 		_, err := fillTree(dir, f.commitOf(dir, files...))
-		isHS(t, "the link "+named, err, "HS002", refused+"two names in this commit are the same on this disk: "+named)
+		isHS(t, "the link "+named, err, "SC002", refused+"two names in this commit are the same on this disk: "+named)
 		leftInBox(t, "the link "+named, box)
 	}
 }
@@ -342,12 +342,12 @@ func TestProbeRemovesHEADOfRepoShapedFolders(t *testing.T) {
 		return
 	}
 	_, err := fillTree(dir, f.commitOf(dir, head("D/HEAD"), file("d/objects/x"), file("d/refs/x")))
-	isHS(t, "D/HEAD beside d/objects/x", err, "HS002", refused+"two names in this commit are the same on this disk: d")
+	isHS(t, "D/HEAD beside d/objects/x", err, "SC002", refused+"two names in this commit are the same on this disk: d")
 	leftInBox(t, "D/HEAD beside d/objects/x", box)
 }
 
 // Step 6: the probe asks the disk, so a .git of any type the disk holds in wt or in a folder the
-// fill made, however it came there, is HS002 naming it, and the fill is gone.
+// fill made, however it came there, is SC002 naming it, and the fill is gone.
 func TestProbeRefusesAGitEntryOnDisk(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -372,7 +372,7 @@ func TestProbeRefusesAGitEntryOnDisk(t *testing.T) {
 		if !planted {
 			t.Fatalf("%s was never planted", c.plant)
 		}
-		isHS(t, "a .git planted at "+c.plant, err, "HS002", refused+"it holds a file named like .git: "+c.plant)
+		isHS(t, "a .git planted at "+c.plant, err, "SC002", refused+"it holds a file named like .git: "+c.plant)
 		leftInBox(t, "a .git planted at "+c.plant, box)
 	}
 }
@@ -478,9 +478,9 @@ func TestFillLinkToAMissingConfig(t *testing.T) {
 }
 
 // Step 6: a probe the disk refuses, a lookup in a folder it cannot search or a HEAD it cannot
-// remove, is this machine's HS015 with the path escaped and only the error number's text, and
+// remove, is this machine's SC015 with the path escaped and only the error number's text, and
 // the fill is gone: the command never meets a folder the probe could not clear.
-func TestProbeRefusedForRightsIsHS015(t *testing.T) {
+func TestProbeRefusedForRightsIsSC015(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root looks up and removes entries whatever a folder's mode, so rights cannot refuse the probe here")
 	}
@@ -523,7 +523,7 @@ func TestProbeRefusedForRightsIsHS015(t *testing.T) {
 			t.Fatalf("%s: the folder %q was never locked", c.reason, c.lock)
 		}
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "HS015" || herr.Message != "The replay could not fill its files: "+c.reason+syscall.EACCES.Error() ||
+		if !errors.As(err, &herr) || herr.Code != "SC015" || herr.Message != "The replay could not fill its files: "+c.reason+syscall.EACCES.Error() ||
 			!slices.Equal(herr.Fix, []string{"Set TMPDIR to a folder you can write to"}) {
 			t.Errorf("%s: %#v", c.reason, err)
 		}
@@ -606,7 +606,7 @@ func TestLinksAndProbeStepBeforeEachDiskCall(t *testing.T) {
 		}
 		err := fillLinks(fl, entries)
 		fillStepSeam = nil
-		isHS(t, "the deadline at step "+strconv.Itoa(k), err, "HS015", "The replay could not fill its files: filling the files took longer than 60 s")
+		isHS(t, "the deadline at step "+strconv.Itoa(k), err, "SC015", "The replay could not fill its files: filling the files took longer than 60 s")
 		if after := diskOf(fl.dir); n != k || !maps.Equal(after, atK) {
 			t.Errorf("the deadline at step %d: %d steps after it, the disk went from %v to %v", k, n-k, atK, after)
 		}

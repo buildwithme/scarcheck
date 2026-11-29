@@ -1,7 +1,7 @@
 package main
 
 // The one git runner every git call goes through. Through it, a repo's config, attributes and
-// submodules cannot make git run a command, and hs's own environment cannot change which git
+// submodules cannot make git run a command, and scar's own environment cannot change which git
 // runs or which repo it reads. Git works only on the repo Go found (gitrepo.go), named to it by
 // GIT_DIR and GIT_WORK_TREE, and a git process that grows past 1 GB is killed.
 // Specs: docs/specs/hands-off-p1a-git-runner.md, docs/specs/hands-off-p1b-repo-check.md.
@@ -29,8 +29,8 @@ import (
 )
 
 const (
-	hookGitBudget  = 2 * time.Second                      // all git calls of one hs hook run together
-	hookRunLimit   = hookGitBudget + 500*time.Millisecond // a whole hs hook run, on the same clock (the hook timer, hooks.go)
+	hookGitBudget  = 2 * time.Second                      // all git calls of one scar hook run together
+	hookRunLimit   = hookGitBudget + 500*time.Millisecond // a whole scar hook run, on the same clock (the hook timer, hooks.go)
 	maxConfigNames = 256                                  // filter drivers and config hooks together; more would grow the environment past what macOS allows
 )
 
@@ -117,15 +117,15 @@ func hookTimeUp() bool {
 	return !hook.IsZero() && !paused && !time.Now().Before(hook)
 }
 
-// gitStopped is HS002 for a call the runner stopped at its deadline or its output cap: a fact
-// about this repo (huge, slow or broken), not a bug in hs.
+// gitStopped is SC002 for a call the runner stopped at its deadline or its output cap: a fact
+// about this repo (huge, slow or broken), not a bug in scar.
 func gitStopped(name, cause string) *HSError {
-	return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight stopped git on this repo: " + cause,
-		Why: visible(name) + " ran past what Hindsight allows one git call.",
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline stopped git on this repo: " + cause,
+		Why: visible(name) + " ran past what Scarline allows one git call.",
 		Fix: []string{"Look for what makes git slow or its output huge in this repo, like a huge index or a hanging file in .git"}}
 }
 
-// gitTimeErr is HS002 for a call past its deadline: in a hook run, the hook's budget for all
+// gitTimeErr is SC002 for a call past its deadline: in a hook run, the hook's budget for all
 // its git calls together ran out, which says nothing about this one call.
 func gitTimeErr(name string, batch bool) *HSError {
 	gitModeMu.Lock()
@@ -143,7 +143,7 @@ func gitTimeErr(name string, batch bool) *HSError {
 	return gitStopped(name, fmt.Sprintf("git took longer than %g s", d.Seconds()))
 }
 
-const gitStrikeWhy = "Hindsight runs no more git in this repo until the command ends."
+const gitStrikeWhy = "Scarline runs no more git in this repo until the command ends."
 
 // strikeGit is one strike: herr, the error of a git call on a repo stopped at its deadline, sets
 // it and says so. From then on every git call on a repo in this process fails at once
@@ -156,7 +156,7 @@ func strikeGit(herr *HSError) *HSError {
 	return herr
 }
 
-// gitStrikeErr is HS002 for a git call on a repo after the strike; it starts no process.
+// gitStrikeErr is SC002 for a git call on a repo after the strike; it starts no process.
 func gitStrikeErr() *HSError {
 	herr := gitStopped("", "an earlier git call ran out of time")
 	herr.Why = gitStrikeWhy
@@ -253,7 +253,7 @@ func defaultGitCandidates() []string {
 }
 
 // findGit returns the first candidate, links resolved, that only root or the person can change
-// and that is git 2.31 or later (GIT_CONFIG_COUNT). Otherwise HS009 lists each path and why.
+// and that is git 2.31 or later (GIT_CONFIG_COUNT). Otherwise SC009 lists each path and why.
 func findGit(cands []string) (string, error) {
 	var tried []string
 	for _, p := range cands {
@@ -266,12 +266,12 @@ func findGit(cands []string) (string, error) {
 		}
 		tried = append(tried, visible(p+": "+why))
 	}
-	return "", &HSError{Code: "HS009", Exit: 3, Message: "No usable git found",
-		Why: "Hindsight runs git only from fixed places it trusts.\n" + strings.Join(tried, "\n"),
+	return "", &HSError{Code: "SC009", Exit: 3, Message: "No usable git found",
+		Why: "Scarline runs git only from fixed places it trusts.\n" + strings.Join(tried, "\n"),
 		Fix: []string{hs009Fix}}
 }
 
-// hs009Fix is the HS009 row's fix in design/cli/cli.md, word for word (a test compares them).
+// hs009Fix is the SC009 row's fix in design/cli/cli.md, word for word (a test compares them).
 const hs009Fix = "Install the Xcode command line tools (xcode-select --install) or Homebrew git"
 
 func gitPathCheck(p string) (string, string) {
@@ -361,8 +361,8 @@ func gitVersionCheck(bin string) string {
 
 // gitEnviron is git's whole environment, built from nothing. With a repo, git is told its git
 // dir and work tree, so it never searches folders and a repo's core.worktree cannot move the
-// top level. GIT_CEILING_DIRECTORIES passes only in hstest builds: tests need it, elsewhere it
-// can make hs think it is outside a repo.
+// top level. GIT_CEILING_DIRECTORIES passes only in scartest builds: tests need it, elsewhere it
+// can make scar think it is outside a repo.
 func gitEnviron(home string, keepCeiling bool, pin *gitRepo, index string, config [][2]string) []string {
 	env := []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
 	if home != "" {
@@ -441,7 +441,7 @@ func (r *gitRepo) usable() error {
 		return gitStrikeErr()
 	}
 	if fi, err := os.Lstat(sub(r.top, ".git")); err != nil || !os.SameFile(fi, r.dotGit) {
-		return refuseRepo(tilde(sub(r.top, ".git")) + " changed after Hindsight checked it")
+		return refuseRepo(tilde(sub(r.top, ".git")) + " changed after Scarline checked it")
 	}
 	return nil
 }
@@ -493,7 +493,7 @@ func gitRepoOf(dir string) (gitRepo, error) {
 		return gitRepo{}, fmt.Errorf("git rev-parse: unexpected answer \"%s\"", out)
 	}
 	if !sameFile(got[0], r.top) || !sameFile(got[1], r.gitDir) {
-		return gitRepo{}, refuseRepo(fmt.Sprintf("git names the top level %s and the git dir %s, not the ones Hindsight checked", tilde(got[0]), tilde(got[1])))
+		return gitRepo{}, refuseRepo(fmt.Sprintf("git names the top level %s and the git dir %s, not the ones Scarline checked", tilde(got[0]), tilde(got[1])))
 	}
 	if !sameFile(got[2], r.common) {
 		return gitRepo{}, refuseRepo(fmt.Sprintf("git reads the common dir %s, not %s", tilde(got[2]), tilde(r.common)))
@@ -563,8 +563,8 @@ func parseRepoConfig(out []byte) (repoConfig, error) {
 		default:
 			seen[sect+"."+rest[:i]] = true
 			if len(seen) > maxConfigNames {
-				return repoConfig{}, &HSError{Code: "HS002", Exit: 3, Message: "Hindsight does not read this repo: too many filter drivers and hooks",
-					Why: fmt.Sprintf("Its git config names more than %d filter drivers and hooks; Hindsight turns each one off and stops there.", maxConfigNames)}
+				return repoConfig{}, &HSError{Code: "SC002", Exit: 3, Message: "Scarline does not read this repo: too many filter drivers and hooks",
+					Why: fmt.Sprintf("Its git config names more than %d filter drivers and hooks; Scarline turns each one off and stops there.", maxConfigNames)}
 			}
 			p := key[:len(sect)+1+i+1] // "filter.<name>." or "hook.<name>."
 			if sect == "filter" {
@@ -598,7 +598,7 @@ func configOutside(dir, origin, common string) string {
 
 var indexName = regexp.MustCompile(`^(index|index\.lock|next-index-[0-9]+\.lock)$`)
 
-// checkIndexFile applies the index rule to the GIT_INDEX_FILE hs was started with. Git sets it
+// checkIndexFile applies the index rule to the GIT_INDEX_FILE scar was started with. Git sets it
 // for hooks during git commit -a, git commit <paths> and a plain git commit (relative), so the
 // pre-commit check must read that index. Returns "" when it is unset or empty. Git opens the
 // path as given, so it is never cleaned: a . or .. segment is refused, since through a link
@@ -646,21 +646,21 @@ func gitIndexOf(r gitRepo) *gitIndex {
 }
 
 // gitIndexPath is the index a call gets. A value that fails the rule is dropped with one line on
-// stderr; hs check --staged stops on it first (stagedIndexErr).
+// stderr; scar check --staged stops on it first (stagedIndexErr).
 func gitIndexPath(r gitRepo) string {
 	ix := gitIndexOf(r)
 	if ix.err != nil {
 		gitCacheMu.Lock()
 		if !ix.warned {
 			ix.warned = true
-			fmt.Fprintf(os.Stderr, "hindsight: ignoring %s\n", ix.err)
+			fmt.Fprintf(os.Stderr, "scarline: ignoring %s\n", ix.err)
 		}
 		gitCacheMu.Unlock()
 	}
 	return ix.path
 }
 
-// stagedIndexErr is HS002 when the index git is committing fails the index rule, so the
+// stagedIndexErr is SC002 when the index git is committing fails the index rule, so the
 // pre-commit check blocks the commit instead of reading another index.
 func stagedIndexErr(dir string) *HSError {
 	r, err := gitRepoOf(dir)
@@ -668,7 +668,7 @@ func stagedIndexErr(dir string) *HSError {
 		return nil // openRepo already answered for this folder
 	}
 	if ix := gitIndexOf(r); ix.err != nil {
-		return &HSError{Code: "HS002", Exit: 3, Message: "Hindsight cannot read the index git is committing: " + visible(ix.err.Error()),
+		return &HSError{Code: "SC002", Exit: 3, Message: "Scarline cannot read the index git is committing: " + visible(ix.err.Error()),
 			Why: "The pre-commit check reads the files git is about to commit.", Fix: []string{"Commit without a custom GIT_INDEX_FILE"}}
 	}
 	return nil
@@ -703,7 +703,7 @@ func gitAllowed(args []string) error {
 	sub := args[0]
 	opts, ok := gitOptions[sub]
 	if !ok {
-		return fmt.Errorf("git \"%s\" is not a call hs makes", sub)
+		return fmt.Errorf("git \"%s\" is not a call scar makes", sub)
 	}
 	var plain []string
 	modes, dashdash := 0, false
@@ -863,7 +863,7 @@ func gitOutCapFor(args []string) int {
 	return gitOutCap
 }
 
-// gitCancelKill: a git of this command died of a cancelling signal hs did not send, maybe before the handler set the flag (run waits for it).
+// gitCancelKill: a git of this command died of a cancelling signal scar did not send, maybe before the handler set the flag (run waits for it).
 var gitCancelKill atomic.Bool
 
 // diedOfCancel: the process died of one of the cancelSignals; SIGKILL and SIGPIPE come from elsewhere and cancel nothing.
@@ -916,9 +916,9 @@ func gitExec(bin, dir string, pin *gitRepo, args, shown []string, config [][2]st
 	out := &capBuffer{max: outCap, full: cancel}
 	var recs *recordWriter
 	errb := &capBuffer{max: gitErrCap}
-	env := gitEnviron(homeDir(), hstestBuild, pin, index, config)
+	env := gitEnviron(homeDir(), scartestBuild, pin, index, config)
 	if args[0] == "check-ignore" {
-		// check-ignore refuses literal pathspecs (exit 128); its paths are constants hs passes after --.
+		// check-ignore refuses literal pathspecs (exit 128); its paths are constants scar passes after --.
 		env = slices.DeleteFunc(env, func(kv string) bool { return kv == "GIT_LITERAL_PATHSPECS=1" })
 	}
 	cmd := gitCommand(ctx, bin, dir, args, env, wait)
@@ -1012,21 +1012,21 @@ func (w *recordWriter) Write(p []byte) (int, error) {
 }
 
 func (w *recordWriter) hand(rec []byte, cut bool) error {
-	if hstestBuild && gitRecordSeam != nil {
+	if scartestBuild && gitRecordSeam != nil {
 		gitRecordSeam()
 	}
 	return w.each(rec, cut)
 }
 
-// gitPeak, in test builds with HS_TEST_GIT_PEAKS set, prints a git's resource use on stderr once
+// gitPeak, in test builds with SCAR_TEST_GIT_PEAKS set, prints a git's resource use on stderr once
 // its Wait has returned, for the tests of git's peak memory (check 9 of hands-off-p1e-budgets.md).
 func gitPeak(name string, ps *os.ProcessState) {
-	if hstestBuild && ps != nil && os.Getenv("HS_TEST_GIT_PEAKS") != "" {
-		fmt.Fprintf(os.Stderr, "hstest: git peak: %s: %+v\n", name, ps.SysUsage())
+	if scartestBuild && ps != nil && os.Getenv("SCAR_TEST_GIT_PEAKS") != "" {
+		fmt.Fprintf(os.Stderr, "scartest: git peak: %s: %+v\n", name, ps.SysUsage())
 	}
 }
 
-// gitLive is every git process this hs started and has not reaped, for the hook timer's kill.
+// gitLive is every git process this scar started and has not reaped, for the hook timer's kill.
 // The two starts register under its lock, so no start slips in after stopGit.
 var gitLive = struct {
 	sync.Mutex
@@ -1039,7 +1039,7 @@ var gitLive = struct {
 var errHookOver = errors.New("the hook ran out of time (2.5 s)")
 
 // stopGit is the hook timer's end of git: none starts from now, and each one still running is
-// killed (SIGKILL by pid: git stays in hs's process group, so never the group).
+// killed (SIGKILL by pid: git stays in scar's process group, so never the group).
 func stopGit() {
 	gitLive.Lock()
 	defer gitLive.Unlock()
@@ -1057,7 +1057,7 @@ func reaped(p *os.Process) {
 }
 
 // gitCommand: at the deadline git gets SIGTERM, so it removes its lock files, then SIGKILL after
-// wait. Git stays in hs's process group.
+// wait. Git stays in scar's process group.
 func gitCommand(ctx context.Context, bin, dir string, args, env []string, wait time.Duration) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
@@ -1171,7 +1171,7 @@ func startGitBatchUntil(dir string, until time.Time, opt ...string) (*gitBatch, 
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	b := &gitBatch{name: name, ctx: ctx, cancel: cancel, errb: &capBuffer{max: gitErrCap}, pin: r}
-	b.cmd = gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), hstestBuild, &r, gitIndexPath(r), append(gitConfig(args), rc.off...)), wait)
+	b.cmd = gitCommand(ctx, bin, dir, args, gitEnviron(homeDir(), scartestBuild, &r, gitIndexPath(r), append(gitConfig(args), rc.off...)), wait)
 	b.cmd.Stderr = b.errb
 	if b.in, err = b.cmd.StdinPipe(); err == nil {
 		var stdout io.ReadCloser
@@ -1214,7 +1214,7 @@ var batchReadSeam func(obj string)
 // (errObjectTooBig). When the stream fails because the memory guard killed git or the deadline
 // passed, it returns that error.
 func (b *gitBatch) read(obj string) ([]byte, error) {
-	if hstestBuild && batchReadSeam != nil {
+	if scartestBuild && batchReadSeam != nil {
 		batchReadSeam(obj)
 	}
 	size, err := b.ask(obj)
@@ -1271,8 +1271,8 @@ func (b *gitBatch) ask(obj string) (int64, error) {
 }
 
 // fail ends a stream that is out of step, and returns the memory guard's error when it killed
-// git, the deadline's when it passed, HS015 "git failed" when git ran out of memory (this
-// machine's), HS012 when git found obj damaged, or else HS002 with err: git stopped on its own
+// git, the deadline's when it passed, SC015 "git failed" when git ran out of memory (this
+// machine's), SC012 when git found obj damaged, or else SC002 with err: git stopped on its own
 // halfway through an answer (a git killed from outside), a fact about this repo.
 func (b *gitBatch) fail(obj string, err error) error {
 	b.broken = true
@@ -1282,7 +1282,7 @@ func (b *gitBatch) fail(obj string, err error) error {
 	if errors.Is(b.ctx.Err(), context.DeadlineExceeded) {
 		return strikeGit(gitTimeErr(b.name, true))
 	}
-	herr := &HSError{Code: "HS002", Exit: 3, Message: "git stopped halfway through a file in this repo",
+	herr := &HSError{Code: "SC002", Exit: 3, Message: "git stopped halfway through a file in this repo",
 		Why: visible(strings.TrimSpace(b.name + ": " + err.Error() + " " + cleanStderr(b.errb.bytes()))),
 		Fix: []string{"Look for a broken object with git fsck, or try again"}}
 	var ee *exec.ExitError
@@ -1422,7 +1422,7 @@ func (w *memWatch) killErr(ps *os.ProcessState, pin *gitRepo, name string) error
 	if w.memory {
 		return gitMemoryErr(pin)
 	}
-	return fmt.Errorf("%s: Hindsight cannot read how much memory git uses (%v), so it stopped git", name, w.readErr)
+	return fmt.Errorf("%s: Scarline cannot read how much memory git uses (%v), so it stopped git", name, w.readErr)
 }
 
 var (
@@ -1444,8 +1444,8 @@ func gitMemoryErr(pin *gitRepo) *HSError {
 }
 
 func memoryErr() *HSError {
-	return &HSError{Code: "HS002", Exit: 3, Message: "git used more than 1 GB on this repo, so Hindsight stopped it",
-		Why: "A file git reads in this repo, in .git or in the work tree, made it grow past 1 GB.\nHindsight runs no more git in this repo until the command ends.",
+	return &HSError{Code: "SC002", Exit: 3, Message: "git used more than 1 GB on this repo, so Scarline stopped it",
+		Why: "A file git reads in this repo, in .git or in the work tree, made it grow past 1 GB.\nScarline runs no more git in this repo until the command ends.",
 		Fix: []string{"Look for a huge or endless file git reads there, like a ref, info/exclude or a .gitignore"}}
 }
 
@@ -1459,7 +1459,7 @@ func memoryKilledIn(common string) bool {
 var writesOff atomic.Bool
 
 // memoryStopped is the guard's error once a call of this command got it, or nil. Every write and
-// remove hs makes checks it first and changes nothing then, so code that drops the error changes
+// remove scar makes checks it first and changes nothing then, so code that drops the error changes
 // nothing before the command exits with it. Once the hook timer ended the run, it is errHookOver.
 func memoryStopped() error {
 	if writesOff.Load() {

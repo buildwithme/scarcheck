@@ -1,4 +1,4 @@
-# Hindsight
+# Scarline
 
 Lesson memory that carries across sessions for AI coding agents.
 
@@ -10,13 +10,13 @@ Lesson memory that carries across sessions for AI coding agents.
 
 You need git, Go 1.25 or later and Node 22.12 or later. Details: [cli/README.md](cli/README.md) and [web/README.md](web/README.md).
 
-Run each block from this folder (the Hindsight repo root) unless it says otherwise.
+Run each block from this folder (the Scarline repo root) unless it says otherwise.
 
 ### 1. Install the CLI
 
 ```sh
-(cd cli && go build -o ~/.local/bin/hs .)   # ~/.local/bin must be on your PATH; run again to update
-hs version
+(cd cli && go build -o ~/.local/bin/scar .)   # ~/.local/bin must be on your PATH; run again to update
+scar version
 ```
 
 ### 2. See the whole loop in a throwaway repo
@@ -33,15 +33,15 @@ Start with a test repo or a branch.
 
 ```sh
 cd <your repo>
-hs init                         # creates .hindsight/, installs hooks for the agents it finds and pre-commit
-hs learn --from-commit <fix sha> --rule "Use X, not Y." --check 'grep:<regex>@<glob>'
-hs compile                      # writes verified lessons into CLAUDE.md, AGENTS.md and the others
-hs check --staged               # what the pre-commit hook runs
+scar init                         # creates .scarline/, installs hooks for the agents it finds and pre-commit
+scar learn --from-commit <fix sha> --rule "Use X, not Y." --check 'grep:<regex>@<glob>'
+scar compile                      # writes verified lessons into CLAUDE.md, AGENTS.md and the others
+scar check --staged               # what the pre-commit hook runs
 ```
 
-`hs init` puts Codex hooks into `~/.codex/hooks.json`, which applies to every repo. It does this when the repo has `AGENTS.md` or `.codex/`, when `~/.codex` exists, or when it finds no agent at all. To install only this repo's Claude Code and pre-commit hooks, use `hs init --hooks claude-code,pre-commit`. If you set git's `core.hooksPath` globally, the pre-commit hook goes into that folder.
+`scar init` puts Codex hooks into `~/.codex/hooks.json`, which applies to every repo. It does this when the repo has `AGENTS.md` or `.codex/`, when `~/.codex` exists, or when it finds no agent at all. To install only this repo's Claude Code and pre-commit hooks, use `scar init --hooks claude-code,pre-commit`. If you set git's `core.hooksPath` globally, the pre-commit hook goes into that folder.
 
-To undo: run `hs hooks uninstall`, delete `.hindsight/`, and delete the `hindsight:start` to `hindsight:end` block in your rules files. `hs hooks uninstall` removes Hindsight's hooks from every place it uses, also the user-wide Claude Code and Codex settings, so other repos stop being checked too. To remove the CLI after that, delete `~/.local/bin/hs`, `~/Library/Application Support/hindsight/` (your allow key), `~/.config/hindsight/` (personal lessons) and `~/Library/Caches/hindsight/` (crash reports).
+To undo: run `scar hooks uninstall`, delete `.scarline/`, and delete the `scarline:start` to `scarline:end` block in your rules files. `scar hooks uninstall` removes Scarline's hooks from every place it uses, also the user-wide Claude Code and Codex settings, so other repos stop being checked too. To remove the CLI after that, delete `~/.local/bin/scar`, `~/Library/Application Support/scarline/` (your allow key), `~/.config/scarline/` (personal lessons) and `~/Library/Caches/scarline/` (crash reports).
 
 ### 4. Run the website locally
 
@@ -54,7 +54,7 @@ npm run dev                                    # http://localhost:4321/scarline/
 ### 5. Run every test
 
 ```sh
-(cd cli && ! gofmt -l . | grep . && go vet ./... && go vet -tags hstest ./... && go test -tags hstest -timeout 30m ./...)   # a listed file needs gofmt -w
+(cd cli && ! gofmt -l . | grep . && go vet ./... && go vet -tags scartest ./... && go test -tags scartest -timeout 30m ./...)   # a listed file needs gofmt -w
 (cd web && npm test && npm run build && npm run check:links)
 python3 design/tools/check.py && node design/tools/contrast.mjs
 ```

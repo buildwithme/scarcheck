@@ -1,16 +1,16 @@
 #!/bin/bash
-# The hs loop end to end in a throwaway repo: learn a lesson from a fix commit,
+# The scar loop end to end in a throwaway repo: learn a lesson from a fix commit,
 # catch the same mistake in a new commit, write the lesson into CLAUDE.md.
-# Installs no hooks and deletes the repo and the binary when it ends. hs still
+# Installs no hooks and deletes the repo and the binary when it ends. scar still
 # makes its allow key in your user config folder, as it does on any first run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tmp=$(mktemp -d -t hs-demo)
+tmp=$(mktemp -d -t scar-demo)
 trap 'rm -rf "$tmp"' EXIT
 avail=$(df -g "$tmp" | awk 'NR==2{print $4}')
-[ "$avail" -ge 1 ] || { echo "Only ${avail} GiB free; need 1 GiB to build hs."; exit 1; }
-(cd "$here" && go build -o "$tmp/hs" .)
-hs="$tmp/hs"
+[ "$avail" -ge 1 ] || { echo "Only ${avail} GiB free; need 1 GiB to build scar."; exit 1; }
+(cd "$here" && go build -o "$tmp/scar" .)
+hs="$tmp/scar"
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
 mkdir -p "$tmp/repo/src" && cd "$tmp/repo"
@@ -25,13 +25,13 @@ printf 'import { http } from "./http";\nexport const get = () => http("/api/user
 git add -A && git commit -qm "Use the http wrapper for the users API"
 git log --oneline
 
-step "2. hs init --no-hooks (installs no agent or git hooks)"
+step "2. scar init --no-hooks (installs no agent or git hooks)"
 "$hs" init --targets claude-code --no-hooks --yes
 
-step "3. hs learn: the fix commit becomes a lesson with a check"
+step "3. scar learn: the fix commit becomes a lesson with a check"
 "$hs" learn --from-commit HEAD --rule "Use the http wrapper, not raw fetch." --check 'grep:\bfetch\(@src/**/*.ts' --yes
 
-step "4. hs lessons ls"
+step "4. scar lessons ls"
 "$hs" lessons ls
 
 step "5. A later session makes the same mistake. The pre-commit check catches it."
@@ -40,6 +40,6 @@ git add src/teams.ts
 rc=0; "$hs" check --staged || rc=$?
 echo "(exit $rc: 1 means a repeat was found, so the commit is blocked)"
 
-step "6. hs compile: the lesson goes into CLAUDE.md for every future session"
+step "6. scar compile: the lesson goes into CLAUDE.md for every future session"
 "$hs" compile
 cat CLAUDE.md

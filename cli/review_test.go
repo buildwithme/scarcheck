@@ -32,7 +32,7 @@ func newTestRepo(t *testing.T) *testRepo {
 	os.MkdirAll(tr.root, 0o755)
 	os.MkdirAll(tr.home, 0o755)
 	t.Setenv("HOME", tr.home)
-	t.Setenv("HS_TEST_HOME", tr.home) // the home hs's git reads, in place of GIT_CONFIG_GLOBAL
+	t.Setenv("SCAR_TEST_HOME", tr.home) // the home scar's git reads, in place of GIT_CONFIG_GLOBAL
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tr.home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tr.home, ".cache"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tr.home, ".gitconfig"))
@@ -72,13 +72,13 @@ func (tr *testRepo) read(name string) string {
 	return string(b)
 }
 
-// hs runs the CLI in-process and returns stdout and stderr.
+// scar runs the CLI in-process and returns stdout and stderr.
 func (tr *testRepo) hs(want int, args ...string) (string, string) {
 	tr.t.Helper()
 	var out, errb bytes.Buffer
 	code := run(append([]string{"-C", tr.root, "--no-input"}, args...), &out, &errb)
 	if code != want {
-		tr.t.Fatalf("hs %v: exit %d, want %d\nstdout:\n%s\nstderr:\n%s", args, code, want, out.String(), errb.String())
+		tr.t.Fatalf("scar %v: exit %d, want %d\nstdout:\n%s\nstderr:\n%s", args, code, want, out.String(), errb.String())
 	}
 	return out.String(), errb.String()
 }
@@ -88,7 +88,7 @@ func (tr *testRepo) init(targets string) {
 }
 
 func (tr *testRepo) lesson(id, body string) {
-	tr.write(".hindsight/lessons/"+id+".md", "---\nid: "+id+"\n"+body+"---\n")
+	tr.write(".scarline/lessons/"+id+".md", "---\nid: "+id+"\n"+body+"---\n")
 }
 
 func (tr *testRepo) repo() *Repo {
@@ -117,7 +117,7 @@ func TestCompileSymlinkKeepsLink(t *testing.T) {
 			t.Fatalf("%s is no longer a symlink", l)
 		}
 	}
-	if got := tr.read("docs/rules.md"); !strings.HasPrefix(got, "# Rules\n") || strings.Count(got, "hindsight:start") != 1 || !strings.Contains(got, "L-001") {
+	if got := tr.read("docs/rules.md"); !strings.HasPrefix(got, "# Rules\n") || strings.Count(got, "scarline:start") != 1 || !strings.Contains(got, "L-001") {
 		t.Fatalf("target file:\n%s", got)
 	}
 }
@@ -139,7 +139,7 @@ func TestCompileCRLFIsStable(t *testing.T) {
 	}
 }
 
-func TestCompileUnreadableIsHS020(t *testing.T) {
+func TestCompileUnreadableIsSC020(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
 	}
@@ -151,8 +151,8 @@ func TestCompileUnreadableIsHS020(t *testing.T) {
 	os.Chmod(p, 0)
 	defer os.Chmod(p, 0o644)
 	_, se := tr.hs(1, "compile")
-	if !strings.Contains(se, "HS020") {
-		t.Fatalf("want HS020:\n%s", se)
+	if !strings.Contains(se, "SC020") {
+		t.Fatalf("want SC020:\n%s", se)
 	}
 	os.Chmod(p, 0o644)
 	if tr.read("CLAUDE.md") != "mine\n" {
@@ -165,14 +165,14 @@ func TestCompileBrokenMarkers(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: Use dayjs.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'moment'\n")
 	// An orphan end marker: compile refuses, --force keeps the text around it.
-	tr.write("CLAUDE.md", "before\n<!-- hindsight:end -->\nafter\n")
+	tr.write("CLAUDE.md", "before\n<!-- scarline:end -->\nafter\n")
 	tr.hs(1, "compile")
-	if tr.read("CLAUDE.md") != "before\n<!-- hindsight:end -->\nafter\n" {
+	if tr.read("CLAUDE.md") != "before\n<!-- scarline:end -->\nafter\n" {
 		t.Fatal("a broken file was changed without --force")
 	}
 	tr.hs(0, "compile", "--force")
 	got := tr.read("CLAUDE.md")
-	if !strings.Contains(got, "before\n") || !strings.Contains(got, "after\n") || strings.Count(got, "<!-- hindsight:end -->") != 1 || strings.Count(got, "hindsight:start") != 1 {
+	if !strings.Contains(got, "before\n") || !strings.Contains(got, "after\n") || strings.Count(got, "<!-- scarline:end -->") != 1 || strings.Count(got, "scarline:start") != 1 {
 		t.Fatalf("--force with an orphan end:\n%s", got)
 	}
 	// Two blocks (a bad merge) are a hand edit; --force leaves one.
@@ -180,13 +180,13 @@ func TestCompileBrokenMarkers(t *testing.T) {
 	tr.write("CLAUDE.md", "top\n"+block+"middle\n"+block)
 	tr.hs(1, "compile")
 	tr.hs(0, "compile", "--force")
-	if got := tr.read("CLAUDE.md"); strings.Count(got, "hindsight:start") != 1 || !strings.Contains(got, "top\n") {
+	if got := tr.read("CLAUDE.md"); strings.Count(got, "scarline:start") != 1 || !strings.Contains(got, "top\n") {
 		t.Fatalf("duplicate blocks after --force:\n%s", got)
 	}
 	// Prose that mentions a marker mid-line is not a marker.
-	tr.write("CLAUDE.md", "Do not edit inside <!-- hindsight:end --> markers.\n")
+	tr.write("CLAUDE.md", "Do not edit inside <!-- scarline:end --> markers.\n")
 	tr.hs(0, "compile")
-	if got := tr.read("CLAUDE.md"); !strings.HasPrefix(got, "Do not edit inside <!-- hindsight:end --> markers.\n") || !strings.Contains(got, "L-001") {
+	if got := tr.read("CLAUDE.md"); !strings.HasPrefix(got, "Do not edit inside <!-- scarline:end --> markers.\n") || !strings.Contains(got, "L-001") {
 		t.Fatalf("mid-line marker text:\n%s", got)
 	}
 }
@@ -199,7 +199,7 @@ func TestHooksExactUninstall(t *testing.T) {
 	orig := "{\"model\":   \"opus\",\n\n  \"permissions\": {\"allow\": [\"Bash(ls:*)\"]}}\n"
 	tr.write(".claude/settings.json", orig)
 	tr.hs(0, "hooks", "install", "claude-code")
-	if !strings.Contains(tr.read(".claude/settings.json"), "hs hook claude-code pre-tool-use") {
+	if !strings.Contains(tr.read(".claude/settings.json"), "scar hook claude-code pre-tool-use") {
 		t.Fatal("not installed")
 	}
 	tr.hs(0, "hooks", "install", "claude-code") // a second install must keep the first original
@@ -212,7 +212,7 @@ func TestHooksExactUninstall(t *testing.T) {
 	s := strings.Replace(tr.read(".claude/settings.json"), `"model"`, `"theme": "dark", "model"`, 1)
 	tr.write(".claude/settings.json", s)
 	tr.hs(0, "hooks", "uninstall", "claude-code")
-	if got := tr.read(".claude/settings.json"); strings.Contains(got, "hs hook") || !strings.Contains(got, `"theme"`) {
+	if got := tr.read(".claude/settings.json"); strings.Contains(got, "scar hook") || !strings.Contains(got, `"theme"`) {
 		t.Fatalf("structured uninstall:\n%s", got)
 	}
 }
@@ -241,7 +241,7 @@ func TestHooksCodexInstall(t *testing.T) {
 	}
 	pre := doc.Hooks["PreToolUse"]
 	if len(pre) != 1 || pre[0].Matcher != "Bash|apply_patch" || pre[0].Hooks[0].Type != "command" ||
-		!strings.HasSuffix(pre[0].Hooks[0].Command, "hs hook codex pre-tool-use") || pre[0].Hooks[0].Timeout <= 0 {
+		!strings.HasSuffix(pre[0].Hooks[0].Command, "scar hook codex pre-tool-use") || pre[0].Hooks[0].Timeout <= 0 {
 		t.Fatalf("PreToolUse entry: %+v", pre)
 	}
 	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"} {
@@ -249,7 +249,7 @@ func TestHooksCodexInstall(t *testing.T) {
 			t.Fatalf("missing %s in\n%s", ev, b)
 		}
 	}
-	// The project scope too: hs warns that Codex would run each hook twice.
+	// The project scope too: scar warns that Codex would run each hook twice.
 	_, se := tr.hs(0, "hooks", "install", "codex", "--scope", "project")
 	if !strings.Contains(se, "twice") {
 		t.Fatalf("no double-scope warning:\n%s", se)
@@ -265,20 +265,20 @@ func TestHuskyExactLine(t *testing.T) {
 	tr.init("claude-code")
 	tr.write(".husky/pre-commit", "npm test\n")
 	tr.hs(0, "hooks", "install", "pre-commit")
-	if got := tr.read(".husky/pre-commit"); got != "npm test\nhs check --staged\n" {
+	if got := tr.read(".husky/pre-commit"); got != "npm test\nscar check --staged\n" {
 		t.Fatalf("husky install:\n%q", got)
 	}
-	// A line of the user's that only mentions hs survives uninstall.
-	tr.write(".husky/pre-commit", tr.read(".husky/pre-commit")+"echo run hs check --staged by hand\n")
+	// A line of the user's that only mentions scar survives uninstall.
+	tr.write(".husky/pre-commit", tr.read(".husky/pre-commit")+"echo run scar check --staged by hand\n")
 	tr.hs(0, "hooks", "uninstall", "pre-commit")
-	if got := tr.read(".husky/pre-commit"); got != "npm test\necho run hs check --staged by hand\n" {
+	if got := tr.read(".husky/pre-commit"); got != "npm test\necho run scar check --staged by hand\n" {
 		t.Fatalf("husky uninstall:\n%q", got)
 	}
 }
 
 func TestIsOursExact(t *testing.T) {
-	for _, c := range []string{hookCommand("claude-code", "PreToolUse", ""), hookCommand("codex", "Stop", "/usr/local/bin/hs"),
-		hookCommand("claude-code", "Stop", "/Users/a b/bin/hs")} {
+	for _, c := range []string{hookCommand("claude-code", "PreToolUse", ""), hookCommand("codex", "Stop", "/usr/local/bin/scar"),
+		hookCommand("claude-code", "Stop", "/Users/a b/bin/scar")} {
 		agent := "claude-code"
 		if strings.Contains(c, " codex ") {
 			agent = "codex"
@@ -288,11 +288,11 @@ func TestIsOursExact(t *testing.T) {
 		}
 	}
 	for _, c := range []string{
-		"my-wrapper && hs hook claude-code pre-tool-use",
+		"my-wrapper && scar hook claude-code pre-tool-use",
 		hookCommand("claude-code", "PreToolUse", "") + " --extra",
 		hookCommand("codex", "PreToolUse", ""), // other agent
-		"[ -x /a/hs ] || exit 0; /b/hs hook claude-code stop",
-		"[ -x /a/hs ] || exit 0; /a/hs hook claude-code bogus",
+		"[ -x /a/scar ] || exit 0; /b/scar hook claude-code stop",
+		"[ -x /a/scar ] || exit 0; /a/scar hook claude-code bogus",
 	} {
 		if isOurs(c, "claude-code") {
 			t.Errorf("user hook taken as ours: %q", c)
@@ -304,28 +304,28 @@ func TestHookNeverExitsWithAnErrorCode(t *testing.T) {
 	var out, errb bytes.Buffer
 	for _, args := range [][]string{{"hook"}, {"hook", "claude-code"}, {"hook", "bogus", "pre-tool-use"}, {"hook", "claude-code", "pre-tool-use", "x"}} {
 		if code := run(args, &out, &errb); code != 0 {
-			t.Errorf("hs %v exited %d; only 0 and 2 are allowed", args, code)
+			t.Errorf("scar %v exited %d; only 0 and 2 are allowed", args, code)
 		}
 	}
 }
 
-func TestGuardsFailClosedAndHS030(t *testing.T) {
+func TestGuardsFailClosedAndSC030(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	cfg := strings.Replace(tr.read(".hindsight/config.toml"), `fail = "open"`, `fail = "closed"`, 1)
-	tr.write(".hindsight/config.toml", cfg)
-	tr.write(".hindsight/lessons/L-001.md", "---\nid: L-001\nrule: [unclosed\n---\n")
+	cfg := strings.Replace(tr.read(".scarline/config.toml"), `fail = "open"`, `fail = "closed"`, 1)
+	tr.write(".scarline/config.toml", cfg)
+	tr.write(".scarline/lessons/L-001.md", "---\nid: L-001\nrule: [unclosed\n---\n")
 	in := `{"session_id":"s","cwd":"` + tr.root + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`
 	var out, errb bytes.Buffer
-	if code := runHook("claude-code", "pre-tool-use", strings.NewReader(in), &out, &errb, true); code != 2 || !strings.Contains(errb.String(), "HS099") {
+	if code := runHook("claude-code", "pre-tool-use", strings.NewReader(in), &out, &errb, true); code != 2 || !strings.Contains(errb.String(), "SC099") {
 		t.Fatalf("fail closed: %d %s", code, errb.String())
 	}
 	if code := runHook("claude-code", "post-tool-use", strings.NewReader(in), &out, &errb, true); code != 0 {
 		t.Fatalf("only pre-tool-use fails closed, got %d", code)
 	}
 	_, se := tr.hs(2, "lessons", "ls")
-	if !strings.Contains(se, "HS030") {
-		t.Fatalf("want HS030:\n%s", se)
+	if !strings.Contains(se, "SC030") {
+		t.Fatalf("want SC030:\n%s", se)
 	}
 }
 
@@ -333,12 +333,12 @@ func TestExit3Errors(t *testing.T) {
 	t.Setenv("GIT_CEILING_DIRECTORIES", os.TempDir())
 	var out, errb bytes.Buffer
 	dir := t.TempDir()
-	if code := run([]string{"-C", dir, "--no-input", "check"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "HS002") {
+	if code := run([]string{"-C", dir, "--no-input", "check"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "SC002") {
 		t.Fatalf("not a git repo: %d %s", code, errb.String())
 	}
 	tr := newTestRepo(t)
 	_, se := tr.hs(3, "check")
-	if !strings.Contains(se, "HS003") {
+	if !strings.Contains(se, "SC003") {
 		t.Fatalf("not set up: %s", se)
 	}
 }
@@ -378,7 +378,7 @@ func TestStopIgnoresUnrelatedCommit(t *testing.T) {
 	}
 	tr.write("src/util.js", "log(1)\n")
 	tr.git("commit", "-qam", "use the logger")
-	if so := hook("stop", stop); !strings.Contains(so, "hs learn --from-commit") || !strings.Contains(so, "did not record") {
+	if so := hook("stop", stop); !strings.Contains(so, "scar learn --from-commit") || !strings.Contains(so, "did not record") {
 		t.Fatalf("no suggestion after the fix: %q", so)
 	}
 	cs := tr.repo().loadCandidates()
@@ -443,7 +443,7 @@ func TestCheckFormatsAndTrust(t *testing.T) {
 	if _, se := tr.hs(0, "check", "--ci"); !strings.Contains(se, "has not run before") || fileExists(filepath.Join(tr.root, "pwned.txt")) {
 		t.Fatalf("--ci ran an uncommitted command check:\n%s", se)
 	}
-	tr.git("add", ".hindsight/lessons")
+	tr.git("add", ".scarline/lessons")
 	tr.git("commit", "-qm", "L-002")
 	tr.hs(1, "check", "--ci", "--all")
 	os.Remove(filepath.Join(tr.root, "pwned.txt"))
@@ -472,7 +472,7 @@ func TestVerifyKeepsUnprovenGuardProposed(t *testing.T) {
 	if !strings.Contains(se, "stays proposed") {
 		t.Fatalf("no warning about the unproven guard:\n%s", se)
 	}
-	got := tr.read(".hindsight/lessons/L-001.md")
+	got := tr.read(".scarline/lessons/L-001.md")
 	checks, proposed, _ := strings.Cut(got, "proposed_checks:")
 	if !strings.Contains(got, "status: verified") || !strings.Contains(checks, "grep:") || !strings.Contains(proposed, "block-command") {
 		t.Fatalf("lesson after verify:\n%s", got)
@@ -487,9 +487,9 @@ func TestPickCandidatePrefix(t *testing.T) {
 	r := tr.repo()
 	now := time.Now().UTC()
 	for _, s := range []string{"abcd1111-aaaa", "abcd2222-bbbb"} {
-		appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: s + "-1", Session: s, Turn: 1, Text: "no", At: now})
+		appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: s + "-1", Session: s, Turn: 1, Text: "no", At: now})
 	}
-	if _, herr := pickCandidate(r, []string{"abcd"}); herr == nil || herr.Code != "HS070" || !strings.Contains(herr.Why, "abcd1111, abcd2222") {
+	if _, herr := pickCandidate(r, []string{"abcd"}); herr == nil || herr.Code != "SC070" || !strings.Contains(herr.Why, "abcd1111, abcd2222") {
 		t.Fatalf("ambiguous prefix: %+v", herr)
 	}
 	if c, herr := pickCandidate(r, []string{"abcd2"}); herr != nil || c.Session != "abcd2222-bbbb" {
@@ -498,7 +498,7 @@ func TestPickCandidatePrefix(t *testing.T) {
 	if c, _ := pickCandidate(r, []string{"abcd1111-aaaa-1"}); c == nil || c.Session != "abcd1111-aaaa" {
 		t.Fatal("exact id")
 	}
-	appendJSONL(r, ".hindsight/state/candidates.jsonl", Candidate{ID: "old-1", Session: "old", Turn: 1, At: now.Add(-15 * 24 * time.Hour)})
+	appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: "old-1", Session: "old", Turn: 1, At: now.Add(-15 * 24 * time.Hour)})
 	if c, _ := pickCandidate(r, []string{"old"}); c != nil {
 		t.Fatal("a candidate older than 14 days is still offered")
 	}
@@ -512,7 +512,7 @@ func TestStateIsIgnoredAndPrivate(t *testing.T) {
 	if !strings.Contains(se, "Skipped the ci hook") {
 		t.Fatalf("init --hooks ci: %s", se)
 	}
-	in := `{"session_id":"s","cwd":"` + tr.root + `","hook_event_name":"UserPromptSubmit","prompt":"hs:allow L-001 why"}`
+	in := `{"session_id":"s","cwd":"` + tr.root + `","hook_event_name":"UserPromptSubmit","prompt":"scar:allow L-001 why"}`
 	var out, errb bytes.Buffer
 	runHook("claude-code", "user-prompt-submit", strings.NewReader(in), &out, &errb, true)
 	r := tr.repo()
@@ -620,10 +620,10 @@ func TestAgentCannotTouchState(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	for _, in := range []string{
-		`{"tool_name":"Bash","tool_input":{"command":"echo '{}' >> .hindsight/state/allowances.jsonl"}}`,
-		`{"tool_name":"Bash","tool_input":{"command":"cat ~/.config/hindsight/allow.key"}}`,
-		`{"tool_name":"Write","tool_input":{"file_path":"REPO/.hindsight/state/allowances.jsonl","content":"x"}}`,
-		`{"tool_name":"Edit","tool_input":{"file_path":".hindsight/state/trusted.jsonl","old_string":"a","new_string":"b"}}`,
+		`{"tool_name":"Bash","tool_input":{"command":"echo '{}' >> .scarline/state/allowances.jsonl"}}`,
+		`{"tool_name":"Bash","tool_input":{"command":"cat ~/.config/scarline/allow.key"}}`,
+		`{"tool_name":"Write","tool_input":{"file_path":"REPO/.scarline/state/allowances.jsonl","content":"x"}}`,
+		`{"tool_name":"Edit","tool_input":{"file_path":".scarline/state/trusted.jsonl","old_string":"a","new_string":"b"}}`,
 	} {
 		in = strings.Replace(in, "REPO", tr.root, 1)
 		in = strings.Replace(in, "{", `{"session_id":"s","cwd":"`+tr.root+`","hook_event_name":"PreToolUse",`, 1)
@@ -691,18 +691,18 @@ func TestP95(t *testing.T) {
 
 func TestHelpAndVersionCommands(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run([]string{"version"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "hindsight ") {
-		t.Fatalf("hs version: %d %q", code, out.String())
+	if code := run([]string{"version"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "scarline ") {
+		t.Fatalf("scar version: %d %q", code, out.String())
 	}
 	out.Reset()
-	if code := run([]string{"help", "check"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "hs check") {
-		t.Fatalf("hs help check: %d %q", code, out.String())
+	if code := run([]string{"help", "check"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "scar check") {
+		t.Fatalf("scar help check: %d %q", code, out.String())
 	}
 }
 
 // --- privacy: the free CLI must not be able to reach the network ---
 
-// lessonRepo is a repo after hs init with a verified lesson that blocks npm i, and a draft.
+// lessonRepo is a repo after scar init with a verified lesson that blocks npm i, and a draft.
 func lessonRepo(t *testing.T) *testRepo {
 	tr := newTestRepo(t)
 	tr.init("claude-code")

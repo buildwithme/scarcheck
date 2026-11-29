@@ -21,10 +21,10 @@ import (
 
 // Check 9 of docs/specs/hands-off-p1e-budgets.md: each listing a check or a replay reads is read as
 // git writes it into compact entries, with at most listMaxEntries entries and listMaxPaths of paths;
-// the fill's stream stops past fillMaxCount. On trees of a million entries hs stays under 200 MB,
+// the fill's stream stops past fillMaxCount. On trees of a million entries scar stays under 200 MB,
 // ls-tree and the batch readers too, and a git that reads a big index under the 1 GB guard.
 
-// treePeak is the most memory hs, ls-tree or a batch reader may use on check 9's trees.
+// treePeak is the most memory scar, ls-tree or a batch reader may use on check 9's trees.
 const treePeak = 200 << 20
 
 // treeFixtures are check 9's big repos, each made once per test run by the first subtest that
@@ -36,8 +36,8 @@ type treeFixtures struct {
 	once                         [3]sync.Once
 }
 
-// treeRepo is a repo at dir/name set up for Hindsight with lesson L-001 grepping for grep. The
-// .hindsight folder stays untracked, so a tree holds only the entries a test gives it.
+// treeRepo is a repo at dir/name set up for Scarline with lesson L-001 grepping for grep. The
+// .scarline folder stays untracked, so a tree holds only the entries a test gives it.
 func (fx *treeFixtures) treeRepo(t *testing.T, name, grep string) *testRepo {
 	tr := &testRepo{t: t, root: filepath.Join(fx.dir, name), home: os.Getenv("HOME")}
 	if err := os.MkdirAll(tr.root, 0o755); err != nil {
@@ -158,17 +158,17 @@ func (fx *treeFixtures) fillRepo(t *testing.T) *testRepo {
 	return fx.filly
 }
 
-// gitPeakLine is what the HS_TEST_GIT_PEAKS seam prints for each git once its Wait returned.
-var gitPeakLine = regexp.MustCompile(`hstest: git peak: (.+?): &\{.*?Maxrss:(\d+)`)
+// gitPeakLine is what the SCAR_TEST_GIT_PEAKS seam prints for each git once its Wait returned.
+var gitPeakLine = regexp.MustCompile(`scartest: git peak: (.+?): &\{.*?Maxrss:(\d+)`)
 
-// treeRun runs the hs binary in tr's repo with the git peak seam on, and checks hs's peak memory
-// and each git's: treePeak, or the memory guard's 1 GB for a git that reads the index. hs's own
+// treeRun runs the scar binary in tr's repo with the git peak seam on, and checks scar's peak memory
+// and each git's: treePeak, or the memory guard's 1 GB for a git that reads the index. scar's own
 // peak is its memory read every millisecond, as the memory guard reads git's: the max RSS of its
 // rusage holds the largest git it waited for too, on macOS and on Linux.
 func treeRun(t *testing.T, tr *testRepo, limit time.Duration, args ...string) e2eRun {
 	t.Helper()
 	cmd := exec.Command(hsBinary(t, true), args...)
-	cmd.Dir, cmd.Env = tr.root, append(os.Environ(), "HS_TEST_GIT_PEAKS=1")
+	cmd.Dir, cmd.Env = tr.root, append(os.Environ(), "SCAR_TEST_GIT_PEAKS=1")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -196,17 +196,17 @@ func treeRun(t *testing.T, tr *testRepo, limit time.Duration, args ...string) e2
 	case <-time.After(limit):
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-waited
-		t.Fatalf("hs %v still ran after %s:\n%s", args, limit, out.String())
+		t.Fatalf("scar %v still ran after %s:\n%s", args, limit, out.String())
 	}
 	<-sampled
 	r.code, r.out, r.took = cmd.ProcessState.ExitCode(), out.String(), time.Since(start)
-	t.Logf("hs %v: exit %d in %s, hs at %d MB", args, r.code, r.took.Round(time.Millisecond), r.peak>>20)
+	t.Logf("scar %v: exit %d in %s, scar at %d MB", args, r.code, r.took.Round(time.Millisecond), r.peak>>20)
 	if r.peak == 0 || r.peak > treePeak {
-		t.Errorf("hs %v peaked at %d MB, want under %d MB", args, r.peak>>20, treePeak>>20)
+		t.Errorf("scar %v peaked at %d MB, want under %d MB", args, r.peak>>20, treePeak>>20)
 	}
 	gits := gitPeakLine.FindAllStringSubmatch(r.out, -1)
 	if len(gits) == 0 {
-		t.Errorf("hs %v reported no git peak:\n%s", args, r.out)
+		t.Errorf("scar %v reported no git peak:\n%s", args, r.out)
 	}
 	for _, g := range gits {
 		peak, _ := strconv.ParseUint(g[2], 10, 64)
@@ -221,7 +221,7 @@ func treeRun(t *testing.T, tr *testRepo, limit time.Duration, args ...string) e2
 			t.Logf("  %s at %d MB", g[1], peak>>20)
 		}
 		if peak > want {
-			t.Errorf("hs %v: %s peaked at %d MB, want under %d MB", args, g[1], peak>>20, want>>20)
+			t.Errorf("scar %v: %s peaked at %d MB, want under %d MB", args, g[1], peak>>20, want>>20)
 		}
 	}
 	return r
@@ -240,25 +240,25 @@ func TestTreeEntries(t *testing.T) {
 	hsBinary(t, true)
 
 	// A commit whose tree fans out to 2^20 + 1 paths, and its index: --all, --staged and a replay
-	// stop at the entry cap within their deadlines, and hs stays under 200 MB.
+	// stop at the entry cap within their deadlines, and scar stays under 200 MB.
 	t.Run("fan-out", func(t *testing.T) {
 		tr := fx.fanoutRepo(t)
-		want := "Hindsight stopped this check: git listed more than 1000000 entries"
+		want := "Scarline stopped this check: git listed more than 1000000 entries"
 		for _, form := range []string{"--all", "--staged"} {
 			r := treeRun(t, tr, 60*time.Second, "check", form)
-			if r.code != 3 || !strings.Contains(r.out, want) || !strings.Contains(r.out, "HS002") || r.took > 30*time.Second {
-				t.Errorf("hs check %s on the fan-out: exit %d in %s, want 3 with %q:\n%s", form, r.code, r.took, want, r.out)
+			if r.code != 3 || !strings.Contains(r.out, want) || !strings.Contains(r.out, "SC002") || r.took > 30*time.Second {
+				t.Errorf("scar check %s on the fan-out: exit %d in %s, want 3 with %q:\n%s", form, r.code, r.took, want, r.out)
 			}
 		}
 		r := treeRun(t, tr, 60*time.Second, "lessons", "verify", "L-001", "--commit", fx.fanoutFix)
-		replay := "Hindsight does not replay this commit: its list of files has more than 1000000 entries"
+		replay := "Scarline does not replay this commit: its list of files has more than 1000000 entries"
 		if r.code != 3 || !strings.Contains(r.out, replay) || r.took > 30*time.Second {
-			t.Errorf("hs lessons verify on the fan-out: exit %d in %s, want 3 with %q:\n%s", r.code, r.took, replay, r.out)
+			t.Errorf("scar lessons verify on the fan-out: exit %d in %s, want 3 with %q:\n%s", r.code, r.took, replay, r.out)
 		}
 	})
 
 	// A committed 1 GB zero blob, from a sparse file: --staged, --all and a replay skip and count
-	// it, no --batch read asks for it, and hs and every git it starts stay under 200 MB.
+	// it, no --batch read asks for it, and scar and every git it starts stay under 200 MB.
 	t.Run("big blob", func(t *testing.T) {
 		tr := fx.treeRepo(t, "big", `moment\(`)
 		tr.write("a.js", "moment()\n")
@@ -278,10 +278,10 @@ func TestTreeEntries(t *testing.T) {
 		reads := countBatchReads(t)
 		for _, form := range []string{"--staged", "--all"} {
 			if _, se := tr.hs(1, "check", form); !strings.Contains(se, skipped) {
-				t.Errorf("hs check %s: want %q:\n%s", form, skipped, se)
+				t.Errorf("scar check %s: want %q:\n%s", form, skipped, se)
 			}
 			if r := treeRun(t, tr, 60*time.Second, "check", form); r.code != 1 || !strings.Contains(r.out, skipped) {
-				t.Errorf("hs check %s through the binary: exit %d, want 1 with %q:\n%s", form, r.code, skipped, r.out)
+				t.Errorf("scar check %s through the binary: exit %d, want 1 with %q:\n%s", form, r.code, skipped, r.out)
 			}
 		}
 		tr.git("commit", "-qm", "big")
@@ -290,10 +290,10 @@ func TestTreeEntries(t *testing.T) {
 		fix := tr.git("rev-parse", "HEAD")
 		warn := "big.bin was not checked: it is over 64 MB"
 		if _, se := tr.hs(0, "lessons", "verify", "L-001", "--commit", fix); !strings.Contains(se, warn) {
-			t.Errorf("hs lessons verify: want %q:\n%s", warn, se)
+			t.Errorf("scar lessons verify: want %q:\n%s", warn, se)
 		}
 		if r := treeRun(t, tr, 60*time.Second, "lessons", "verify", "L-001", "--commit", fix); r.code != 0 || !strings.Contains(r.out, warn) {
-			t.Errorf("hs lessons verify through the binary: exit %d, want 0 with %q:\n%s", r.code, warn, r.out)
+			t.Errorf("scar lessons verify through the binary: exit %d, want 0 with %q:\n%s", r.code, warn, r.out)
 		}
 		if reads[obj] > 0 {
 			t.Errorf("the batch reader was asked for the 1 GB blob %d times", reads[obj])
@@ -302,7 +302,7 @@ func TestTreeEntries(t *testing.T) {
 
 	// A commit of 1000000 files with distinct blobs, and its index: exactly the entry cap, listed
 	// whole. --staged with one staged change, --all with the files not checked out, and compile
-	// finish, with hs under 200 MB.
+	// finish, with scar under 200 MB.
 	t.Run("distinct", func(t *testing.T) {
 		tr := fx.distinctRepo(t)
 		tree, err := commitTree(tr.root, "HEAD")
@@ -318,17 +318,17 @@ func TestTreeEntries(t *testing.T) {
 		tree.Close()
 
 		if r := treeRun(t, tr, 60*time.Second, "check", "--all"); r.code != 0 || !strings.Contains(r.out, "1,000,000 files") {
-			t.Errorf("hs check --all: exit %d, want 0 over 1,000,000 files:\n%s", r.code, r.out)
+			t.Errorf("scar check --all: exit %d, want 0 over 1,000,000 files:\n%s", r.code, r.out)
 		}
 		blob := treeGit(t, tr, func(w io.Writer) { io.WriteString(w, "qqq-never\n") }, "hash-object", "-w", "--stdin")
 		tr.git("update-index", "--cacheinfo", "100644,"+blob+",d500/f0500000")
 		if r := treeRun(t, tr, 60*time.Second, "check", "--staged"); r.code != 1 || !strings.Contains(r.out, "d500/f0500000") {
-			t.Errorf("hs check --staged: exit %d, want 1 with the staged change:\n%s", r.code, r.out)
+			t.Errorf("scar check --staged: exit %d, want 1 with the staged change:\n%s", r.code, r.out)
 		}
 		r := treeRun(t, tr, 5*time.Minute, "compile")
 		late := "Could not check verified lessons against HEAD"
 		if r.code != 0 || strings.Contains(r.out, late) && !strings.Contains(r.out, "git took longer than 60 s") {
-			t.Errorf("hs compile: exit %d, want 0, or its warning for a batch reader past its deadline:\n%s", r.code, r.out)
+			t.Errorf("scar compile: exit %d, want 0, or its warning for a batch reader past its deadline:\n%s", r.code, r.out)
 		}
 	})
 
@@ -340,7 +340,7 @@ func TestTreeEntries(t *testing.T) {
 		looked := 0
 		limitSeam(t, &fillLookSeam, func(fillEntry) { looked++ })
 		_, err := fillTree(tr.root, tr.git("rev-parse", "HEAD"))
-		limitErr(t, "a fill of 200001 files", err, "HS002", "Hindsight does not replay this commit: more than 200000 files and folders")
+		limitErr(t, "a fill of 200001 files", err, "SC002", "Scarline does not replay this commit: more than 200000 files and folders")
 		if *recs > 200001 || looked > 0 {
 			t.Errorf("the fill read %d entries and looked at %d, want at most 200001 and none", *recs, looked)
 		}
@@ -348,7 +348,7 @@ func TestTreeEntries(t *testing.T) {
 		limitSeam(t, &fillMaxCount, 1000)
 		*recs = 0
 		_, err = fillTree(tr.root, tr.git("rev-parse", "HEAD"))
-		limitErr(t, "a fill of 200001 files with room for 1000", err, "HS002", "Hindsight does not replay this commit: more than 1000 files and folders")
+		limitErr(t, "a fill of 200001 files with room for 1000", err, "SC002", "Scarline does not replay this commit: more than 1000 files and folders")
 		if *recs != 1001 {
 			t.Errorf("with room for 1000 the fill read %d entries, want 1001", *recs)
 		}
@@ -358,7 +358,7 @@ func TestTreeEntries(t *testing.T) {
 		pids := countGitStarts(t)
 		start := time.Now()
 		_, err = commitTree(tr.root, "HEAD")
-		limitErr(t, "a commit past a cap of 10", err, "HS002", "Hindsight stopped this check: git listed more than 10 entries")
+		limitErr(t, "a commit past a cap of 10", err, "SC002", "Scarline stopped this check: git listed more than 10 entries")
 		if *recs != 11 || time.Since(start) > 5*time.Second {
 			t.Errorf("past a cap of 10 the listing read %d records in %s, want 11", *recs, time.Since(start))
 		}
@@ -372,22 +372,22 @@ func TestTreeEntries(t *testing.T) {
 
 // The caps' texts at their real numbers, as the spec gives them.
 func TestTreeEntriesTexts(t *testing.T) {
-	fix := []string{"Check only what changed: hs check, or hs check --base <ref>"}
+	fix := []string{"Check only what changed: scar check, or scar check --base <ref>"}
 	for _, c := range []struct {
 		got               *HSError
 		msg, why, refusal string
 	}{
-		{listEntriesErr(), "Hindsight stopped this check: git listed more than 1000000 entries",
-			"Hindsight keeps at most 1000000 entries of a tree or the index in one check, so a repo cannot make it hold them all in memory.",
-			"Hindsight does not replay this commit: its list of files has more than 1000000 entries"},
-		{listPathsErr(), "Hindsight stopped this check: git listed more than 100 MB of paths",
-			"Hindsight keeps at most 100 MB of paths from one listing in a check, so a repo cannot make it hold them all in memory.",
-			"Hindsight does not replay this commit: its list of files has more than 100 MB of paths"},
+		{listEntriesErr(), "Scarline stopped this check: git listed more than 1000000 entries",
+			"Scarline keeps at most 1000000 entries of a tree or the index in one check, so a repo cannot make it hold them all in memory.",
+			"Scarline does not replay this commit: its list of files has more than 1000000 entries"},
+		{listPathsErr(), "Scarline stopped this check: git listed more than 100 MB of paths",
+			"Scarline keeps at most 100 MB of paths from one listing in a check, so a repo cannot make it hold them all in memory.",
+			"Scarline does not replay this commit: its list of files has more than 100 MB of paths"},
 	} {
-		if c.got.Code != "HS002" || c.got.Exit != 3 || c.got.Message != c.msg || c.got.Why != c.why || !slices.Equal(c.got.Fix, fix) {
-			t.Errorf("the cap's error %+v, want HS002 exit 3 %q, %q, %q", c.got, c.msg, c.why, fix)
+		if c.got.Code != "SC002" || c.got.Exit != 3 || c.got.Message != c.msg || c.got.Why != c.why || !slices.Equal(c.got.Fix, fix) {
+			t.Errorf("the cap's error %+v, want SC002 exit 3 %q, %q, %q", c.got, c.msg, c.why, fix)
 		}
-		limitErr(t, "the replay's refusal", treeListErr(c.got), "HS002", c.refusal)
+		limitErr(t, "the replay's refusal", treeListErr(c.got), "SC002", c.refusal)
 	}
 }
 
@@ -414,7 +414,7 @@ func zlist(tr *testRepo, args ...string) []string {
 }
 
 // Each listing at a lowered entry cap: the entry past it stops the listing before it is kept, with
-// the cap's HS002 and no record read after it; exactly the cap is listed whole. hs check stops with
+// the cap's SC002 and no record read after it; exactly the cap is listed whole. scar check stops with
 // it, the replay and the fill refuse with the replay's text.
 func TestTreeEntriesCap(t *testing.T) {
 	tr := capRepo(t)
@@ -440,11 +440,11 @@ func TestTreeEntriesCap(t *testing.T) {
 	} {
 		listMaxEntries = c.count - 3
 		*recs = 0
-		want := fmt.Sprintf("Hindsight stopped this check: git listed more than %d entries", c.count-3)
+		want := fmt.Sprintf("Scarline stopped this check: git listed more than %d entries", c.count-3)
 		if c.what == "the fill's ls-tree" {
-			want = fmt.Sprintf("Hindsight does not replay this commit: its list of files has more than %d entries", c.count-3)
+			want = fmt.Sprintf("Scarline does not replay this commit: its list of files has more than %d entries", c.count-3)
 		}
-		limitErr(t, c.what+" past the entry cap", c.list(), "HS002", want)
+		limitErr(t, c.what+" past the entry cap", c.list(), "SC002", want)
 		if *recs != c.count-2 {
 			t.Errorf("%s past an entry cap of %d read %d records, want %d", c.what, c.count-3, *recs, c.count-2)
 		}
@@ -457,25 +457,25 @@ func TestTreeEntriesCap(t *testing.T) {
 
 	n := len(zlist(tr, "ls-files", "-z"))
 	limitSeam(t, &listMaxEntries, n-1)
-	want := fmt.Sprintf("Hindsight stopped this check: git listed more than %d entries", n-1)
+	want := fmt.Sprintf("Scarline stopped this check: git listed more than %d entries", n-1)
 	for _, args := range [][]string{{"--all"}, {"--staged"}, tr.paths("src")} {
 		code, so, se := hsRun(tr.root, append([]string{"check"}, args...)...)
-		if code != 3 || !strings.Contains(se, want) || !strings.Contains(se, "HS002") {
-			t.Errorf("hs check %v past the entry cap: exit %d, want 3 with %q\n%s%s", args, code, want, so, se)
+		if code != 3 || !strings.Contains(se, want) || !strings.Contains(se, "SC002") {
+			t.Errorf("scar check %v past the entry cap: exit %d, want 3 with %q\n%s%s", args, code, want, so, se)
 		}
 	}
 	listMaxEntries = n
 	if code, so, se := hsRun(tr.root, "check", "--all"); code != 1 {
-		t.Errorf("hs check --all at exactly the entry cap: exit %d, want 1\n%s%s", code, so, se)
+		t.Errorf("scar check --all at exactly the entry cap: exit %d, want 1\n%s%s", code, so, se)
 	}
 	m := len(zlist(tr, "ls-tree", "-r", "-z", "--full-tree", head))
 	listMaxEntries = m - 1
 	_, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
-	limitErr(t, "the replay past the entry cap", err, "HS002", fmt.Sprintf("Hindsight does not replay this commit: its list of files has more than %d entries", m-1))
+	limitErr(t, "the replay past the entry cap", err, "SC002", fmt.Sprintf("Scarline does not replay this commit: its list of files has more than %d entries", m-1))
 }
 
-// Each listing at a lowered path cap: one byte past it stops with its HS002; exactly the cap is
-// listed whole. hs check stops with it, the replay and the fill refuse with the replay's text.
+// Each listing at a lowered path cap: one byte past it stops with its SC002; exactly the cap is
+// listed whole. scar check stops with it, the replay and the fill refuse with the replay's text.
 func TestTreeEntriesPathCap(t *testing.T) {
 	tr := capRepo(t)
 	recs := countRecords(t)
@@ -508,11 +508,11 @@ func TestTreeEntriesPathCap(t *testing.T) {
 			t.Errorf("%s past a path cap of 1 byte read %d records, want 1", c.what, *recs)
 		}
 		listMaxPaths = c.bytes - 1
-		want := fmt.Sprintf("Hindsight stopped this check: git listed more than %d bytes of paths", c.bytes-1)
+		want := fmt.Sprintf("Scarline stopped this check: git listed more than %d bytes of paths", c.bytes-1)
 		if c.what == "the fill's ls-tree" {
-			want = fmt.Sprintf("Hindsight does not replay this commit: its list of files has more than %d bytes of paths", c.bytes-1)
+			want = fmt.Sprintf("Scarline does not replay this commit: its list of files has more than %d bytes of paths", c.bytes-1)
 		}
-		limitErr(t, c.what+" one byte past the path cap", c.list(), "HS002", want)
+		limitErr(t, c.what+" one byte past the path cap", c.list(), "SC002", want)
 		listMaxPaths = c.bytes
 		if err := c.list(); err != nil {
 			t.Errorf("%s of exactly the path cap: %v", c.what, err)
@@ -522,14 +522,14 @@ func TestTreeEntriesPathCap(t *testing.T) {
 
 	n := paths(zlist(tr, "ls-files", "-z"))
 	limitSeam(t, &listMaxPaths, n-1)
-	want := fmt.Sprintf("Hindsight stopped this check: git listed more than %d bytes of paths", n-1)
+	want := fmt.Sprintf("Scarline stopped this check: git listed more than %d bytes of paths", n-1)
 	for _, args := range [][]string{{"--all"}, {"--staged"}} {
 		code, so, se := hsRun(tr.root, append([]string{"check"}, args...)...)
-		if code != 3 || !strings.Contains(se, want) || !strings.Contains(se, "Check only what changed: hs check, or hs check --base <ref>") {
-			t.Errorf("hs check %v past the path cap: exit %d, want 3 with %q\n%s%s", args, code, want, so, se)
+		if code != 3 || !strings.Contains(se, want) || !strings.Contains(se, "Check only what changed: scar check, or scar check --base <ref>") {
+			t.Errorf("scar check %v past the path cap: exit %d, want 3 with %q\n%s%s", args, code, want, so, se)
 		}
 	}
 	listMaxPaths = 10
 	_, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
-	limitErr(t, "the replay past the path cap", err, "HS002", "Hindsight does not replay this commit: its list of files has more than 10 bytes of paths")
+	limitErr(t, "the replay past the path cap", err, "SC002", "Scarline does not replay this commit: its list of files has more than 10 bytes of paths")
 }

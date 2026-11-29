@@ -83,7 +83,7 @@ func cancelAll() (dones []func(), wait func()) {
 	}
 }
 
-// killGroups is a second signal's pass before hs exits at once; it waits for the mutex at most 200 ms, long enough for startCommand to register the group it starts, since makeTemp may hold it stuck on the disk.
+// killGroups is a second signal's pass before scar exits at once; it waits for the mutex at most 200 ms, long enough for startCommand to register the group it starts, since makeTemp may hold it stuck on the disk.
 func killGroups() {
 	for end := time.Now().Add(200 * time.Millisecond); ; time.Sleep(time.Millisecond) {
 		if cancelReg.TryLock() {
@@ -123,7 +123,7 @@ type pollFd struct {
 	events, revents int16
 }
 
-// stdioBroken: hs's own output is a pipe or socket nobody reads (POLLERR on Linux, POLLHUP on macOS); a failed poll counts as broken.
+// stdioBroken: scar's own output is a pipe or socket nobody reads (POLLERR on Linux, POLLHUP on macOS); a failed poll counts as broken.
 func stdioBroken() bool {
 	const pollOut, pollErr, pollHup = 0x4, 0x8, 0x10
 	fds := []pollFd{{fd: 1, events: pollOut}, {fd: 2, events: pollOut}}

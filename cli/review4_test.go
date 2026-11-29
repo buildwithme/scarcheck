@@ -38,18 +38,18 @@ func TestAgentCannotWriteKey(t *testing.T) {
 		}
 	}
 	var out, errb bytes.Buffer
-	if code := runHook("claude-code", "pre-tool-use", strings.NewReader(hookIn(tr, "Write", `{"file_path":"src/hindsight/allow-list.md","content":"x"}`)), &out, &errb, false); code != 0 {
+	if code := runHook("claude-code", "pre-tool-use", strings.NewReader(hookIn(tr, "Write", `{"file_path":"src/scarline/allow-list.md","content":"x"}`)), &out, &errb, false); code != 0 {
 		t.Errorf("a repo file was refused: %s", errb.String())
 	}
 }
 
 func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }
 
-// R3-M2: a link at a folder inside .hindsight/state is not followed.
+// R3-M2: a link at a folder inside .scarline/state is not followed.
 func TestStateSubfolderLinkNotFollowed(t *testing.T) {
 	tr := lessonRepo(t)
 	elsewhere := t.TempDir()
-	state := filepath.Join(tr.root, ".hindsight/state")
+	state := filepath.Join(tr.root, ".scarline/state")
 	os.MkdirAll(state, 0o700)
 	os.RemoveAll(filepath.Join(state, "sessions"))
 	os.RemoveAll(filepath.Join(state, "hook-backups"))

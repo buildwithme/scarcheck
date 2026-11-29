@@ -6,9 +6,9 @@ import (
 	"slices"
 )
 
-// --- hs doctor ---
+// --- scar doctor ---
 
-// cmdDoctor runs the offline checks: hs on PATH, git, lessons, rules files, hooks and hook errors.
+// cmdDoctor runs the offline checks: scar on PATH, git, lessons, rules files, hooks and hook errors.
 // It writes nothing. Each problem or warning prints with its fix. A problem exits 1, a warning does not.
 // shortcut: no --fix or --report yet.
 func cmdDoctor(g *Global, args []string) (any, *HSError) {
@@ -17,11 +17,11 @@ func cmdDoctor(g *Global, args []string) (any, *HSError) {
 		return nil, perr
 	}
 	if len(f.pos) > 0 {
-		return nil, usageErr("hs doctor takes no arguments", "hs doctor --help")
+		return nil, usageErr("scar doctor takes no arguments", "scar doctor --help")
 	}
 	for _, n := range []string{"fix", "report"} {
 		if f.has(n) {
-			return nil, notBuilt("hs doctor --" + n)
+			return nil, notBuilt("scar doctor --" + n)
 		}
 	}
 	r, herr := openRepo(g.dir)
@@ -40,10 +40,10 @@ func cmdDoctor(g *Global, args []string) (any, *HSError) {
 	passed := 0
 	add := func(check, level, text, fix string) { found = append(found, finding{check, level, text, fix}) }
 
-	if p, err := exec.LookPath("hs"); err != nil {
-		add("hs", "warning", "hs is not on PATH, so hooks that are not pinned cannot start it", "hs hooks install claude-code --absolute-path")
+	if p, err := exec.LookPath("scar"); err != nil {
+		add("scar", "warning", "scar is not on PATH, so hooks that are not pinned cannot start it", "scar hooks install claude-code --absolute-path")
 	} else if self, err := runningBinary(); err == nil && !sameFile(p, self) {
-		add("hs", "warning", "PATH finds "+visible(p)+", not this hs ("+visible(self)+")", "")
+		add("scar", "warning", "PATH finds "+visible(p)+", not this scar ("+visible(self)+")", "")
 	} else {
 		passed++
 	}
@@ -56,18 +56,18 @@ func cmdDoctor(g *Global, args []string) (any, *HSError) {
 
 	ls, err := r.loadLessons()
 	if err != nil {
-		add("lessons", "problem", lessonErr(err).Message, "hs lessons")
+		add("lessons", "problem", lessonErr(err).Message, "scar lessons")
 	} else {
 		markFailing(r, ls)
 		before := len(found)
 		for _, l := range ls {
 			switch l.State {
 			case "conflict":
-				add("lessons", "problem", l.ID+" conflicts with another lesson", "hs lessons show "+l.ID)
+				add("lessons", "problem", l.ID+" conflicts with another lesson", "scar lessons show "+l.ID)
 			case "failing":
-				add("lessons", "problem", l.ID+" fails its check", "hs lessons show "+l.ID)
+				add("lessons", "problem", l.ID+" fails its check", "scar lessons show "+l.ID)
 			case "stale":
-				add("lessons", "warning", l.ID+" is stale", "hs lessons verify "+l.ID)
+				add("lessons", "warning", l.ID+" is stale", "scar lessons verify "+l.ID)
 			}
 		}
 		if len(found) == before {
@@ -81,7 +81,7 @@ func cmdDoctor(g *Global, args []string) (any, *HSError) {
 		if cerr := runCompile(silent, r, compileOpts{check: true}); cerr == nil {
 			passed++
 		} else if cerr.Code == "" && cerr.Exit == 1 {
-			add("rules", "warning", "the rules files are behind the lessons", "hs compile")
+			add("rules", "warning", "the rules files are behind the lessons", "scar compile")
 		} else {
 			add("rules", "warning", "cannot check the rules files: "+cerr.Message, "")
 		}
@@ -96,18 +96,18 @@ func cmdDoctor(g *Global, args []string) (any, *HSError) {
 			}
 		}
 		if on == 0 {
-			add("hooks", "warning", "no agent or commit hook is installed, so nothing checks a repeat", "hs hooks install claude-code")
+			add("hooks", "warning", "no agent or commit hook is installed, so nothing checks a repeat", "scar hooks install claude-code")
 		} else {
 			passed++
 		}
 		if e, ok := data["hook_errors"].(map[string]any); ok && e["count"] != 0 {
-			add("hooks", "warning", "hooks failed in the last 7 days", "hs hooks status")
+			add("hooks", "warning", "hooks failed in the last 7 days", "scar hooks status")
 		}
 	} else {
-		add("hooks", "warning", "cannot read the hooks: "+herr.Message, "hs hooks status")
+		add("hooks", "warning", "cannot read the hooks: "+herr.Message, "scar hooks status")
 	}
 
-	// The layout of design/cli/cli.md "hs doctor": findings, the passed count, a summary, the fixes.
+	// The layout of design/cli/cli.md "scar doctor": findings, the passed count, a summary, the fixes.
 	problems := 0
 	var fixes []string
 	for _, x := range found {

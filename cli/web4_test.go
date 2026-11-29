@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// hs init names the repo as docs/testdata/repo-slugs.json says: "" means the folder name.
+// scar init names the repo as docs/testdata/repo-slugs.json says: "" means the folder name.
 func TestRepoSlugFixture(t *testing.T) {
 	raw, err := os.ReadFile("../docs/testdata/repo-slugs.json")
 	if err != nil {
