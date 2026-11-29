@@ -11,7 +11,7 @@ avail=$(df -g "$tmp" | awk 'NR==2{print $4}')
 [ "$avail" -ge 1 ] || { echo "Only ${avail} GiB free; need 1 GiB to build scar."; exit 1; }
 (cd "$here" && go build -o "$tmp/scar" .)
 hs="$tmp/scar"
-step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
+step() { [ -n "${SCAR_DEMO_PAUSE:-}" ] && sleep "$SCAR_DEMO_PAUSE"; printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
 mkdir -p "$tmp/repo/src" && cd "$tmp/repo"
 git init -q -b main
