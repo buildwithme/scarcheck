@@ -1,60 +1,206 @@
-# Scarline
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Scarline: your agent made that mistake once. Make it the last time." width="100%">
+</p>
 
-Lesson memory that carries across sessions for AI coding agents.
+<p align="center">
+  <a href="https://github.com/buildwithme/scarline/actions/workflows/ci.yml"><img src="https://github.com/buildwithme/scarline/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FFB224" alt="License: Apache 2.0"></a>
+  <img src="https://img.shields.io/badge/works-offline-13120F" alt="Works offline">
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Cline%20%C2%B7%20Copilot-555" alt="Agents">
+</p>
 
-## Addresses
+<p align="center">
+  <b>Lessons with checks for AI coding agents.</b><br>
+  You correct your agent once. Scarline turns the fix into a lesson with a check,<br>
+  writes it into every agent's rules file, and catches the mistake if it ever comes back.
+</p>
 
-- Website: https://buildwithme.github.io/scarline/ (GitHub Pages). `.github/workflows/pages.yml` builds `web/` and deploys it on every push to `main`.
+<p align="center">
+  <a href="https://buildwithme.github.io/scarline/">Website</a> ·
+  <a href="https://buildwithme.github.io/scarline/docs/quickstart/">Quickstart</a> ·
+  <a href="bench/">Memory test</a> ·
+  <a href="design/cli/cli.md">CLI spec</a>
+</p>
 
-## Try it on your Mac
+---
 
-You need git, Go 1.25 or later and Node 22.12 or later. Details: [cli/README.md](cli/README.md) and [web/README.md](web/README.md).
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="A terminal: scar learns a lesson from a fix commit, catches the same mistake in a new commit, and writes the lesson into CLAUDE.md" width="820">
+</p>
 
-Run each block from this folder (the Scarline repo root) unless it says otherwise.
+## Why
 
-### 1. Install the CLI
+Coding agents forget. Memory tools help them remember, but remembering is not the same as not doing it again. A rule in `CLAUDE.md` is advice: the agent can still miss it, and nothing stops the commit.
 
-```sh
-(cd cli && go build -o ~/.local/bin/scar .)   # ~/.local/bin must be on your PATH; run again to update
-scar version
+Scarline adds the missing half: **proof**. Every lesson carries a check. The check runs in your agent's hooks, in pre-commit and in CI, so a repeat is caught where it happens, not in review three days later.
+
+<table>
+<tr>
+<th width="50%">Without Scarline</th>
+<th width="50%">With Scarline</th>
+</tr>
+<tr>
+<td>
+
+```text
+You:    Don't call fetch directly, use our http wrapper.
+Agent:  Fixed!
+        ... two weeks, new session ...
+Agent:  export const list = () => fetch("/api/teams");
+        ✓ committed
 ```
 
-### 2. See the whole loop in a throwaway repo
+</td>
+<td>
 
-```sh
-cli/demo.sh
+```text
+$ git commit
+✗ L-001  Use the http wrapper, not raw fetch.
+  src/teams.ts:1:27
+      1 │ export const list = () => fetch("/api/teams");
+        │                           ^^^^^^
+1 repeat in 1 file · 36ms   → commit blocked
 ```
 
-It turns a fix commit into a lesson, blocks the same mistake in a new commit, and writes the lesson into `CLAUDE.md`. It installs no hooks and deletes its repo at the end.
+</td>
+</tr>
+</table>
 
-### 3. Use it in a real repo
+## How it works
 
-Start with a test repo or a branch.
-
-```sh
-cd <your repo>
-scar init                         # creates .scarline/, installs hooks for the agents it finds and pre-commit
-scar learn --from-commit <fix sha> --rule "Use X, not Y." --check 'grep:<regex>@<glob>'
-scar compile                      # writes verified lessons into CLAUDE.md, AGENTS.md and the others
-scar check --staged               # what the pre-commit hook runs
+```mermaid
+flowchart LR
+    A["You correct the agent<br/>or commit a fix"] --> B["scar learn<br/>lesson + check"]
+    B --> C{"Replay on git history:<br/>fails before the fix,<br/>passes after?"}
+    C -- no --> D["Stays a draft"]
+    C -- yes --> E["Verified lesson<br/>.scarline/lessons/L-001.md"]
+    E --> F["scar compile<br/>CLAUDE.md · AGENTS.md · Cursor · Cline · Copilot"]
+    E --> G["scar check<br/>agent hooks · pre-commit · CI"]
+    G --> H["Repeat caught<br/>before it lands"]
 ```
 
-`scar init` puts Codex hooks into `~/.codex/hooks.json`, which applies to every repo. It does this when the repo has `AGENTS.md` or `.codex/`, when `~/.codex` exists, or when it finds no agent at all. To install only this repo's Claude Code and pre-commit hooks, use `scar init --hooks claude-code,pre-commit`. If you set git's `core.hooksPath` globally, the pre-commit hook goes into that folder.
+1. **Learn.** `scar learn --from-commit <fix>` (or from a correction the agent hook spotted) records the rule and a check: a `grep`, a `file-absent` or a `command`.
+2. **Verify.** Scarline replays the check on your history. It must fail on the commit before the fix and pass after it. No proof, no lesson: unverified lessons stay drafts.
+3. **Teach.** `scar compile` writes verified lessons into the rules file of every agent you use, inside a managed block. Your own text is never touched.
+4. **Catch.** `scar check` runs the checks on staged changes, in CI, and in Claude Code and Codex hooks. A guard can stop a bad shell command before it runs.
 
-To undo: run `scar hooks uninstall`, delete `.scarline/`, and delete the `scarline:start` to `scarline:end` block in your rules files. `scar hooks uninstall` removes Scarline's hooks from every place it uses, also the user-wide Claude Code and Codex settings, so other repos stop being checked too. To remove the CLI after that, delete `~/.local/bin/scar`, `~/Library/Application Support/scarline/` (your allow key), `~/.config/scarline/` (personal lessons) and `~/Library/Caches/scarline/` (crash reports).
+Everything is plain Markdown in your repo, reviewed in pull requests like code. Commit `.scarline/` and your whole team gets the lessons through git.
 
-### 4. Run the website locally
+## The memory test
+
+Numbers, not promises. [`bench/`](bench/) holds 24 real kinds of agent mistakes in 6 groups. Each case learns one lesson by replay, then tries the same mistake again, the same mistake written differently, and a normal change nearby. It runs in CI on every push.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="bench/charts/catch-by-group-dark.svg">
+    <img src="bench/charts/catch-by-group.svg" alt="Mistakes caught at commit, by group: repeats 24 of 24, variants 23 of 24, false alarms 0 of 24" width="760">
+  </picture>
+</p>
+
+| | Caught by `scar check` | Rule only in `CLAUDE.md` |
+|---|---|---|
+| Repeats (same mistake) | **24 / 24** | 0 / 24 |
+| Variants (written differently) | **23 / 24** | 0 / 24 |
+| False alarms on clean changes | **0 / 24** | 0 / 24 |
+
+The one miss is honest: `yaml.load(x)` versus `yaml.load(x, Loader=SafeLoader)` split over two lines cannot be told apart by a line-based grep. The `CLAUDE.md` column is not a model run: a rule there is advice the agent reads, and nothing runs it at commit time.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="bench/charts/hook-latency-dark.svg">
+    <img src="bench/charts/hook-latency.svg" alt="Agent hook latency: about 20 ms with 10 lessons, 25 ms with 100, 87 ms with 1,000" width="760">
+  </picture>
+</p>
+
+The agent hook adds about 20 to 25 ms per tool call with up to 100 lessons. At 1,000 lessons it passes its own 50 ms budget, because every call reads every lesson; an index is on the list. Full tables and the machine they ran on: [`bench/results.md`](bench/results.md).
+
+## Quick start
+
+**Install** (macOS and Linux; Windows through WSL):
 
 ```sh
-cd web
-npm ci
-npm run dev                                    # http://localhost:4321/scarline/, Ctrl-C stops
+# From a release
+os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fsSL "https://github.com/buildwithme/scarline/releases/latest/download/scarline_${os}_${arch}.tar.gz" | tar xz
+sudo mv "scarline_${os}_${arch}/scarline" /usr/local/bin/ && sudo ln -sf scarline /usr/local/bin/scar
+
+# Or from source (Go 1.25+)
+git clone https://github.com/buildwithme/scarline && cd scarline/cli && go build -o ~/.local/bin/scar .
 ```
 
-### 5. Run every test
+**See the whole loop** in a throwaway repo, with no hooks installed:
 
 ```sh
-(cd cli && ! gofmt -l . | grep . && go vet ./... && go vet -tags scartest ./... && go test -tags scartest -timeout 30m ./...)   # a listed file needs gofmt -w
-(cd web && npm test && npm run build && npm run check:links)
-python3 design/tools/check.py && node design/tools/contrast.mjs
+bash cli/demo.sh
 ```
+
+**Use it in your repo:**
+
+```sh
+scar init                    # creates .scarline/, installs hooks for the agents it finds and pre-commit
+scar learn --from-commit <fix-sha> --rule "Use the http wrapper, not raw fetch." \
+           --check 'grep:\bfetch\(@src/**/*.ts'
+scar compile                 # writes verified lessons into every agent's rules file
+scar check --staged          # what the pre-commit hook runs
+scar doctor --fix            # finds setup problems and applies the safe fixes
+```
+
+To undo everything: `scar hooks uninstall`, delete `.scarline/` and the `scarline:start` … `scarline:end` block in your rules files.
+
+## Scarline and memory tools
+
+Memory tools and Scarline do different jobs. Use both: memory for context, Scarline for proof.
+
+| | Scarline | Claude Code auto memory | claude-mem | Vectorize Hindsight | Mem0 |
+|---|---|---|---|---|---|
+| Catches a repeat with a check at commit and in CI | ✓ | — | — | — | — |
+| Needs no AI model to save or recall | ✓ | — | — | — | — |
+| Lessons are plain files reviewed in pull requests | ✓ | — | — | — | — |
+| Remembers broad project context and past work | — | ✓ | ✓ | ✓ | ✓ |
+| Works with several agents | ✓ | — | ✓ | ✓ | ✓ |
+
+Based on each project's public docs in November 2026. Corrections welcome in an issue.
+
+## Privacy
+
+Scarline makes no network calls. The CLI and its hooks run fully offline. Session transcripts and your repository's files never leave your machine. There is no account, no telemetry and no server.
+
+## FAQ
+
+<details>
+<summary><b>Does it slow my agent down?</b></summary>
+
+The hook adds about 20 ms per tool call with a normal number of lessons, measured in <a href="bench/">the memory test</a>. Every hook run has a hard 2.5 s timer. An internal error lets the tool call through, unless you set <code>guards.fail = "closed"</code>.
+</details>
+
+<details>
+<summary><b>What can a check be?</b></summary>
+
+A regex over path globs (<code>grep</code>), a path that must not exist (<code>file-absent</code>), or any shell <code>command</code>. A command check runs on your machine only after you trusted it once at a terminal, so a lesson pulled from git cannot run code you never saw.
+</details>
+
+<details>
+<summary><b>Which agents does it support?</b></summary>
+
+Rules files: Claude Code (<code>CLAUDE.md</code>), Codex (<code>AGENTS.md</code>), Cursor, Cline and GitHub Copilot. Hooks: Claude Code and Codex. Any agent is covered by pre-commit and CI.
+</details>
+
+<details>
+<summary><b>What if a lesson is wrong for one line?</b></summary>
+
+Allow that line with a <code>scar:allow L-001 &lt;reason&gt;</code> comment on it or the line above. The reason stays in the code for review. To retire a lesson, run <code>scar lessons archive L-001 --reason "..."</code>.
+</details>
+
+<details>
+<summary><b>Is it free?</b></summary>
+
+Yes. Apache 2.0, no paid plan, no account.
+</details>
+
+## Contributing
+
+Bug reports, new [benchmark cases](bench/README.md) and real mistakes your agent repeats are all welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The CLI spec, word for word: [design/cli/cli.md](design/cli/cli.md).
+
+## License
+
+[Apache License 2.0](LICENSE). Copyright 2026 buildwithme. See [NOTICE](NOTICE).

@@ -18,7 +18,7 @@ jobs:
         run: |
           mkdir -p ../dist
           for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
-            os=${t%/*}; arch=${t#*/}; name=scarline_${GITHUB_REF_NAME#v}_${os}_${arch}
+            os=${t%/*}; arch=${t#*/}; name=scarline_${os}_${arch}
             mkdir -p ../dist/$name
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o ../dist/$name/scarline .
             ln -s scarline ../dist/$name/scar
