@@ -1,0 +1,175 @@
+<main id="main">
+<!-- ============ HEADER ============ -->
+<section class="page-hd" aria-labelledby="page-h">
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="container">
+    <span class="eyebrow">Documentation</span>
+    <h1 id="page-h">Scarline docs. <span class="serif-i">Commands, files, output.</span></h1>
+    <p class="lead">Install the CLI, write your first verified lesson, and wire its check into agent hooks, pre-commit and CI. Every page shows the exact command and what it prints.</p>
+      {{prerelease}}
+    <form class="doc-search" role="search" data-doc-search>
+      <label class="sr-only" for="doc-q">Search the docs</label>
+      <div class="input-wrap">
+        <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="doc-q" name="q" class="input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" data-filter="#doc-index" data-empty="#doc-empty" data-search aria-describedby="doc-count">
+        <span class="kbd" aria-hidden="true">/</span>
+        <button class="clear" type="button" aria-label="Clear search" data-clear><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <p class="try"><span>Try</span>
+        <button class="tag" type="button" data-q="scar learn">scar learn</button>
+        <button class="tag" type="button" data-q="pre-commit">pre-commit</button>
+        <button class="tag" type="button" data-q="Codex">Codex</button>
+        <button class="tag" type="button" data-q="budget">token budget</button>
+        <button class="tag" type="button" data-q="fenced block">fenced block</button>
+      </p>
+      <p class="result-count" id="doc-count" aria-live="polite"></p>
+    </form>
+  </div>
+</section>
+
+<!-- ============ GET STARTED ============ -->
+<section class="section-sm" style="padding-top:8px" aria-labelledby="start-h" data-hide-on-search>
+  <div class="container">
+    <h2 id="start-h" class="sr-only">Get started</h2>
+    <div class="start">
+      <a class="card first reveal" style="--i:0" href="/docs/quickstart/">
+        <span class="state-icon accent"><svg class="i i-md" aria-hidden="true"><use href="#i-zap"/></svg></span>
+        <h3>Quickstart <svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></h3>
+        <p>Install, set up a repo and turn a correction into your first verified lesson.</p>
+        <span class="meta">10 min · start here</span>
+      </a>
+      <a class="card reveal" style="--i:1" href="/docs/lessons/">
+        <span class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-file"/></svg></span>
+        <h3>Lesson file format <svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></h3>
+        <p>Every front matter field, check kind and state, with examples you can copy.</p>
+        <span class="meta">Reference</span>
+      </a>
+      <a class="card reveal" style="--i:2" href="/docs/quickstart/#hooks">
+        <span class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-plug"/></svg></span>
+        <h3>Agent hooks <svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></h3>
+        <p>Stop a repeat in Claude Code or Codex before the tool call runs.</p>
+        <span class="meta">2 min per agent</span>
+      </a>
+      <a class="card reveal" style="--i:3" href="/docs/quickstart/#ci">
+        <span class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-shield"/></svg></span>
+        <h3>Checks in CI <svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></h3>
+        <p>A GitHub Actions job that fails the pull request and points at the line.</p>
+        <span class="meta">Copy one workflow file</span>
+      </a>
+    </div>
+    <div class="three reveal">
+      <div>
+        <span class="eyebrow">In three commands</span>
+        <h2 style="margin-top:10px">From install to a verified lesson.</h2>
+        <p>Install the CLI, set up the repo you work in, and the next time you correct your agent, turn it into a lesson. <a class="link" href="/docs/quickstart/#install">Install methods</a>: a release for macOS and Linux, Windows through WSL, or from source with Go 1.25+.</p>
+      </div>
+        <div class="term" role="img" aria-label="Terminal: scar --version prints scarline 0.1.0, run scar init in acme/web, then scar learn --from-commit verifies lesson L-142. The Stop hook does not verify a commit.">
+        <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
+        <div class="term-body"><span class="t-amber">$</span> scar --version
+scarline 0.1.0
+<span class="t-amber">$</span> scar init
+<span class="t-green">✓</span> Created      <span class="t-dim">.scarline/config.toml, .scarline/lessons/</span>
+<span class="t-amber">$</span> scar learn --from-commit a41f9e2
+<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> <span class="t-dim">· .scarline/lessons/L-142.md</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ INDEX ============ -->
+<section class="section" style="padding-top:56px" aria-labelledby="index-h">
+  <div class="container">
+    <div class="index-hd">
+      <h2 id="index-h">Browse the docs</h2>
+      <p>7 sections · press <span class="kbd">/</span> to search</p>
+    </div>
+    <div class="doc-index" id="doc-index">
+      <section class="doc-grp" data-grp aria-labelledby="g-concepts">
+        <h3 id="g-concepts"><span class="state-icon accent"><svg class="i" aria-hidden="true"><use href="#i-lesson"/></svg></span>Concepts<span class="n">6</span></h3>
+        <ul role="list">
+          <li data-row><a href="/docs/lessons/#format"><span class="t">What a lesson is</span><span class="d">A rule, its evidence, a check and a review date, in one Markdown file.</span></a></li>
+          <li data-row><a href="/docs/lessons/#verification"><span class="t">Evidence and verification</span><span class="d">Why a check must fail before the fix and pass after it.</span></a></li>
+          <li data-row><a href="/docs/lessons/#states"><span class="t">Lesson states</span><span class="d">Draft, verified, failing, stale, conflict, expired and archived.</span></a></li>
+          <li data-row><a href="/docs/lessons/#scope"><span class="t">Scope: repo, org, personal</span><span class="d">Where a lesson applies and who sees it.</span></a></li>
+          <li data-row><a href="/docs/lessons/#conflicts"><span class="t">Conflicts</span><span class="d">Two lessons that cannot both pass, like L-140 and L-142.</span></a></li>
+          <li data-row><a href="/docs/lessons/#expiry"><span class="t">Expiry and review</span><span class="d">Review dates, renewal on every catch, stale detection.</span></a></li>
+        </ul>
+      </section>
+      <section class="doc-grp" data-grp aria-labelledby="g-checks">
+        <h3 id="g-checks"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg></span>Checks<span class="n">7</span></h3>
+        <ul role="list">
+          <li data-row><a href="/docs/lessons/#check-file-absent"><span class="t"><code>file-absent</code></span><span class="d">Fail when a file that must not exist is back.</span></a></li>
+          <li data-row><a href="/docs/lessons/#check-grep"><span class="t"><code>grep</code></span><span class="d">A pattern that must be present, or absent, in paths.</span></a></li>
+          <li data-row><a href="/docs/lessons/#check-ast-grep"><span class="t"><code>ast-grep</code>{{planned}}</span><span class="d">Structural code patterns, like new Date on an API field.</span></a></li>
+          <li data-row><a href="/docs/lessons/#check-semgrep"><span class="t"><code>semgrep</code>{{planned}}</span><span class="d">Reuse Semgrep rules, inline or from a file.</span></a></li>
+          <li data-row><a href="/docs/lessons/#check-command"><span class="t"><code>command</code></span><span class="d">Any test command. Exit 0 passes.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#pre-commit"><span class="t">Run checks in pre-commit</span><span class="d">husky, lefthook, pre-commit or a git hook, on staged content only.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#ci"><span class="t">Run checks in GitHub Actions{{planned}}</span><span class="d">Fail the pull request and annotate the line.</span></a></li>
+        </ul>
+      </section>
+      <section class="doc-grp" data-grp aria-labelledby="g-cli">
+        <h3 id="g-cli"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg></span>CLI reference<span class="n">9</span></h3>
+        <ul role="list">
+          <li data-row><a href="/docs/quickstart/#init"><span class="t"><code>scar init</code></span><span class="d">Set up a repo, import the rules you wrote as drafts, install hooks.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#first-lesson"><span class="t"><code>scar learn</code></span><span class="d">Turn a correction or a fix into a verified lesson.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#pre-commit"><span class="t"><code>scar check</code></span><span class="d">Catch repeats in staged files, a branch or in CI.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#compile"><span class="t"><code>scar compile</code></span><span class="d">Write verified lessons into the five rules files.</span></a></li>
+          <li data-row><a href="/docs/lessons/#conflicts"><span class="t"><code>scar lessons</code></span><span class="d">List, show, verify, archive and restore. Edit, export and import are planned.</span></a></li>
+          <li data-row><a href="/docs/lessons/#expiry"><span class="t"><code>scar review</code>{{planned}}</span><span class="d">Work through conflicts, stale lessons and drafts.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#hooks"><span class="t"><code>scar hooks</code></span><span class="d">Install agent and pre-commit hooks. CI hooks are planned.</span></a></li>
+          <li data-row><a href="/docs/lessons/#budget"><span class="t"><code>scar status</code></span><span class="d">What applies here, what was caught, what needs you.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#troubleshoot"><span class="t"><code>scar doctor</code></span><span class="d">Find setup problems, with the fix for each one.</span></a></li>
+        </ul>
+      </section>
+      <section class="doc-grp" data-grp aria-labelledby="g-hooks">
+        <h3 id="g-hooks"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-plug"/></svg></span>Agent hooks<span class="n">4</span></h3>
+        <ul role="list">
+          <li data-row><a href="/docs/quickstart/#hooks-claude"><span class="t">Claude Code</span><span class="d">Five hooks in .claude/settings.json, next to yours.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#hooks-codex"><span class="t">Codex</span><span class="d">Tool hooks in ~/.codex/config.toml, or notify on older versions.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#hooks-blocked"><span class="t">What the agent sees when blocked</span><span class="d">The lesson, the reason and the command to run instead.</span></a></li>
+          <li data-row><a href="/docs/lessons/#check-block-command"><span class="t">Guards with <code>block-command</code></span><span class="d">Regex guards that stop a command before it runs.</span></a></li>
+        </ul>
+      </section>
+      <section class="doc-grp" data-grp aria-labelledby="g-targets">
+        <h3 id="g-targets"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg></span>Rules targets<span class="n">4</span></h3>
+        <ul role="list">
+          <li data-row><a href="/docs/lessons/#targets"><span class="t">The five targets</span><span class="d">CLAUDE.md, AGENTS.md, Cursor, Cline and Copilot formats.</span></a></li>
+          <li data-row><a href="/docs/lessons/#fenced-block"><span class="t">The fenced block</span><span class="d">The markers Scarline owns, and what happens to hand edits.</span></a></li>
+          <li data-row><a href="/docs/lessons/#budget"><span class="t">Token budget</span><span class="d">How lessons are ranked when the block is full.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#compile"><span class="t">Compile after every lesson</span><span class="d">What scar compile changes, and what it never touches.</span></a></li>
+        </ul>
+      </section>
+      <section class="doc-grp" data-grp aria-labelledby="g-team">
+        <h3 id="g-team"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg></span>Team<span class="n">1</span></h3>
+        <ul role="list">
+          <li data-row><a href="/docs/quickstart/#share"><span class="t">Share through git</span><span class="d">Commit .scarline/ and everyone gets every lesson.</span></a></li>
+        </ul>
+      </section>
+    </div>
+    <div class="empty empty-dashed" id="doc-empty" hidden>
+      <svg class="empty-art" viewBox="0 0 120 96" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="22" y="14" width="60" height="72" rx="8"/><path d="M34 32h36M34 44h28M34 56h20"/><circle cx="80" cy="62" r="14" fill="var(--bg-subtle)"/><path d="m90 72 10 10"/><path d="m75 57 10 10M85 57 75 67"/></svg>
+      <p class="empty-title">No docs match that search.</p>
+      <p class="empty-body">Try a command name like <code>scar check</code>, a file like <code>CLAUDE.md</code>, or start from the quickstart.</p>
+      <div class="empty-actions">
+        <button class="btn btn-secondary" type="button" data-clear>Clear search</button>
+        <a class="btn btn-primary" href="/docs/quickstart/">Open the quickstart</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ HELP ============ -->
+<section class="section band" aria-labelledby="help-h">
+  <div class="container">
+    <div class="section-hd reveal">
+      <span class="eyebrow">Still stuck?</span>
+      <h2 id="help-h">Ask a person, or read what changed.</h2>
+    </div>
+    <div class="help">
+      <a class="card reveal" style="--i:0" href="{{repo}}/discussions" rel="noopener"><span class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-github"/></svg></span><div><h3>Feedback</h3><p>Questions, lesson ideas and show-and-tell. Answered by the people who build the CLI.</p></div></a>
+      <a class="card reveal" style="--i:1" href="/changelog/"><span class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-rss"/></svg></span><div><h3>Changelog</h3><p>Every release, with the commands and config keys it added or changed.</p></div></a>
+      <a class="card reveal" style="--i:2" href="{{repo}}/issues" rel="noopener"><span class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-github"/></svg></span><div><h3>Issues</h3><p>Bugs and feature requests on GitHub. We read every one.</p></div></a>
+    </div>
+  </div>
+</section>
+</main>

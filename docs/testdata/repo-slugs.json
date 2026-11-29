@@ -1,0 +1,110 @@
+{
+  "about": "Repo slug cases. The CLI tests (cli/web4_test.go, cli/review5_test.go) check that hostedSlug turns each accept slug's remote into that slug, never produces a refused slug from refuse or remotes, and gives each remotes entry its slug. The tests fail on an empty or unreadable file. An empty slug means no slug.",
+  "accept": [
+    "acme/web",
+    "acme/.github",
+    "gitlab.com/acme/api",
+    "git.acme.co.uk/team/app",
+    "codeberg.org/a/b.c",
+    "gitea.acme.dev/a/b"
+  ],
+  "refuse": [
+    "github.com/acme/web",
+    "www.github.com/acme/web",
+    "GitLab.com/acme/api",
+    "Acme/Web",
+    "gitlab.com/Acme/api",
+    "10.0.0.5/a/b",
+    "[::1]/a/b",
+    "gitlab.com:2222/a/b",
+    "git@gitlab.com/a/b",
+    "localhost/a/b",
+    "git/a/b",
+    "git.local/a/b",
+    "git.corp/a/b",
+    "build.internal/a/b",
+    "host.example/acme/web",
+    "git.xn--p1ai/a/b",
+    "gitlab.com/group/sub/app",
+    "~alex/proj",
+    "../web",
+    "acme/..",
+    "acme",
+    "",
+    "ssh.github.com/acme/web",
+    "nas.fritz.box/a/b",
+    "diskstation.fritz.box/alex/web",
+    "nas.tail1a2b.ts.net/alex/web",
+    "alex-pc.localdomain/alex/web"
+  ],
+  "remotes": [
+    {
+      "remote": "git@github.com:Acme/Web.git",
+      "slug": "acme/web"
+    },
+    {
+      "remote": "https://github.com/acme/web",
+      "slug": "acme/web"
+    },
+    {
+      "remote": "ssh://git@github.com/acme/web.git",
+      "slug": "acme/web"
+    },
+    {
+      "remote": "https://www.github.com/acme/web",
+      "slug": "acme/web"
+    },
+    {
+      "remote": "git@gitlab.com:acme/api.git",
+      "slug": "gitlab.com/acme/api"
+    },
+    {
+      "remote": "https://GitLab.com/Acme/API.git",
+      "slug": "gitlab.com/acme/api"
+    },
+    {
+      "remote": "https://gitlab.com/group/sub/web.git",
+      "slug": ""
+    },
+    {
+      "remote": "ssh://git@host.example:22/acme/web/",
+      "slug": ""
+    },
+    {
+      "remote": "ssh://git@10.0.0.5/srv/web.git",
+      "slug": ""
+    },
+    {
+      "remote": "ssh://localhost/Users/alex/clients/x.git",
+      "slug": ""
+    },
+    {
+      "remote": "https://git.sr.ht/~alex/proj",
+      "slug": ""
+    },
+    {
+      "remote": "/Users/alex/mirrors/web.git",
+      "slug": ""
+    },
+    {
+      "remote": "file:///Users/alex/mirrors/web.git",
+      "slug": ""
+    },
+    {
+      "remote": "ssh://git@ssh.github.com:443/acme/web.git",
+      "slug": "acme/web"
+    },
+    {
+      "remote": "git@nas.tail1a2b.ts.net:alex/web.git",
+      "slug": ""
+    },
+    {
+      "remote": "git@diskstation.fritz.box:alex/web.git",
+      "slug": ""
+    },
+    {
+      "remote": "git@alex-pc.localdomain:alex/web.git",
+      "slug": ""
+    }
+  ]
+}

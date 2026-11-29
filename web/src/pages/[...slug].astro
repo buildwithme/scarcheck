@@ -1,0 +1,24 @@
+---
+import Base from '../layouts/Base.astro';
+import { pages, content, type Page } from '../lib/pages';
+import { fill, abs, site } from '../lib/site';
+import { article, breadcrumbs, faqPage } from '@web-starter/kit-seo';
+export function getStaticPaths() {
+  const slug = (path: string) => (path === '/' ? undefined : path.slice(1, -1));
+  return pages.map((page) => ({ params: { slug: slug(page.path) }, props: { page } }));
+}
+const { page } = Astro.props as { page: Page };
+const { html, script, css } = content(page.file);
+const jsonld: object[] = page.type === 'article'
+  ? [article({ headline: page.title, url: abs(page.path), image: abs("/og.jpg"), datePublished: '2026-10-25', dateModified: '2026-10-25', publisher: site.organization })]
+  : page.path.startsWith('/docs/') && page.path !== '/docs/'
+    ? [breadcrumbs([{ name: 'Docs', url: abs('/docs/') }, { name: page.title, url: abs(page.path) }])]
+    : [];
+// Visible FAQ (<details><summary>) → FAQPage JSON-LD, so the markup and the answers never drift apart.
+const text = (h: string) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const faq = [...fill(html).matchAll(/<details[^>]*>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/g)].map((m) => ({ q: text(m[1]), a: text(m[2]) }));
+if (faq.length) jsonld.push(faqPage(faq));
+---
+<Base title={page.title} description={page.description} path={page.path} og={page.og} current={page.current} type={page.type} noindex={page.noindex} script={script} css={css} jsonld={jsonld}>
+  <Fragment set:html={fill(html)} />
+</Base>

@@ -1,0 +1,9 @@
+/* The few app helpers the marketing pages reuse (page-hd, kv), trimmed from design/assets/css/app.css. */
+.page-hd { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }
+.page-hd h1 { font-size: var(--fs-2xl); letter-spacing: var(--tracking-tight); line-height: 1.2; }
+.page-hd p { color: var(--text-muted); font-size: var(--fs-sm); margin-top: 4px; }
+.page-hd .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 12px; font-size: var(--fs-sm); }
+.kv dt { color: var(--text-muted); }
+.kv dd { color: var(--text); min-width: 0; margin: 0; }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; } /* focus moved here for screen readers; headings are not controls */

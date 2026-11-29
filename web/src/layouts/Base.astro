@@ -1,0 +1,107 @@
+---
+import '../styles/fonts.css';
+import '../styles/tokens.css';
+import '../styles/base.css';
+import '../styles/components.css';
+import '../styles/motion.css';
+import '../styles/marketing.css';
+import '../styles/app.css';
+import '../styles/site.css';
+import Seo from '../components/seo/Seo.astro';
+import Brand from '../components/Brand.astro';
+import { site, abs, url, themeInit } from '../lib/site';
+import { P } from '../lib/icons.js';
+import { website, organization } from '@web-starter/kit-seo';
+
+interface Props {
+  title: string; description: string; path?: string; og?: string; jsonld?: object[]; noindex?: boolean;
+  current?: string; script?: string; css?: string; type?: 'website' | 'article';
+}
+const { title, description, path = '/', og, jsonld = [], noindex, current, script, css, type } = Astro.props;
+const baseLd = [
+  website({ name: site.name, url: abs('/'), description: site.description, inLanguage: 'en', author: site.author || undefined, publisher: site.organization }),
+  organization({ name: site.organization.name, url: site.organization.url, logo: abs('/icons/icon-512.png'), founder: site.author || undefined }),
+];
+const speculation = JSON.stringify({ prefetch: [{ where: { href_matches: url('/*') }, eagerness: 'moderate' }] });
+const sprite = `<svg xmlns="http://www.w3.org/2000/svg">${Object.entries(P).map(([k, v]) => `<symbol id="i-${k}" viewBox="0 0 24 24">${v}</symbol>`).join('')}</svg>`;
+const nav = [['/how-it-works/', 'How it works'], ['/docs/', 'Docs'], ['/changelog/', 'Changelog'], ['/blog/', 'Blog']];
+const cur = (href: string) => (current === href ? 'page' : undefined);
+const gh = site.repoUrl;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbfaf6" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c0b09" />
+    <script is:inline set:html={themeInit} />
+    <link rel="preload" href={url("/fonts/geist-latin-wght-normal.woff2")} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={url("/fonts/instrument-serif-latin-400-italic.woff2")} as="font" type="font/woff2" crossorigin />
+    <Seo {title} {description} {path} lang="en" {og} {noindex} {type} jsonld={[...baseLd, ...jsonld]} />
+    <link rel="icon" href={url("/favicon.svg")} type="image/svg+xml" />
+    <link rel="icon" href={url("/icons/icon-192.png")} sizes="192x192" type="image/png" />
+    <link rel="apple-touch-icon" href={url("/icons/apple-touch-icon.png")} />
+    <link rel="manifest" href={url("/manifest.webmanifest")} />
+    <link rel="sitemap" href={url("/sitemap-index.xml")} />
+    <link rel="author" href={url("/humans.txt")} />
+    <script type="speculationrules" is:inline set:html={speculation} />
+    {css && <style is:inline set:html={css} />}
+  </head>
+  <body class="site">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div id="hs-sprite" aria-hidden="true" class="sprite" set:html={sprite} />
+    <Fragment>
+        <div class="scroll-progress" aria-hidden="true"></div>
+        <header class="site-nav">
+          <div class="container">
+            <Brand />
+            <nav aria-label="Primary">
+              <ul class="nav-links" role="list">
+                {nav.map(([h, l]) => <li><a href={url(h)} aria-current={cur(h)}>{l}</a></li>)}
+              </ul>
+            </nav>
+            <div class="nav-actions">
+              <a class="nav-gh hide-sm" href={gh} rel="noopener"><svg class="i" aria-hidden="true"><use href="#i-github" /></svg> GitHub</a>
+              <button class="btn btn-ghost btn-icon" data-theme-toggle type="button" aria-label="Switch theme"><svg class="i" aria-hidden="true"><use href="#i-moon" /></svg></button>
+              <a class="btn btn-primary hide-sm" href={url('/docs/quickstart/')}>Quickstart</a>
+              <button class="btn btn-ghost btn-icon nav-burger" type="button" data-toggle="#mnav" aria-label="Open menu" aria-controls="mnav" aria-expanded="false"><svg class="i" aria-hidden="true"><use href="#i-menu" /></svg></button>
+            </div>
+          </div>
+        </header>
+        <div class="mobile-nav" id="mnav" hidden>
+          {nav.map(([h, l]) => <a class="m-link" href={url(h)} aria-current={cur(h)}>{l} <svg class="i" aria-hidden="true"><use href="#i-chevron-right" /></svg></a>)}
+          <a class="m-link" href={gh} rel="noopener">GitHub <svg class="i" aria-hidden="true"><use href="#i-external" /></svg></a>
+          <div class="m-actions">
+            <a class="btn btn-primary btn-lg btn-block" href={url('/docs/quickstart/')}>Quickstart</a>
+          </div>
+        </div>
+    </Fragment>
+    <slot />
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div>
+            <Brand />
+            <p class="footer-tag">Lessons, not memories. Verified rules for every AI coding agent.</p>
+          </div>
+          <div><h2>Product</h2><ul role="list"><li><a href={url('/how-it-works/')}>How it works</a></li><li><a href={url('/changelog/')}>Changelog</a></li><li><a href={`${gh}/releases`} rel="noopener">Releases</a></li></ul></div>
+          <div><h2>Developers</h2><ul role="list"><li><a href={url('/docs/')}>Docs</a></li><li><a href={url('/docs/quickstart/')}>Quickstart</a></li><li><a href={url('/docs/lessons/')}>Lesson format</a></li><li><a href={gh} rel="noopener">GitHub</a></li></ul></div>
+          <div><h2>Project</h2><ul role="list"><li><a href={url('/about/')}>About</a></li><li><a href={url('/blog/')}>Blog</a></li><li><a href={`${gh}/issues`} rel="noopener">Issues</a></li></ul></div>
+          <div><h2>Privacy</h2><ul role="list"><li><a href={url('/privacy/')}>Privacy</a></li><li><a href={url('/privacy/#security')}>Security</a></li></ul></div>
+        </div>
+        <div class="footer-base">
+          <span>Scarline · open source, Apache 2.0 · built by buildwithme{site.author && ` · Crafted by ${site.author.name}`}</span>
+          <button class="btn btn-ghost btn-sm" data-theme-toggle type="button"><svg class="i i-sm" aria-hidden="true"><use href="#i-sun" /></svg> Theme</button>
+        </div>
+      </div>
+    </footer>
+    {script && <script is:inline set:html={script} />}
+    <script>
+      import '../scripts/hs.js';
+      import '../scripts/hero.js';
+      import '../scripts/motion';
+    </script>
+  </body>
+</html>

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.astro/
+.lighthouseci/
+reports/
+.env
+.env.*
+.dev.vars
+!.env.example
+.DS_Store
+*.log

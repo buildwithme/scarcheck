@@ -1,0 +1,41 @@
+<main id="main">
+<section class="nf" aria-labelledby="nf-h">
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="container nf-inner">
+    <div class="lookback" aria-hidden="true">
+      <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="var(--accent)"/><g class="lb-g" fill="none" stroke="var(--ink-900)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="lb-arc" pathLength="1" d="M17.56 7.14A9 9 0 1 0 24.46 19.08"/><path class="lb-head" d="M21.56 20.43 24.46 19.08 25.81 21.98"/><path class="lb-check" pathLength="1" d="M11.8 16.2 14.7 19.1 20.4 12.8"/></g></svg>
+    </div>
+    <span class="eyebrow">Error 404 · Page not found</span>
+    <h1 id="nf-h">We have no lesson for this page <span class="serif-i">yet.</span></h1>
+    <p class="lead">The link is broken, or the page moved. Either way, nothing here is worth remembering. Search the docs, or take one of the roads below.</p>
+
+    <div class="term" role="img" aria-label="Terminal joke: scar lessons show L-404 finds no lesson, because nothing was ever written at this address, and points you to the docs search below.">
+      <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
+      <div class="term-body"><span class="t-amber">$</span> scar lessons show L-404
+<span class="t-red">✗</span> <span class="t-bold">No lesson L-404 in the Acme workspace</span>
+  Nothing was ever written at
+  <span data-missing-path>/docs/quick-start</span>, so there is
+  nothing to learn from yet.
+<span class="t-dim">›</span> Search the docs below, or go home.
+<span class="t-dim">  SC013 · exit 2</span></div>
+    </div>
+
+    <form class="nf-search" action="/docs/" method="get" role="search">
+      <label class="sr-only" for="nf-q">Search the docs</label>
+      <div class="input-wrap">
+        <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="nf-q" name="q" class="input" type="search" placeholder="Search the docs" autocomplete="off" data-search>
+      </div>
+      <button class="btn btn-primary btn-lg" type="submit">Search docs</button>
+    </form>
+
+    <nav class="nf-links" aria-label="Where to go next">
+      <a class="card" href="/"><span class="t"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg>Home<svg class="i go" aria-hidden="true"><use href="#i-arrow-right"/></svg></span><span class="d">What Scarline is, in one page.</span></a>
+      <a class="card" href="/docs/"><span class="t"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg>Docs<svg class="i go" aria-hidden="true"><use href="#i-arrow-right"/></svg></span><span class="d">Install, lessons, checks, hooks.</span></a>
+      <a class="card" href="{{repo}}" rel="noopener"><span class="t"><svg class="i" aria-hidden="true"><use href="#i-github"/></svg>GitHub<svg class="i go" aria-hidden="true"><use href="#i-arrow-right"/></svg></span><span class="d">The source, issues and releases.</span></a>
+    </nav>
+    <p class="nf-more"><span>Often looked for:</span><a href="/docs/quickstart/">Quickstart</a><a href="/docs/lessons/">Lesson file format</a><a href="/how-it-works/">How it works</a><a href="/changelog/">Changelog</a></p>
+    <p class="nf-note">Followed a broken link on our site? <a href="{{repo}}/issues" rel="noopener">Open an issue</a> with where you found it and we will fix it.</p>
+  </div>
+</section>
+</main>

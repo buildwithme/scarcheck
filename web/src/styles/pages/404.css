@@ -1,0 +1,55 @@
+.nf { position: relative; padding: 72px 0 40px; overflow: hidden; isolation: isolate; text-align: center; min-height: calc(100dvh - var(--nav-h) - 160px); }
+  .nf::before { content: ""; position: absolute; z-index: -1; left: 50%; top: -260px; width: 1000px; height: 640px; transform: translateX(-50%); pointer-events: none;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--accent) 5%, transparent) 55%, transparent 75%); }
+  .nf-inner { max-width: 640px; margin: 0 auto; }
+
+  /* The look-back mark: the arc draws, the mark glances back, the check lands. Runs once. */
+  .lookback { position: relative; width: 88px; height: 88px; margin: 0 auto 28px; }
+  .lookback::after { content: ""; position: absolute; inset: -14px; border-radius: 30px; border: 1px solid var(--accent-border); opacity: 0.7; }
+  .lookback svg { width: 88px; height: 88px; overflow: visible; filter: drop-shadow(0 10px 24px color-mix(in srgb, var(--accent) 40%, transparent)); }
+  .lookback .lb-g { transform-box: view-box; transform-origin: 50% 50%; transition: transform var(--dur-slower) var(--ease-out-expo); }
+  .lookback:hover .lb-g { transform: rotate(-24deg); }
+  @media (prefers-reduced-motion: no-preference) {
+    .lookback .lb-arc { stroke-dasharray: 1; stroke-dashoffset: 1; animation: hs-draw 900ms var(--ease-out) 200ms forwards; }
+    .lookback .lb-head { opacity: 0; animation: lb-in 240ms var(--ease-out) 1000ms forwards; }
+    .lookback .lb-check { stroke-dasharray: 1; stroke-dashoffset: 1; animation: hs-draw 420ms var(--ease-out) 2000ms forwards; }
+    .lookback .lb-g { animation: lb-glance 1100ms var(--ease-in-out) 1050ms 1 both; }
+    .lookback::after { animation: lb-ring 1400ms var(--ease-out) 2100ms 1 both; }
+  }
+  @keyframes lb-in { to { opacity: 1; } }
+  @keyframes lb-glance { 0% { transform: none; } 40%, 60% { transform: rotate(-28deg); } 100% { transform: none; } }
+  @keyframes lb-ring { 0% { opacity: 0; transform: scale(0.85); } 40% { opacity: 1; } 100% { opacity: 0.7; transform: none; } }
+
+  .nf h1 { font-size: var(--fs-4xl); letter-spacing: -0.035em; line-height: 1.05; margin-top: 14px; text-wrap: balance; }
+  .nf h1 .serif-i { color: var(--accent-text); font-size: 1.06em; }
+  .nf .lead { margin: 18px auto 0; max-width: 540px; }
+
+  .nf .term { margin: 32px auto 0; max-width: 560px; box-shadow: var(--shadow-lg); }
+  .nf .term-body { white-space: pre; font-size: 12.5px; }
+
+  .nf-search { display: flex; gap: 8px; max-width: 560px; margin: 28px auto 0; }
+  .nf-search .input-wrap { flex: 1; }
+  .nf-search .input { height: 46px; border-radius: var(--r-lg); font-size: var(--fs-base); }
+  .nf-search .btn { flex: none; }
+
+  .nf-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 640px; margin: 28px auto 0; text-align: left; }
+  .nf-links a.card { padding: 16px; display: grid; gap: 4px; }
+  .nf-links .t { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text); }
+  .nf-links .t .i { color: var(--text-muted); width: 16px; height: 16px; }
+  .nf-links .t .go { margin-left: auto; transition: transform var(--dur-base) var(--ease-out); }
+  .nf-links a.card:hover .t .go { transform: translateX(3px); color: var(--accent-text); }
+  .nf-links .d { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.45; }
+  .nf-more { margin-top: 24px; font-size: var(--fs-sm); color: var(--text-muted); display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; }
+  .nf-more a { color: var(--text-secondary); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong); }
+  .nf-more a:hover { color: var(--text); text-decoration-color: currentColor; }
+  .nf-note { margin-top: 28px; font-size: var(--fs-xs); color: var(--text-muted); }
+  .nf-note a { color: var(--accent-text); }
+
+  @media (max-width: 640px) {
+    .nf { padding: 44px 0 24px; }
+    .nf .lead { font-size: var(--fs-md); }
+    .nf .term-body { font-size: 11.5px; padding: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .nf-search { flex-direction: column; }
+    .nf-search .btn { width: 100%; }
+    .nf-links { grid-template-columns: minmax(0, 1fr); }
+  }

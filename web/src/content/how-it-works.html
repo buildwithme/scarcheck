@@ -1,0 +1,448 @@
+<main id="main">
+<!-- ============ HEADER ============ -->
+<section class="page-hd" aria-labelledby="page-h">
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="container">
+    <span class="eyebrow">How it works</span>
+    <h1 id="page-h">The life of a lesson.<br> <span class="serif-i">From one correction to never again.</span></h1>
+    <p class="lead">A lesson is born from a mistake you already fixed, earns its place with evidence, and keeps it only while it catches repeats. Here is every step, with the files and output you will actually see.</p>
+    {{prerelease}}
+    <ol class="cycle" role="list">
+      <li><a href="#correct"><span class="ico"><svg class="i i-lg" aria-hidden="true"><use href="#i-edit"/></svg></span><span class="n">01</span><strong>Correct</strong><small>Fix the agent once</small></a></li>
+      <li><a href="#learn"><span class="ico"><svg class="i i-lg" aria-hidden="true"><use href="#i-flask"/></svg></span><span class="n">02</span><strong>Learn</strong><small>Prove it with history</small></a></li>
+      <li><a href="#compile"><span class="ico"><svg class="i i-lg" aria-hidden="true"><use href="#i-layers"/></svg></span><span class="n">03</span><strong>Compile</strong><small>Write five rules files</small></a></li>
+      <li><a href="#catch"><span class="ico"><svg class="i i-lg" aria-hidden="true"><use href="#i-shield"/></svg></span><span class="n">04</span><strong>Catch</strong><small>Block the repeat</small></a></li>
+      <li><a href="#age"><span class="ico"><svg class="i i-lg" aria-hidden="true"><use href="#i-hourglass"/></svg></span><span class="n">05</span><strong>Age</strong><small>Expire what stops working</small></a></li>
+      <li><a href="#share"><span class="ico"><svg class="i i-lg" aria-hidden="true"><use href="#i-users"/></svg></span><span class="n">06</span><strong>Share</strong><small>Git, with provenance</small></a></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ LIFECYCLE ============ -->
+<div class="lc">
+  <div class="container lc-layout">
+    <nav class="lc-nav" aria-label="Lifecycle steps" data-stepnav>
+      <span class="eyebrow">The lifecycle</span>
+      <ol role="list">
+        <li><a href="#correct" aria-current="step"><span class="dot">01</span><span class="lbl">Correct<span class="sub">You fix it once</span></span></a></li>
+        <li><a href="#learn"><span class="dot">02</span><span class="lbl">Learn<span class="sub">Evidence and replay</span></span></a></li>
+        <li><a href="#compile"><span class="dot">03</span><span class="lbl">Compile<span class="sub">Five rules files</span></span></a></li>
+        <li><a href="#catch"><span class="dot">04</span><span class="lbl">Catch<span class="sub">Hooks, pre-commit, CI</span></span></a></li>
+        <li><a href="#age"><span class="dot">05</span><span class="lbl">Age<span class="sub">Expiry, stale, conflicts</span></span></a></li>
+        <li><a href="#share"><span class="dot">06</span><span class="lbl">Share<span class="sub">Git, review, provenance</span></span></a></li>
+      </ol>
+      <div class="nav-foot">
+        <a href="/docs/quickstart/">Try it in 10 minutes <svg class="i i-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+        <a href="/docs/lessons/">Lesson file reference <svg class="i i-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+      </div>
+    </nav>
+
+    <div class="lc-steps">
+      <!-- ===== 01 CORRECT ===== -->
+      <section class="lc-step" id="correct" aria-labelledby="correct-h">
+        <div class="step-hd reveal">
+          <span class="num"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>01 / Correct</span>
+          <h2 id="correct-h">You fix it once, the way you already do.</h2>
+          <p>Nothing changes in how you work. Scarline's hooks for Claude Code and Codex watch the session for a correction: a turn that rejects what the agent just did, followed by a commit that fixes it.</p>
+        </div>
+        <div class="viz">
+          <div class="term reveal" role="img" aria-label="Claude Code session: the agent runs npm install zod, you correct it to use pnpm, it commits a41f9e2, and at the end of the turn Scarline offers one lesson candidate from turn 12.">
+            <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - claude</span></div>
+            <div class="term-body"><span class="t-dim">&gt;</span> add zod to the web app
+<span class="t-amber">●</span> Bash(<span class="t-bold">npm install zod</span>)
+<span class="t-dim">  ⎿ added 1 package, created package-lock.json</span>
+<span class="t-dim">&gt;</span> <span class="t-red">no. this repo uses pnpm. never npm.</span>
+<span class="t-amber">●</span> Removed package-lock.json and installed zod with pnpm.
+  Committed as a41f9e2 "fix: use pnpm, drop
+  package-lock.json".
+
+  <span class="t-amber">Scarline:</span> 1 lesson candidate. At turn 12 you said
+  "no. this repo uses pnpm. never npm." Commit a41f9e2 is on this branch
+  after the correction, and this session did not record making it.
+  Moving HEAD is not this session's fix. If that commit is the one you
+  mean, run <span class="t-bold">scar learn --from-commit a41f9e2</span>.</div>
+          </div>
+          <div class="card panel reveal" style="--i:1">
+            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-target"/></svg>What counts as a correction</span></div>
+            <div class="card-bd">
+              <ul class="sig" role="list">
+                <li><span class="state-icon danger"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></span><div><strong>A rejection</strong><p>"no", "never", "don't" right after a tool call. Session <code>7f3c</code>, turn 12.</p></div></li>
+                <li><span class="state-icon success"><svg class="i" aria-hidden="true"><use href="#i-commit"/></svg></span><div><strong>A fix that lands</strong><p>A commit after the correction. Scarline does not treat it as this session's, because HEAD moving does not show who committed. You name it with <code>scar learn --from-commit</code>.</p></div></li>
+                <li><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg></span><div><strong>Or you say so</strong><p><code>scar learn --from-commit a41f9e2</code> works any time, with or without a session.</p></div></li>
+              </ul>
+              <p class="note"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg><span>Scarline suggests <code>scar learn</code> when a session ends. Auto-capture, planned, will draft the lesson for you. Either way, nothing is saved until the evidence holds.</span></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 02 LEARN ===== -->
+      <section class="lc-step" id="learn" aria-labelledby="learn-h">
+        <div class="step-hd reveal">
+          <span class="num"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg>02 / Learn</span>
+          <h2 id="learn-h">A lesson needs proof, not a good feeling.</h2>
+          <p><code>scar learn</code> drafts a rule and a check from the correction, then replays your git history. The check must fail on the commit before the fix and pass on the fix. If it cannot, the lesson stays a draft and never reaches a rules file.</p>
+        </div>
+        <div class="viz">
+          <div class="term reveal" role="img" aria-label="Terminal: scar learn --from-commit replays history, the check fails on a41f9e2 parent and passes on a41f9e2, and L-142 is verified.">
+            <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
+            <div class="term-body"><span class="t-amber">$</span> scar learn --from-commit a41f9e2
+<span class="t-amber">●</span> Fix         a41f9e2 <span class="t-dim">fix: use pnpm, drop package-lock.json</span>
+<span class="t-green">✓</span> Rule        <span class="t-bold">Use pnpm. Never npm or yarn in this repo.</span>
+<span class="t-green">✓</span> Check       <span class="t-cyan">file-absent</span> package-lock.json, yarn.lock
+<span class="t-bold">?</span> Save as a repo lesson for acme/web? <span class="t-dim">[Y/n/e to edit]</span> y
+<span class="t-dim">  Verifying without touching your working tree</span>
+  <span class="t-red">✗</span> a41f9e2^  <span class="t-dim">check fails, as it should ·</span>
+              <span class="t-dim">package-lock.json exists</span>
+  <span class="t-green">✓</span> a41f9e2   <span class="t-dim">check passes</span>
+  <span class="t-green">✓</span> HEAD      <span class="t-dim">check passes · 0 existing violations</span>
+<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> · .scarline/lessons/L-142.md
+<span class="t-dim">›</span> <span class="t-dim"><span class="t-bold">scar compile</span> to write it into 5 rules files</span></div>
+          </div>
+          <div class="card panel reveal" style="--i:1">
+            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg>Verification replay</span><span class="badge badge-verified"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Verified</span></div>
+            <div class="card-bd">
+              <ol class="rail" role="list">
+                <li class="bad"><span class="node"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></span><div><div class="r-top"><code>a41f9e2^</code><span class="muted">before the fix</span></div><p>package-lock.json is present. The check fails, as it must.</p></div></li>
+                <li class="good"><span class="node"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span><div><div class="r-top"><code>a41f9e2</code><span class="muted">the fix</span></div><p>package-lock.json is gone. The check passes.</p></div></li>
+                <li class="head"><span class="node"><svg class="i" aria-hidden="true"><use href="#i-branch"/></svg></span><div><div class="r-top"><code>HEAD</code><span class="muted">today</span></div><p>Still passes, with 0 existing violations, so it is safe to enforce from now on.</p></div></li>
+              </ol>
+              <p class="rule-of-thumb"><strong>Why both sides.</strong> A check that passes before and after proves nothing. One that fails on both is broken. Only fail, then pass, makes a lesson.</p>
+            </div>
+          </div>
+        </div>
+        <div class="viz rev">
+          <div class="card panel reveal">
+            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>Evidence Scarline accepts</span></div>
+            <div class="card-bd">
+              <ul class="sig" role="list">
+                <li><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-commit"/></svg></span><div><strong>A fix commit</strong><p>The check fails on its parent and passes on it. L-142, <code>a41f9e2</code>.</p></div></li>
+                <li><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg></span><div><strong>A failing, then passing test</strong><p>Any test command. L-131 fails <code>tz.spec.ts</code> before, passes after.</p></div></li>
+                <li><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-quote"/></svg></span><div><strong>A correction session</strong><p>Explains why the rule exists. It links the lesson to the conversation, but never verifies it alone.</p></div></li>
+              </ul>
+              <div class="term" style="margin-top:18px;box-shadow:none" role="img" aria-label="Terminal: scar learn from commit 5be07c1 cannot verify the drafted check, because it finds nothing before the fix, so the rule is saved as draft L-145.">
+                <div class="term-body"><span class="t-amber">$</span> scar learn --from-commit 5be07c1
+<span class="t-green">✓</span> Rule   <span class="t-bold">Don't add comments that</span>
+         <span class="t-bold">restate the code.</span>
+<span class="t-green">✓</span> Check  <span class="t-cyan">grep</span> //\s*(set|get|return|
+         increment)\b in src/**/*.ts
+  <span class="t-red">✗</span> 5be07c1^  <span class="t-dim">check passes, but it</span>
+              <span class="t-dim">must fail here</span>
+<span class="t-red">✗</span> <span class="t-bold">Not verified: the check does</span>
+  <span class="t-bold">not catch the mistake</span>
+<span class="t-dim">›</span> Saved as draft L-145. Drafts stay
+  out of rules files and never block.
+<span class="t-dim">  SC010 · exit 1</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="code-file reveal" style="--i:1">
+            <div class="code-file-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarline/lessons/L-142.md<button class="copy-btn" type="button" data-copy=".scarline/lessons/L-142.md" aria-label="Copy file path"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+            <div class="code"><pre><span class="t-dim">---</span>
+<span class="t-blue">id</span>: L-142
+<span class="t-blue">rule</span>: Use pnpm. Never npm or yarn in this repo.
+<span class="t-blue">scope</span>: repo
+<span class="t-blue">trigger</span>: [<span class="t-green">"package.json"</span>, <span class="t-green">"tool:Bash"</span>]
+<span class="t-blue">status</span>: <span class="t-green">verified</span>
+<span class="t-blue">evidence</span>:
+  - <span class="t-blue">commit</span>: a41f9e2
+  - <span class="t-blue">correction</span>: claude-code session 7f3c, turn 12
+<span class="t-blue">checks</span>:
+  - <span class="t-blue">file-absent</span>: [package-lock.json, yarn.lock]
+  - <span class="t-blue">block-command</span>: <span class="t-green">"^(npm (i|install)|yarn add)\\b"</span>
+    <span class="t-blue">instead</span>: <span class="t-green">"pnpm add {args}"</span>
+<span class="t-blue">proof</span>:
+  <span class="t-blue">before</span>: { <span class="t-blue">commit</span>: 7c01d55, <span class="t-blue">result</span>: <span class="t-red">fail</span> }   <span class="t-dim"># a41f9e2^</span>
+  <span class="t-blue">after</span>: { <span class="t-blue">commit</span>: a41f9e2, <span class="t-blue">result</span>: <span class="t-green">pass</span> }
+  <span class="t-blue">verified_at</span>: 2026-10-21T09:14:03Z
+<span class="t-blue">learned_by</span>: alex@acme.dev
+<span class="t-blue">review_after</span>: 2027-01-23
+<span class="t-dim">---</span>
+The repo is a pnpm workspace. npm writes a lockfile
+pnpm ignores, so CI installs different versions.
+<span class="t-amber">Fix:</span> pnpm add &lt;pkg&gt; --filter &lt;app&gt;</pre></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 03 COMPILE ===== -->
+      <section class="lc-step" id="compile" aria-labelledby="compile-h">
+        <div class="step-hd reveal">
+          <span class="num"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>03 / Compile</span>
+          <h2 id="compile-h">One lesson, five rules files, one budget.</h2>
+          <p><code>scar compile</code> writes verified lessons into each agent's native rules file. It writes only inside a fenced block it owns, so your own text above and below stays yours. A token budget keeps that block short enough to be read.</p>
+        </div>
+        <div class="viz">
+          <div class="term reveal" role="img" aria-label="Terminal: scar compile adds one lesson to CLAUDE.md, AGENTS.md, Cursor, Cline and Copilot rules files, using 1,212 of 1,500 tokens.">
+            <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
+            <div class="term-body tbl"><span class="t-amber">$</span> scar compile
+<span class="t-dim">  target                           lessons  change  tokens</span>
+<span class="t-green">✓</span> CLAUDE.md                        18       <span class="t-green">+1</span>       1,212
+<span class="t-green">✓</span> AGENTS.md                        18       <span class="t-green">+1</span>       1,212
+<span class="t-green">✓</span> .cursor/rules/scarline.mdc       18       <span class="t-green">+1</span>       1,240
+<span class="t-green">✓</span> .clinerules/scarline.md          18       <span class="t-green">+1</span>       1,212
+<span class="t-green">✓</span> .github/copilot-instructions.md  18       <span class="t-green">+1</span>       1,198
+5 files written · budget 1,212 / 1,500 ·
+guard index rebuilt · 38ms</div>
+          </div>
+          <div class="card card-pad reveal" style="--i:1">
+            <div class="budget-row"><strong>Rules budget, acme/web</strong><span class="mono xs muted tnum">1,212 / 1,500</span></div>
+            <div class="progress" style="height:10px" role="progressbar" aria-valuenow="81" aria-valuemin="0" aria-valuemax="100" aria-label="Rules budget used, 81 percent"><span style="width:81%"></span></div>
+            <ol class="ranked" role="list">
+              <li><span><strong>Verified lessons only.</strong> Drafts, conflicts, failing checks and stale lessons whose premise changed stay out.</span></li>
+              <li><span><strong>Ranked by repeats caught</strong> in the last 90 days, then repo before org before personal.</span></li>
+              <li><span><strong>Over budget?</strong> The lowest-ranked lessons leave the text. Their checks and guards keep running.</span></li>
+            </ol>
+          </div>
+        </div>
+        <div class="full reveal">
+          <div class="diff" role="img" aria-label="Diff of CLAUDE.md: inside the Scarline block, the start marker gets the SHA of the new text, the summary line changes from 17 to 18 lessons and one line is added for L-142. Lines outside the block are unchanged.">
+            <div class="diff-hd"><svg class="i i-sm" aria-hidden="true"><use href="#i-file"/></svg><span class="mono">CLAUDE.md</span><span class="stat-add">+3</span><span class="stat-del">-2</span><span class="push muted xs">only lines 15 to 24 belong to Scarline</span></div>
+            <pre><span class="l ctx" data-n="12"><span class="sg"> </span>## Testing</span><span class="l ctx" data-n="13"><span class="sg"> </span>Run `pnpm test` from the repo root before you push.</span><span class="l ctx" data-n="14"><span class="sg"> </span></span><span class="l del" data-n="15"><span class="sg">-</span>&lt;!-- scarline:start v1 sha=3f9a1c2 --&gt;</span><span class="l add" data-n="15"><span class="sg">+</span>&lt;!-- scarline:start v1 sha=8b41e07 --&gt;</span><span class="l del" data-n="16"><span class="sg">-</span>&lt;!-- 17 lessons, 1,184 tokens. Edit .scarline/lessons, not this block. --&gt;</span><span class="l add" data-n="16"><span class="sg">+</span>&lt;!-- 18 lessons, 1,212 tokens. Edit .scarline/lessons, not this block. --&gt;</span><span class="l ctx" data-n="17"><span class="sg"> </span>## Scarline lessons</span><span class="l add" data-n="18"><span class="sg">+</span>- Use pnpm. Never npm or yarn in this repo. Fix: `pnpm add &lt;pkg&gt; --filter &lt;app&gt;`. (L-142)</span><span class="l ctx" data-n="19"><span class="sg"> </span>- API dates are UTC ISO strings. Parse with parseISO, never new Date(str). (L-131)</span><span class="l ctx" data-n="20"><span class="sg"> </span>- Read feature flags through flags.get(). Never import the flag SDK client directly. (L-119)</span><span class="l ctx" data-n="21"><span class="sg"> </span>- Run tests with TZ=UTC. (L-104)</span><span class="l gap" data-n="22"><span class="sg"> </span>  14 more lessons</span><span class="l ctx" data-n="24"><span class="sg"> </span>&lt;!-- scarline:end --&gt;</span></pre>
+          </div>
+        </div>
+        <div class="full targets reveal" style="margin-top:18px">
+          <span class="targets-lbl">Same lesson, native format:</span>
+          <span class="agent-chip"><span class="agent-ico claude">C</span>CLAUDE.md</span>
+          <span class="agent-chip"><span class="agent-ico codex">O</span>AGENTS.md</span>
+          <span class="agent-chip"><span class="agent-ico cursor">▲</span>.cursor/rules/scarline.mdc</span>
+          <span class="agent-chip"><span class="agent-ico cline">⌁</span>.clinerules/scarline.md</span>
+          <span class="agent-chip"><span class="agent-ico copilot">◎</span>.github/copilot-instructions.md</span>
+        </div>
+      </section>
+
+      <!-- ===== 04 CATCH ===== -->
+      <section class="lc-step" id="catch" aria-labelledby="catch-h">
+        <div class="step-hd reveal">
+          <span class="num"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg>04 / Catch</span>
+          <h2 id="catch-h">The check runs where the repeat would land.</h2>
+          <p>A rule in a file is advice. A check is a fact. Every lesson's check runs at three points, from the fastest to the last line of defense, and a repeat is stopped with the lesson and the fix, not a lecture.</p>
+        </div>
+        <div class="where">
+          <div class="card reveal" style="--i:0"><div class="w-top"><span class="state-icon accent"><svg class="i" aria-hidden="true"><use href="#i-zap"/></svg></span><span class="when">Before the tool call</span></div><h3>Agent hooks</h3><p>PreToolUse hooks for Claude Code and Codex. A guard answers before the command runs and never touches the network.</p></div>
+          <div class="card reveal" style="--i:1"><div class="w-top"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-commit"/></svg></span><span class="when">Before the commit</span></div><h3>Pre-commit</h3><p><code>scar check --staged</code> checks staged content against every lesson before the commit lands. Works with husky, lefthook and pre-commit.</p></div>
+          <div class="card reveal" style="--i:2"><div class="w-top"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-pr"/></svg></span><span class="when">Before the merge</span></div><h3>CI</h3><p>Every pull request, with an annotation on the exact line. Catches what was committed with <code>--no-verify</code>.</p></div>
+        </div>
+        <div class="viz stretch">
+          <div class="term reveal" role="img" aria-label="Codex on laptop-2 tries npm install dayjs. Scarline blocks it with lesson L-142 and suggests pnpm add dayjs, which Codex then runs.">
+            <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - codex (laptop-2)</span></div>
+            <div class="term-body"><span class="t-dim">&gt;</span> add dayjs for the date picker
+<span class="t-amber">●</span> shell(<span class="t-bold">npm install dayjs</span>)
+<span class="t-red">✗</span> <span class="t-bold">scarline blocked this command</span>
+  <span class="t-red">L-142</span>  Use pnpm. Never npm or yarn in this repo.
+  <span class="t-dim">instead:</span> pnpm add dayjs
+<span class="t-amber">●</span> shell(<span class="t-bold">pnpm add dayjs</span>)
+<span class="t-dim">  ⎿ + dayjs 1.11.13</span>
+<span class="t-green">✓</span> <span class="t-dim">repeat caught · L-142 hits: 7</span></div>
+          </div>
+          <div class="term reveal" style="--i:1" role="img" aria-label="Terminal: scar hooks install claude-code adds 5 hooks to .claude/settings.json and keeps 2 existing ones. A self-test blocks npm install zod and allows pnpm add zod.">
+            <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
+            <div class="term-body"><span class="t-amber">$</span> scar hooks install claude-code
+<span class="t-green">✓</span> .claude/settings.json · added 5 hooks,
+  kept your 2
+  <span class="t-dim">SessionStart, UserPromptSubmit, PreToolUse,</span>
+  <span class="t-dim">PostToolUse, Stop</span>
+<span class="t-green">✓</span> Self-test · blocks "npm install zod"
+  · allows "pnpm add zod"
+<span class="t-amber">!</span> Open Claude Code sessions load hooks at
+  start. Restart them, or run /hooks.
+<span class="t-dim">›</span> <span class="t-dim">Commit .claude/settings.json so your team</span>
+<span class="t-dim">  gets the same hooks</span></div>
+          </div>
+        </div>
+        <div class="viz rev stretch">
+          <div class="term reveal" role="img" aria-label="git commit is stopped by the Scarline pre-commit hook: package-lock.json is staged, which L-142 forbids. The fix is to unstage it and run pnpm install.">
+            <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
+            <div class="term-body"><span class="t-amber">$</span> git commit -m "feat: date picker"
+<span class="t-red">✗</span> <span class="t-bold">L-142</span>  Use pnpm. Never npm or yarn
+         in this repo.
+  package-lock.json is staged, and this repo
+  must not have it
+  <span class="t-dim">fix</span>   <span class="t-green">git rm --cached package-lock.json</span>
+        <span class="t-green">&amp;&amp; pnpm install</span>
+
+<span class="t-dim">1 repeat · commit stopped · 18 lessons ·</span>
+<span class="t-dim">4 staged files · 48ms</span>
+<span class="t-dim">›</span> Fix it and commit again</div>
+          </div>
+          <div class="ci reveal" style="--i:1" role="img" aria-label="GitHub Actions log for pull request 418: the Scarline lessons job fails because L-131 finds new Date on an API date in apps/web/src/lib/orders.ts line 48, and the line is annotated on the pull request.">
+            <div class="ci-hd"><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><strong>Scarline / lessons</strong><span class="meta">pull_request #418 · acme/web</span><span class="dur">14s</span></div>
+            <ol class="ci-steps" role="list">
+              <li class="ci-step ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>Run actions/checkout@v4<span class="t">2s</span></li>
+              <li class="ci-step ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>Run buildwithme/setup-scarline@v1<span class="t">3s</span></li>
+              <li class="ci-step ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>Run scar compile --check<span class="t">1s</span></li>
+              <li class="ci-step fail"><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg>Run scar check --ci --base origin/main<span class="t">4s</span></li>
+            </ol>
+            <pre class="ci-log"><span class="l" data-n="1"><span class="t-red">✗</span> <span class="t-bold">L-131</span>  API dates are UTC ISO strings. Parse with parseISO, never new Date(str).</span><span class="l" data-n="2">  apps/web/src/lib/orders.ts:48:17</span><span class="l err" data-n="3"><span class="t-dim">     48 │</span>   const placed = <span class="t-red t-ul">new Date(order.placedAt)</span>;</span><span class="l" data-n="4">  <span class="t-dim">fix</span>   <span class="t-green">parseISO(order.placedAt)</span> <span class="t-dim">· import { parseISO } from "date-fns"</span></span><span class="l" data-n="5"> </span><span class="l" data-n="6"><span class="t-dim">1 repeat in 1 file · 18 lessons · 9 changed files · 2.4s</span></span><span class="l" data-n="7"><span class="t-red">Error:</span> Process completed with exit code 1.</span></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 05 AGE ===== -->
+      <section class="lc-step" id="age" aria-labelledby="age-h">
+        <div class="step-hd reveal">
+          <span class="num"><svg class="i" aria-hidden="true"><use href="#i-hourglass"/></svg>05 / Age</span>
+          <h2 id="age-h">Lessons expire unless they keep paying rent.{{planned}}</h2>
+          <p>Every catch pushes a lesson's review date 90 days out. A lesson that stops catching anything, points at something that changed, or contradicts another lesson comes to you for review instead of rotting in a rules file.</p>
+        </div>
+        <div class="viz even stretch">
+          <div class="card panel reveal">
+            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg>Expiry</span></div>
+            <div class="card-bd life">
+              <div class="lesson-card">
+                <div class="lc-hd"><span class="badge badge-verified"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Verified</span><span class="lc-id">L-142</span><span class="badge badge-sq" style="margin-left:auto">acme/web</span></div>
+                <p class="lc-rule">Use pnpm. Never npm or yarn in this repo.</p>
+                <div class="meter-lbl"><span>Last catch: today, laptop-2</span><span class="tnum">90 days left</span></div>
+                <div class="progress" role="progressbar" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100" aria-label="Time left before review, 90 of 90 days"><span style="width:100%;background:var(--success)"></span></div>
+              </div>
+              <dl class="kv">
+                <dt>Repeats caught</dt><dd class="tnum">7 in 4 days</dd>
+                <dt>Review after</dt><dd class="mono" style="font-size:13px">2027-01-23</dd>
+                <dt>If it goes quiet</dt><dd>Comes up in <code>scar review</code> on that date. Not renewed in 14 days: expires and leaves every rules file.</dd>
+              </dl>
+            </div>
+          </div>
+          <div class="card panel reveal" style="--i:1">
+            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-hourglass"/></svg>Stale detection</span></div>
+            <div class="card-bd life">
+              <div class="lesson-card">
+                <div class="lc-hd"><span class="badge badge-stale"><svg class="i" aria-hidden="true"><use href="#i-hourglass"/></svg>Stale</span><span class="lc-id">L-088</span><span class="badge badge-sq" style="margin-left:auto">acme/api</span></div>
+                <p class="lc-rule">Only use Node 18 APIs.</p>
+                <div class="lc-meta"><span><svg class="i i-sm" aria-hidden="true"><use href="#i-file"/></svg>.nvmrc is now 22</span><span><svg class="i i-sm" aria-hidden="true"><use href="#i-activity"/></svg>0 hits in 90 days</span></div>
+              </div>
+              <dl class="kv">
+                <dt>Why it is stale</dt><dd>The fact it rests on changed, and nothing has tripped the check in 90 days.</dd>
+                <dt>Suggested</dt><dd>Archive it, or rewrite it for Node 22 and verify again.</dd>
+                <dt>Meanwhile</dt><dd>Held back from rules files, because its premise changed. A lesson that has only gone quiet stays until its review date.</dd>
+              </dl>
+            </div>
+          </div>
+        </div>
+        <div class="full card card-pad reveal" style="margin-top:16px">
+          <div class="row-between wrap" style="margin-bottom:16px">
+            <h3 class="h6" style="display:flex;align-items:center;gap:8px"><svg class="i" style="color:var(--conflict)" aria-hidden="true"><use href="#i-conflict"/></svg>Conflict detection{{planned}}</h3>
+            <span class="xs muted">Will be detected and resolved with <code>scar review</code>.</span>
+          </div>
+          <div class="conflict-pair">
+            <div class="lesson-card">
+              <div class="lc-hd"><span class="badge badge-verified"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Verified</span><span class="lc-id">L-142</span></div>
+              <p class="lc-rule">Use pnpm. Never npm or yarn in this repo.</p>
+              <div class="lc-meta"><span><span class="avatar avatar-sm" aria-hidden="true">AR</span>Alex Rivera, 4 days ago</span><span><svg class="i i-sm" aria-hidden="true"><use href="#i-shield"/></svg>7 repeats caught</span></div>
+            </div>
+            <div class="vs" aria-hidden="true"><span><svg class="i" aria-hidden="true"><use href="#i-conflict"/></svg></span></div>
+            <div class="lesson-card is-held">
+              <div class="lc-hd"><span class="badge badge-conflict"><svg class="i" aria-hidden="true"><use href="#i-conflict"/></svg>Conflict</span><span class="badge badge-failing"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg>Check failing</span><span class="lc-id">L-140</span></div>
+              <p class="lc-rule">Use yarn workspaces for new packages.</p>
+              <div class="lc-meta"><span><span class="avatar avatar-sm c4" aria-hidden="true">TK</span>Taylor Kim, 12 min ago</span><span>acme/web</span></div>
+              <p class="held"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>Held back from all 5 rules files</p>
+            </div>
+          </div>
+          <div class="alert alert-conflict conflict-note">
+            <svg class="i" aria-hidden="true"><use href="#i-info"/></svg>
+            <div><p class="alert-title">Why Scarline flagged it</p><p class="alert-body">L-140's check needs a yarn.lock, and L-142's check fails if one exists. Both cannot pass on the same commit, so an agent reading both would pick one at random. Until someone decides, only L-142 is compiled. The options:</p>
+              <ul class="alert-body small"><li>Keep one: L-142 stays, L-140 is archived with your reason, and Taylor is notified.</li><li>Scope both: narrow each by path so they no longer overlap. Both verify again.</li><li>Merge: one lesson with both sets of evidence. It stays a draft until it verifies again.</li></ul>
+            </div>
+          </div>
+        </div>
+        <div class="full reveal" style="margin-top:16px">
+          <div class="term" role="img" aria-label="Terminal: the scar review queue has 3 items for Alex and 5 in Acme: the L-140 versus L-142 conflict, stale L-088 and draft L-145. Pressing 1 keeps L-142 and archives L-140.">
+            <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - scar review</span></div>
+            <div class="term-body tbl"><span class="t-bold">Review · 3 for you · 5 in Acme</span>      <span class="t-violet">⇄ 1 conflict</span>  <span class="t-amber">! 1 stale</span>  <span class="t-blue">○ 1 draft</span>
+<span class="t-dim">──────────────────────────────────────────────────────────────────────</span>
+<span class="t-amber">▸</span> <span class="t-violet">⇄</span> <span class="t-bold">L-140 vs L-142</span>    conflict   <span class="t-dim">Taylor Kim · 12 min ago</span>
+  <span class="t-amber">!</span> L-088             stale      <span class="t-dim">acme/api · .nvmrc is now 22</span>
+  <span class="t-blue">○</span> L-145             draft      <span class="t-dim">personal · needs a check</span>
+<span class="t-dim">──────────────────────────────────────────────────────────────────────</span>
+<span class="t-bold">1</span>  L-142  Use pnpm. Never npm or yarn in this repo.
+          <span class="t-dim">Alex Rivera · Oct 21 ·</span> <span class="t-green">✓ verified</span> <span class="t-dim">· 7 caught</span>
+<span class="t-bold">2</span>  L-140  Use yarn workspaces for new packages.
+          <span class="t-dim">Taylor Kim · 12 min ago ·</span> <span class="t-red">✗ check failing on HEAD, no yarn.lock</span>
+Why: L-140 needs yarn.lock, L-142 forbids it. Both cover acme/web.
+Until you decide, L-142 stays in force and L-140 is held back.
+
+<span class="t-bold">1</span> keep L-142  <span class="t-bold">2</span> keep L-140  <span class="t-bold">s</span> scope both  <span class="t-bold">m</span> merge  <span class="t-bold">e</span> edit  <span class="t-bold">n</span> skip
+<span class="t-dim">↑↓ move · enter details · u undo · ? keys · q quit</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 06 SHARE ===== -->
+      <section class="lc-step" id="share" aria-labelledby="share-h">
+        <div class="step-hd reveal">
+          <span class="num"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg>06 / Share</span>
+          <h2 id="share-h">Shared through git, with provenance.</h2>
+          <p>Lessons are files, so committing <code>.scarline/</code> shares them with everyone who clones the repo. Each lesson records who learned it, from where, and the commit that proves it. Review a new lesson in the pull request like any other change.</p>
+        </div>
+        <div class="viz">
+          <div class="card panel reveal">
+            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg>Provenance, L-142</span><span class="badge badge-sq">acme/web</span></div>
+            <div class="card-bd">
+              <ol class="prov" role="list">
+                <li><span class="node"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg></span><div><div class="p-top">Corrected <time datetime="2026-10-21">Oct 21</time></div><p><span class="who"><span class="avatar avatar-sm" aria-hidden="true">AR</span>Alex Rivera</span> in Claude Code, session <code>7f3c</code>, turn 12, on alex-mbp.</p></div></li>
+                <li><span class="node ok"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg></span><div><div class="p-top">Verified <time datetime="2026-10-21">Oct 21</time></div><p>Check fails on <code>a41f9e2^</code>, passes on <code>a41f9e2</code>.</p></div></li>
+                <li><span class="node ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg></span><div><div class="p-top">Merged <time datetime="2026-10-21">Oct 21</time></div><p><span class="who"><span class="avatar avatar-sm c2" aria-hidden="true">SC</span>Sam Chen</span> reviewed it in the pull request and merged it into acme/web.</p></div></li>
+                <li><span class="node hit"><svg class="i" aria-hidden="true"><use href="#i-shield-x"/></svg></span><div><div class="p-top">Caught 7 repeats <time datetime="2026-10-25">today</time></div><p>Last one by Codex on laptop-2, before <code>npm install dayjs</code> ran.</p></div></li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ============ MEMORY TOOLS ============ -->
+<section class="section" aria-labelledby="mem-h">
+  <div class="container">
+    <div class="section-hd reveal">
+      <span class="eyebrow">Scarline and memory tools</span>
+      <h2 id="mem-h">Memory for context. Scarline for proof.</h2>
+      <p>Memory tools and Scarline do different jobs. Use both.</p>
+    </div>
+    <div class="card mem-compare reveal" style="--i:1">
+      <table class="compare">
+        <thead><tr><th scope="col"></th><th scope="col" class="hl">Scarline</th><th scope="col">Claude Code auto memory</th><th scope="col">claude-mem</th><th scope="col">Vectorize Hindsight</th><th scope="col">Mem0</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Catches a repeat with a check at commit and in CI</th><td class="hl yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td></tr>
+          <tr><th scope="row">Needs no AI model to save or recall</th><td class="hl yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td></tr>
+          <tr><th scope="row">Lessons are plain files reviewed in pull requests</th><td class="hl yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td></tr>
+          <tr><th scope="row">Remembers broad project context and past work</th><td class="hl no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td></tr>
+          <tr><th scope="row">Works with several agents</th><td class="hl yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="mem-note">Based on each project's public docs in November 2026. Corrections welcome in an <a class="link" href="{{repo}}/issues" rel="noopener">issue</a>.</p>
+  </div>
+</section>
+
+<!-- ============ WHAT IT DOES NOT DO ============ -->
+<section class="section band" aria-labelledby="not-h">
+  <div class="container">
+    <div class="section-hd reveal">
+      <span class="eyebrow">Boundaries</span>
+      <h2 id="not-h">What Scarline does not do.</h2>
+      <p>Saying no is most of the design. These are the things we left out on purpose, and will keep out.</p>
+    </div>
+    <div class="nots">
+      <div class="not reveal" style="--i:0"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-upload"/></svg></div><h3>No repository upload</h3><p>Checks run on your machine and on your CI runner. The CLI is offline: it sends nothing anywhere.</p></div>
+      <div class="not reveal" style="--i:1"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-inbox"/></svg></div><h3>No generic memory</h3><p>It does not record everything the agent saw or said. It keeps a short list of rules, each tied to one mistake and one check.</p></div>
+      <div class="not reveal" style="--i:2"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-flask"/></svg></div><h3>No rules without evidence</h3><p>Nothing is written into a rules file until a check fails before the fix and passes after. Unproven ideas wait as drafts.</p></div>
+      <div class="not reveal" style="--i:3"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-edit"/></svg></div><h3>No edits outside its block</h3><p>Your CLAUDE.md and AGENTS.md stay yours. Scarline touches only the lines between its own markers.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CTA ============ -->
+<section class="section">
+  <div class="container">
+    <div class="cta-band reveal-scale">
+      <h2>Your next correction is your first lesson.</h2>
+      <p>Free and open source. Install it, then run <code style="background:var(--ink-850);border-color:var(--ink-700);color:var(--ink-100)">scar init</code>.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary btn-lg" href="/docs/quickstart/">Read the quickstart</a>
+        <a class="btn btn-secondary btn-lg" href="{{repo}}" rel="noopener">Get it on GitHub</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>

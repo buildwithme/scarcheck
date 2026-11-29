@@ -1,0 +1,151 @@
+<main id="main">
+<!-- ============ HERO ============ -->
+<section class="page-hero" aria-labelledby="about-h">
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="container">
+    <span class="eyebrow">About</span>
+    <h1 id="about-h">We got tired of saying it <span class="serif-i">twice.</span></h1>
+    <p class="lead">Scarline is built by developers who use coding agents every day. We kept correcting the same mistakes, in different tools, on different machines. So we built the thing that makes a correction stick.</p>
+    {{prerelease}}
+  </div>
+</section>
+
+<!-- ============ WHY ============ -->
+<section class="section" style="padding-top:var(--sp-12)" aria-labelledby="why-h">
+  <div class="container split why">
+    <div class="reveal">
+      <span class="eyebrow">Why it exists</span>
+      <h2 id="why-h">Agents got good. <span class="serif-i">Their memory did not.</span></h2>
+      <p class="body-lg">Coding agents can now write a migration, refactor a module and fix a flaky test. What they cannot do is remember that on Monday you told them never to run that migration against the shared database. Each vendor's answer has been more memory: notes the agent writes for itself, on one machine, inside one tool.</p>
+      <p class="body-lg">We think the gap is not memory. It is proof. A rule worth keeping is one you can show was needed, check automatically, and hand to every agent your team uses. That is what Scarline does, and it is all it does.</p>
+      <p class="more"><a class="link" href="/blog/lessons-not-memories/">Read the essay: Lessons, not memories <svg class="i i-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg></a></p>
+    </div>
+    <div class="proof">
+      <figure class="card proof-card reveal" style="--i:1">
+        <span class="n">6,688</span>
+        <p>reactions on the request for Claude Code to read AGENTS.md. Teams use more than one agent, and their rules should too.</p>
+        <cite><a href="https://github.com/anthropics/claude-code/issues/6235" rel="noopener">anthropics/claude-code #6235</a></cite>
+      </figure>
+      <figure class="card proof-card reveal" style="--i:2">
+        <span class="n">20%+</span>
+        <p>higher inference cost from context files, with no gain in task success on average (2026 study). More text is not more help.</p>
+        <cite><a href="https://arxiv.org/abs/2602.11988" rel="noopener">arXiv 2602.11988</a></cite>
+      </figure>
+      <figure class="card proof-card reveal" style="--i:3">
+        <span class="n">49</span>
+        <p>reactions on a request for one CLAUDE.md shared across a GitHub organization. Memory stops at one person.</p>
+        <cite><a href="https://github.com/anthropics/claude-code/issues/14467" rel="noopener">anthropics/claude-code #14467</a></cite>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<!-- ============ PRINCIPLES ============ -->
+<section class="section band" aria-labelledby="prin-h">
+  <div class="container">
+    <div class="section-hd center reveal">
+      <span class="eyebrow">Principles</span>
+      <h2 id="prin-h">Five rules we hold ourselves to.</h2>
+      <p>They decide what we build and what we refuse to build.</p>
+    </div>
+    <ol class="principles" role="list">
+      <li class="principle reveal" style="--i:0">
+        <div class="top"><div class="state-icon success"><svg class="i i-md" aria-hidden="true"><use href="#i-flask"/></svg></div><span class="num">01</span></div>
+        <h3>Evidence over memory</h3>
+        <p>A lesson needs a diff, a failing test or a correction you made. If we cannot show why a rule exists, it does not go into your rules files.</p>
+      </li>
+      <li class="principle reveal" style="--i:1">
+        <div class="top"><div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-laptop"/></svg></div><span class="num">02</span></div>
+        <h3>Local-first</h3>
+        <p>The CLI works offline, keeps lessons in your repo and sends nothing anywhere.</p>
+      </li>
+      <li class="principle reveal" style="--i:2">
+        <div class="top"><div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-layers"/></svg></div><span class="num">03</span></div>
+        <h3>Vendor-neutral</h3>
+        <p>Every lesson compiles to Claude Code, Codex, Cursor, Cline and Copilot. We do not favor one agent, and we do not take money to.</p>
+      </li>
+      <li class="principle reveal" style="--i:3">
+        <div class="top"><div class="state-icon accent"><svg class="i i-md" aria-hidden="true"><use href="#i-hourglass"/></svg></div><span class="num">04</span></div>
+        <h3>Short rules win</h3>
+        <p>Context files did not improve task success on average and raised cost in a 2026 study. We keep the list inside a token budget you set, and retire lessons that stop catching mistakes.</p>
+      </li>
+      <li class="principle reveal" style="--i:4">
+        <div class="top"><div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-file"/></svg></div><span class="num">05</span></div>
+        <h3>Your lessons are your files</h3>
+        <p>Plain Markdown in <code>.scarline/</code>, reviewed in pull requests, exported with one command. Remove Scarline and every lesson is still readable.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ OPEN SOURCE ============ -->
+<section class="section" aria-labelledby="oss-h">
+  <div class="container" style="max-width:820px">
+    <div class="reveal">
+      <span class="eyebrow">Open source</span>
+      <h2 id="oss-h">Free, <span class="serif-i">for everyone.</span></h2>
+      <p class="lead">Built by buildwithme, open source, Apache 2.0. No paid plans, no accounts, no company behind it.</p>
+      <p style="margin-top:22px"><a class="btn btn-secondary" href="{{repo}}" rel="noopener">Read the code on GitHub <svg class="i i-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg></a></p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ WILL NOT DO ============ -->
+<section class="section band-ink" aria-labelledby="wont-h">
+  <div class="container">
+    <div class="wont-hd reveal">
+      <div>
+        <span class="eyebrow">What we will not do</span>
+        <h2 id="wont-h">Five things we will not do with your work.</h2>
+      </div>
+      <p>The code is public, so you can check each of these yourself. See also the <a class="link" href="/privacy/">privacy page</a>.</p>
+    </div>
+    <ul class="wont reveal" style="--i:1" role="list">
+      <li><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><div><h3>Sell your data</h3><p>Not to advertisers, not to data brokers, not to anyone. Your lessons are not our product.</p></div></li>
+      <li><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><div><h3>Train models on your code</h3><p>We do not train AI models on your code, lessons or sessions, and our providers are not allowed to either.</p></div></li>
+      <li><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><div><h3>Upload your repository</h3><p>Session transcripts, lessons and your repository's files stay on your machine. The CLI never uploads anything.</p></div></li>
+      <li><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><div><h3>Lock your lessons in</h3><p>Your lessons are Markdown files in your repo, so they keep working after you stop using Scarline. <code>scar lessons export</code> will bundle them too.</p></div></li>
+      <li><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><div><h3>Track you around the web</h3><p>No trackers, no analytics and no cookies on this site.</p></div></li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ CONTACT ============ -->
+<section class="section" aria-labelledby="contact-h">
+  <div class="container">
+    <div class="section-hd center reveal">
+      <span class="eyebrow">Contact</span>
+      <h2 id="contact-h">Talk to the people who build it.</h2>
+      <p>Every issue is read by the people who write the code.</p>
+    </div>
+    <div class="contacts reveal" style="--i:1">
+      <a class="card contact" href="{{repo}}/issues" rel="noopener">
+        <div class="state-icon accent"><svg class="i i-md" aria-hidden="true"><use href="#i-github"/></svg></div>
+        <h3>Issues</h3>
+        <p>Bugs, questions, feedback and feature requests.</p>
+        <span class="addr">GitHub issues</span>
+      </a>
+      <a class="card contact" href="{{repo}}/security" rel="noopener">
+        <div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-shield"/></svg></div>
+        <h3>Security</h3>
+        <p>Report a vulnerability privately. A person reads every report.</p>
+        <span class="addr">Security advisories</span>
+      </a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CTA ============ -->
+<section class="section" style="padding-top:0">
+  <div class="container">
+    <div class="cta-band reveal-scale">
+      <h2>Teach it once.</h2>
+      <p>Free and open source. Install it, then run <code style="background:var(--ink-850);border-color:var(--ink-700);color:var(--ink-100)">scar init</code>.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary btn-lg" href="{{repo}}" rel="noopener">Get it on GitHub</a>
+        <a class="btn btn-secondary btn-lg" href="/docs/quickstart/">Read the quickstart</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>

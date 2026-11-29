@@ -1,0 +1,36 @@
+{
+  "name": "scarline-web",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Scarline marketing site and docs (Astro static, GitHub Pages).",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "test": "node --test packages/*/test/*.test.mjs src/scripts/test/*.test.mjs scripts/test/*.test.mjs",
+    "check:links": "node scripts/check-links.mjs dist",
+    "audit": "node scripts/audit.mjs",
+    "audit:local": "node scripts/audit.mjs http://localhost:4321/scarline/ --no-lighthouse",
+    "lhci": "npx --yes @lhci/cli@0.15.1 autorun"
+  },
+  "dependencies": {
+    "@astrojs/sitemap": "^3.7.4",
+    "@fontsource/instrument-serif": "^5.2.0",
+    "astro": "^7.4.2"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "satori": "0.33.5"
+  },
+  "overrides": {
+    "fflate": "0.7.5"
+  }
+}

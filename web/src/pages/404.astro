@@ -1,0 +1,9 @@
+---
+import Base from '../layouts/Base.astro';
+import { content } from '../lib/pages';
+import { fill } from '../lib/site';
+const { html, script, css } = content('404');
+---
+<Base title="Page not found" description="This address does not exist. Search the docs or head back to the home page." noindex script={script} css={css}>
+  <Fragment set:html={fill(html)} />
+</Base>

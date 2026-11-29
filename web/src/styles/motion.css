@@ -1,0 +1,93 @@
+/* Motion: keyframes, scroll reveal, page transitions, reduced-motion fallbacks.
+   Spec and rationale: design/motion/motion.md. */
+
+@keyframes hs-spin { to { transform: rotate(360deg); } }
+@keyframes hs-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes hs-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes hs-pop { 0% { transform: scale(0.4); opacity: 0; } 100% { opacity: 1; } }
+@keyframes hs-menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes hs-dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 12px)) scale(0.97); } to { opacity: 1; transform: translate(-50%, -50%); } }
+@keyframes hs-sheet-in { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes hs-drawer-in { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes hs-toast-in { from { opacity: 0; transform: translateY(12px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes hs-toast-out { to { opacity: 0; transform: translateX(24px); } }
+@keyframes hs-shimmer { to { transform: translateX(100%); } }
+@keyframes hs-pulse { 50% { opacity: 0.55; } }
+@keyframes hs-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
+@keyframes hs-blink { 50% { opacity: 0; } }
+@keyframes hs-ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 55%, transparent); } 80%, 100% { box-shadow: 0 0 0 7px transparent; } }
+@keyframes hs-braille {
+  0% { content: "⠋"; } 10% { content: "⠙"; } 20% { content: "⠹"; } 30% { content: "⠸"; } 40% { content: "⠼"; }
+  50% { content: "⠴"; } 60% { content: "⠦"; } 70% { content: "⠧"; } 80% { content: "⠇"; } 90% { content: "⠏"; }
+}
+@keyframes hs-shake { 10%, 90% { transform: translateX(-1px); } 20%, 80% { transform: translateX(2px); } 30%, 50%, 70% { transform: translateX(-4px); } 40%, 60% { transform: translateX(4px); } }
+@keyframes hs-draw { to { stroke-dashoffset: 0; } }
+@keyframes hs-glow { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes hs-row-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes hs-row-out { to { opacity: 0; transform: translateX(16px); height: 0; } }
+@keyframes hs-flash { 0% { background-color: var(--accent-subtle); } 100% { background-color: transparent; } }
+
+/* Error shake on invalid submit. */
+.shake { animation: hs-shake var(--dur-shake) var(--ease-in-out); }
+
+/* Newly inserted row highlight. */
+.flash { animation: hs-flash 1.6s var(--ease-out); }
+
+/* ---------- Scroll reveal ----------
+   JS adds .is-in once 15% of the element is visible (IntersectionObserver).
+   Without JS the content is visible: .js gates the hidden state. */
+.js .reveal { opacity: 0; transform: translateY(16px); transition: opacity var(--dur-page) var(--ease-out-expo), transform var(--dur-page) var(--ease-out-expo); transition-delay: calc(var(--i, 0) * var(--stagger-reveal)); }
+.js .reveal.is-in { opacity: 1; transform: none; }
+/* Fail-safe (R-N4): .js is set before paint, so if hs.js never runs (no .reveal-ready), content still appears after 3 s. */
+.js:not(.reveal-ready) .reveal:not(.is-in), .js:not(.reveal-ready) .reveal-scale:not(.is-in) { animation: hs-reveal-failsafe 0s 3s forwards; }
+@keyframes hs-reveal-failsafe { to { opacity: 1; transform: none; } }
+.js .reveal-scale { opacity: 0; transform: scale(0.96); transition: opacity var(--dur-reveal-scale) var(--ease-out-expo), transform var(--dur-reveal-scale) var(--ease-out-expo); }
+.js .reveal-scale.is-in { opacity: 1; transform: none; }
+
+/* Staggered list entry (app lists on first paint). */
+.stagger > * { animation: hs-row-in var(--dur-slow) var(--ease-out) both; }
+.stagger > *:nth-child(1) { animation-delay: calc(var(--stagger) * 0); }
+.stagger > *:nth-child(2) { animation-delay: calc(var(--stagger) * 1); }
+.stagger > *:nth-child(3) { animation-delay: calc(var(--stagger) * 2); }
+.stagger > *:nth-child(4) { animation-delay: calc(var(--stagger) * 3); }
+.stagger > *:nth-child(5) { animation-delay: calc(var(--stagger) * 4); }
+.stagger > *:nth-child(6) { animation-delay: calc(var(--stagger) * 5); }
+.stagger > *:nth-child(7) { animation-delay: calc(var(--stagger) * 6); }
+.stagger > *:nth-child(n+8) { animation-delay: calc(var(--stagger) * 7); }
+
+/* ---------- Page transitions ----------
+   Cross-document View Transitions (Chromium 126+, Safari 18.2+). Browsers
+   without it navigate instantly - a correct fallback. */
+@view-transition { navigation: auto; }
+::view-transition-old(root) { animation: 160ms var(--ease-in) both vt-out; }
+::view-transition-new(root) { animation: 320ms var(--ease-out-expo) both vt-in; }
+@keyframes vt-out { to { opacity: 0; transform: translateY(-4px); } }
+@keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
+/* App shell: sidebar stays put, only the main column transitions. */
+.app-sidebar { view-transition-name: app-sidebar; }
+.app-main { view-transition-name: app-main; }
+::view-transition-old(app-sidebar), ::view-transition-new(app-sidebar) { animation: none; }
+::view-transition-old(app-main) { animation: 120ms var(--ease-in) both vt-out; }
+::view-transition-new(app-main) { animation: 280ms var(--ease-out-expo) both vt-in; }
+
+/* ---------- Reduced motion ----------
+   Keep meaning, drop movement: no transforms, no parallax, no looping
+   decoration. Opacity fades stay but are short (--dur-fast) and never loop. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+  .js .reveal, .js .reveal-scale { transform: none; transition: opacity var(--dur-fast) linear !important; }
+  /* DSN-005: nothing loops. Loading states stay readable as static shapes; their text and aria-busy say what is happening. */
+  .spinner, .btn.is-loading::after, .input-wrap.is-loading::after { animation: none !important; }
+  .skeleton, .skeleton::after { animation: none !important; }
+  .progress.indeterminate > span { animation: none !important; width: 100%; transform: none; opacity: .5; }
+  ::view-transition-old(root), ::view-transition-new(root),
+  ::view-transition-old(app-main), ::view-transition-new(app-main) { animation: none !important; }
+}
+
+/* Screenshot mode (?shot=1): every animation jumps to its end state. */
+.shot *, .shot *::before, .shot *::after { animation-duration: 0s !important; animation-delay: 0s !important; transition: none !important; }

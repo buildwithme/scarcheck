@@ -1,0 +1,113 @@
+<main id="main">
+<!-- ============ HEADER ============ -->
+<section class="page-hero" aria-labelledby="cl-h">
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="container cl-top">
+    <div>
+      <span class="eyebrow">Changelog</span>
+      <h1 id="cl-h">What shipped, <span class="serif-i">and when.</span></h1>
+      <p class="lead">Scarline is open source and early (v0.1). This log starts with the work behind it, and every release of the <code>scarline</code> CLI lands here, versions following semver. Nothing here is a roadmap promise.</p>
+      <div class="upgrade">
+        <span class="badge badge-sq"><svg class="i i-sm" aria-hidden="true"><use href="#i-clock"/></svg>Releases start with v0.1.0</span>
+        <span class="alt">Until then, build the CLI from source with Go 1.25+.</span>
+      </div>
+    </div>
+
+    <div class="card sub-card">
+      <p class="sub-title"><svg class="i" aria-hidden="true"><use href="#i-github"/></svg>Release notes on GitHub</p>
+      <p class="sub-body">Watch the repository for releases: one note and one download per version.</p>
+      <a class="btn btn-primary" href="{{repo}}/releases" rel="noopener">See releases</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ RELEASES ============ -->
+<section class="cl-body" aria-label="Releases">
+  <div class="container">
+    <div class="timeline">
+
+      <article class="release latest reveal" id="website" aria-labelledby="website-h">
+        <div class="when">
+          <a class="ver" href="#website">Site</a>
+          <time class="date" datetime="2026-10-25">October 25, 2026</time>
+          <span class="badge badge-solid">Latest</span>
+        </div>
+        <div class="rel-body">
+          <h2 id="website-h">This website</h2>
+          <p class="summary">The public site went up as a preview: product pages and docs for the CLI.</p>
+          <ul class="changes" role="list">
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>Pages for how it works, docs, the changelog, the blog, about and privacy.</span></li>
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span><strong>The <code>scarline</code> CLI.</strong> Built in the repository: learn, check, compile, hooks and doctor, with a memory test in <code>bench/</code>. Releases start with v0.1.0.</span></li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="release reveal" id="privacy" aria-labelledby="privacy-h">
+        <div class="when">
+          <a class="ver" href="#privacy">Decision</a>
+          <time class="date" datetime="2026-10-25">October 25, 2026</time>
+        </div>
+        <div class="rel-body">
+          <h2 id="privacy-h">Privacy architecture: transcripts and code stay on your machine</h2>
+          <p class="summary">Scarline reads agent sessions locally to find corrections. That reading never leaves the machine.</p>
+          <ul class="changes" role="list">
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>Transcripts and repository files are never uploaded. Lesson text you approve can contain code.</span></li>
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>The CLI works offline and uploads nothing; teams share lessons by committing them.</span></li>
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>Lessons stay plain Markdown in <code>.scarline/</code> in your repository, so removing Scarline loses nothing.</span></li>
+          </ul>
+          <p class="rel-more"><a class="link" href="/privacy/">Read the privacy page <svg class="i i-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg></a></p>
+        </div>
+      </article>
+
+      <article class="release reveal" id="design" aria-labelledby="design-h">
+        <div class="when">
+          <a class="ver" href="#design">Design</a>
+          <time class="date" datetime="2026-10-25">October 25, 2026</time>
+        </div>
+        <div class="rel-body">
+          <h2 id="design-h">Product design</h2>
+          <p class="summary">The design system and the CLI experience were drawn before any product code.</p>
+          <ul class="changes" role="list">
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>Tokens, components and motion, with light and dark themes checked against WCAG 2.2 contrast.</span></li>
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>The CLI spec: every command, what it prints and how it fails.</span></li>
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>The marketing and docs screens.</span></li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="release reveal" id="research" aria-labelledby="research-h">
+        <div class="when">
+          <a class="ver" href="#research">Research</a>
+          <time class="date" datetime="2026-10-25">October 25, 2026</time>
+        </div>
+        <div class="rel-body">
+          <h2 id="research-h">Why lessons, not memories</h2>
+          <p class="summary">Before designing anything, we read what developers report about rules files and agent memory in public issue trackers, docs and forums.</p>
+          <ul class="changes" role="list">
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>Rules files are advisory: agents skip them, and lose them after compaction.</span></li>
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>Agent memory lives inside one tool on one machine.</span></li>
+            <li><span class="badge"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Done</span><span>More context can make agents worse: a 2026 study found context files did not improve task success on average and raised inference cost by over 20%.</span></li>
+          </ul>
+          <p class="rel-more"><a class="link" href="/blog/lessons-not-memories/">Read the essay: Lessons, not memories <svg class="i i-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg></a></p>
+        </div>
+      </article>
+    </div>
+
+    <p class="cl-end reveal"><svg class="i" aria-hidden="true"><use href="#i-archive"/></svg><span>That is the whole history so far. Releases start with the first CLI version.</span></p>
+  </div>
+</section>
+
+<!-- ============ CTA ============ -->
+<section class="section" style="padding-top:0">
+  <div class="container">
+    <div class="cta-band reveal-scale">
+      <h2>Teach it once.</h2>
+      <p>Free and open source. Install it, then run <code style="background:var(--ink-850);border-color:var(--ink-700);color:var(--ink-100)">scar init</code>.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary btn-lg" href="{{repo}}" rel="noopener">Get it on GitHub</a>
+        <a class="btn btn-secondary btn-lg" href="/docs/quickstart/">Read the quickstart</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>

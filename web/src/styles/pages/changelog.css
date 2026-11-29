@@ -1,0 +1,57 @@
+.page-hero { position: relative; padding: 80px 0 64px; overflow: hidden; isolation: isolate; }
+  .page-hero::before { content: ""; position: absolute; z-index: -1; left: 50%; top: -340px; width: 1100px; height: 640px; transform: translateX(-50%);
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 18%, transparent), transparent 72%); pointer-events: none; }
+  .cl-top { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 56px; align-items: end; }
+  .cl-top h1 { margin-top: 14px; }
+  .cl-top .lead { margin-top: 18px; max-width: 56ch; }
+  .upgrade { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 28px; }
+  .upgrade .cmd-line { min-width: 300px; }
+  .upgrade .alt { font-size: var(--fs-sm); color: var(--text-muted); }
+  .sub-card { padding: 22px; }
+  .sub-card .sub-title { font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .sub-card .sub-title .i { color: var(--accent-text); }
+  .sub-card .sub-body { font-size: var(--fs-sm); color: var(--text-secondary); margin: 6px 0 16px; }
+  .sub-card .field { gap: 8px; }
+  .sub-alt { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
+  .sub-alt a { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+  .sub-alt a:hover { color: var(--text); }
+
+  .cl-body { padding: 8px 0 var(--sp-16); }
+  .timeline { gap: 0; }
+  .timeline::before { content: ""; position: absolute; top: 18px; bottom: 40px; left: 200px; width: 1px; background: linear-gradient(var(--border-strong), var(--border) 85%, transparent); }
+  .release { position: relative; padding: 0 0 72px; }
+  .release::before { content: ""; position: absolute; left: 195px; top: 9px; width: 11px; height: 11px; border-radius: 50%; background: var(--bg); border: 2px solid var(--border-input); }
+  .release.latest::before { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 5px var(--focus-halo); }
+  .release .when { gap: 4px; }
+  .release .ver { font-size: var(--fs-md); font-weight: var(--fw-medium); }
+  .release .ver a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .release .when .badge { justify-self: start; margin-top: 6px; }
+  .rel-body { min-width: 0; }
+  .rel-body h2 { font-size: var(--fs-2xl); line-height: 1.2; }
+  .rel-body .summary { margin-top: 10px; font-size: var(--fs-md); color: var(--text-secondary); line-height: var(--lh-relaxed); max-width: 64ch; }
+  .changes { list-style: none; padding: 0; margin-top: 24px; display: grid; gap: 14px; max-width: 72ch; }
+  .changes li { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 14px; align-items: start; font-size: var(--fs-base); color: var(--text-secondary); line-height: 1.6; }
+  .changes li .badge { justify-self: start; margin-top: 1px; }
+  .changes strong { color: var(--text); font-weight: var(--fw-semibold); }
+  .changes code { white-space: nowrap; }
+  .rel-body .code { margin-top: 24px; max-width: 72ch; box-shadow: var(--shadow-md); }
+  .rel-body .code .term-bar { height: 34px; }
+  .rel-body .code .copy { top: 3px; right: 6px; }
+  .rel-body .code .term-bar .title { margin-right: 60px; }
+  .rel-body .code pre { line-height: 1.75; font-size: 12.5px; }
+  .rel-more { margin-top: 18px; font-size: var(--fs-sm); }
+  .rel-more .i { display: inline; vertical-align: -2px; }
+  .cl-end { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-left: 220px; padding: 22px 24px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg); font-size: var(--fs-sm); color: var(--text-secondary); }
+  .cl-end .i { color: var(--text-muted); }
+
+  @media (max-width: 1000px) { .cl-top { grid-template-columns: 1fr; gap: 32px; align-items: start; } .sub-card { max-width: 520px; } }
+  @media (max-width: 760px) {
+    .page-hero { padding: 44px 0 40px; }
+    .timeline::before, .release::before { display: none; }
+    .release { padding: 32px 0 40px; border-top: 1px solid var(--border); }
+    .release .when { align-items: center; flex-wrap: wrap; }
+    .release .when .badge { margin-top: 0; }
+    .cl-end { margin-left: 0; }
+    .upgrade .cmd-line { min-width: 0; width: 100%; font-size: 13px; }
+  }
+  @media (max-width: 560px) { .changes li { grid-template-columns: 1fr; gap: 6px; } }

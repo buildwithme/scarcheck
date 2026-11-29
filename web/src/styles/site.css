@@ -1,0 +1,68 @@
+/* Site additions on top of the design system: icon sprite, scroll progress, card spotlight. */
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.sprite svg { width: 0; height: 0; }
+
+.filter-count { color: var(--text-muted); font-size: var(--fs-sm); }
+.prerelease { margin: var(--sp-5) 0 0; text-align: start; }
+
+/* Reading progress, 2px accent bar under the nav (motion.md §7 deviation: added for long docs). */
+.scroll-progress { position: fixed; inset: 0 0 auto 0; height: 2px; z-index: calc(var(--z-nav) + 1); background: var(--accent); transform-origin: 0 50%; transform: scaleX(var(--scroll, 0)); pointer-events: none; }
+@supports (animation-timeline: scroll()) {
+  .scroll-progress { transform: scaleX(0); animation: hs-progress linear both; animation-timeline: scroll(root block); }
+  @keyframes hs-progress { to { transform: scaleX(1); } }
+}
+
+/* Spotlight: a soft accent glow that follows a fine pointer. */
+@media (hover: hover) and (pointer: fine) {
+  [data-spotlight] { position: relative; isolation: isolate; }
+  [data-spotlight]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: -1; opacity: 0; transition: opacity var(--dur-base) var(--ease-out); background: radial-gradient(320px circle at var(--sx, 50%) var(--sy, 50%), var(--accent-subtle), transparent 70%); }
+  [data-spotlight][data-hot]::after { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scroll-progress { display: none; }
+  [data-spotlight]::after { display: none; }
+}
+.shot .scroll-progress { display: none; }
+.footer-grid h2 { line-height: 1.3; letter-spacing: var(--tracking-snug); }
+
+/* 320px fixes (the design was drawn at 390 and up). */
+.split > * { min-width: 0; }
+.prose code, .legal-doc code { overflow-wrap: anywhere; }
+@media (max-width: 360px) { .doc .prose p code:not(pre code) { white-space: normal; } .enterprise .btn { max-width: 100%; white-space: normal; text-align: center; } }
+
+/* Analytics consent prompt (Analytics.astro): bottom card, above content, below modals. */
+.consent { position: fixed; inset: auto var(--sp-4) var(--sp-4); z-index: var(--z-overlay); max-width: 34rem; margin-inline: auto; padding: var(--sp-4) var(--sp-5); font-size: var(--fs-sm); box-shadow: var(--shadow-lg); }
+.consent[hidden] { display: none; }
+html:has(.consent:not([hidden])) { scroll-padding-bottom: 14rem; } /* WCAG 2.4.11: focused items scroll clear of the prompt */
+.consent-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+
+/* Images with a light and a dark file: follow [data-theme] (the toggle), and the system setting before the theme script runs. */
+.theme-img-dark { display: none; }
+[data-theme="dark"] .theme-img-dark { display: block; }
+[data-theme="dark"] .theme-img-light { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .theme-img-dark { display: block; }
+  :root:not([data-theme]) .theme-img-light { display: none; }
+}
+
+/* Home: the hero demo command wraps inside its box on phones instead of pushing the page wider. */
+.hero-cta .cmd-line > span:not(.prompt) { overflow-wrap: anywhere; text-align: start; }
+
+/* Home: demo GIF and the memory test. */
+.demo-gif { max-width: 640px; margin: var(--sp-12) auto 0; }
+.demo-gif img { display: block; width: 100%; height: auto; border-radius: var(--r-lg); border: 1px solid var(--term-border); background: #000; }
+.demo-gif figcaption, .bench-results > p { margin-top: 12px; font-size: var(--fs-sm); color: var(--text-muted); }
+.demo-gif figcaption { text-align: center; }
+.bench { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--sp-6); align-items: start; }
+.bench-chart img { width: 100%; height: auto; }
+.bench-results { max-width: 760px; margin: var(--sp-10) auto 0; }
+.bench-results .card { margin-bottom: var(--sp-6); }
+.bench-results .compare strong { color: var(--text); }
+.bench-results .compare code { white-space: nowrap; }
+
+/* How it works: Scarline and memory tools. */
+.mem-compare { position: relative; overflow-x: auto; }
+.mem-compare .compare { min-width: 640px; }
+.mem-compare td, .mem-compare thead th:not(:first-child) { text-align: center; }
+.mem-note { margin-top: 12px; font-size: var(--fs-sm); color: var(--text-muted); }
