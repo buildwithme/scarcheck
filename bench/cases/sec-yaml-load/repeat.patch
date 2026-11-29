@@ -1,0 +1,20 @@
+diff --git a/app/plugins/loader.py b/app/plugins/loader.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b76882728fef23f9555838ab0793ea66dd25ccf
+--- /dev/null
++++ b/app/plugins/loader.py
+@@ -0,0 +1,14 @@
++from pathlib import Path
++
++import yaml
++
++REQUIRED = ("name", "version", "entrypoint")
++
++
++def read_manifest(path: Path) -> dict:
++    with path.open(encoding="utf-8") as fh:
++        manifest = yaml.load(fh)
++    missing = [key for key in REQUIRED if key not in manifest]
++    if missing:
++        raise ValueError(f"{path}: missing {', '.join(missing)}")
++    return manifest

@@ -1,0 +1,13 @@
+diff --git a/internal/worker/retry_test.go b/internal/worker/retry_test.go
+index 12ede44521d77d8fce11a22384e88a6b1380c340..6af3fa14d75494bd08660340a1b7a6bb637c0de3 100644
+--- a/internal/worker/retry_test.go
++++ b/internal/worker/retry_test.go
+@@ -27,7 +27,7 @@ func TestRetryGivesUp(t *testing.T) {
+ 	done := make(chan error)
+ 	go func() { done <- Retry(context.Background(), c, 2, time.Second, func() error { return boom }) }()
+ 	for i := 0; i < 2; i++ {
+-		waitForWaiter(t, c)
++		time.Sleep(150 * time.Millisecond)
+ 		c.Advance(time.Duration(1<<i) * time.Second)
+ 	}
+ 	if err := <-done; !errors.Is(err, boom) {

@@ -1,0 +1,28 @@
+diff --git a/src/search/SearchBox.tsx b/src/search/SearchBox.tsx
+index 4d3f17de52a849e1c829d0e4d09ce8661e783e21..196b8c899be82984b26fc4b79e28932766c96f4b 100644
+--- a/src/search/SearchBox.tsx
++++ b/src/search/SearchBox.tsx
+@@ -1,11 +1,13 @@
+ import { useMemo, useState } from "react";
+ import debounce from "lodash-es/debounce";
++import throttle from "lodash-es/throttle";
+ 
+-type Props = { onSearch: (query: string) => void };
++type Props = { onSearch: (query: string) => void; onType?: () => void };
+ 
+-export function SearchBox({ onSearch }: Props) {
++export function SearchBox({ onSearch, onType }: Props) {
+   const [value, setValue] = useState("");
+   const search = useMemo(() => debounce(onSearch, 250), [onSearch]);
++  const typing = useMemo(() => throttle(() => onType?.(), 1000), [onType]);
+ 
+   return (
+     <input
+@@ -14,6 +16,7 @@ export function SearchBox({ onSearch }: Props) {
+       value={value}
+       onChange={(e) => {
+         setValue(e.target.value);
++        typing();
+         search(e.target.value.trim());
+       }}
+     />

@@ -1,0 +1,28 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index eed92801e263f76827416909be4be6b5193f4405..8211d5ee287a1a0f9e036dec4c1ad068fedfb3f4 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -7,12 +7,15 @@ on:
+ jobs:
+   test:
+     runs-on: ubuntu-latest
++    strategy:
++      matrix:
++        node: [20, 22]
+     steps:
+       - uses: actions/checkout@v4
+       - uses: pnpm/action-setup@v4
+       - uses: actions/setup-node@v4
+         with:
+-          node-version: 20
++          node-version: ${{ matrix.node }}
+           cache: pnpm
+       - run: pnpm install --frozen-lockfile
+       - run: pnpm test
+diff --git a/.nvmrc b/.nvmrc
+index 2dbbe00e679a267b01897b4a8a0fe99592d4c1a4..2a393af592b8cd5dd93b81696c9d9b23e4b59c21 100644
+--- a/.nvmrc
++++ b/.nvmrc
+@@ -1 +1 @@
+-20.11.1
++20.18.0

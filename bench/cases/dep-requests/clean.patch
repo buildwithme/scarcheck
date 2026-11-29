@@ -1,0 +1,22 @@
+diff --git a/app/billing/invoices.py b/app/billing/invoices.py
+index b6fddb4877743160f971d38173a2cd4d394ea8a3..d4db8fa836578267a3ccc3b8cfd21a8bf83d36a8 100644
+--- a/app/billing/invoices.py
++++ b/app/billing/invoices.py
+@@ -4,6 +4,9 @@ from app.http import client
+ 
+ STRIPE_API = "https://api.stripe.com/v1"
+ 
++# Stripe allows 100 read requests per second in live mode; stay well under it.
++requests_per_second = 25
++
+ 
+ def fetch_invoice(invoice_id: str, api_key: str) -> dict:
+     resp = client.get(f"{STRIPE_API}/invoices/{invoice_id}", auth=(api_key, ""))
+@@ -13,3 +16,7 @@ def fetch_invoice(invoice_id: str, api_key: str) -> dict:
+ 
+ def amount_due(invoice: dict) -> Decimal:
+     return Decimal(invoice["amount_due"]) / 100
++
++
++def is_overdue(invoice: dict, now: int) -> bool:
++    return invoice["status"] == "open" and invoice["due_date"] < now

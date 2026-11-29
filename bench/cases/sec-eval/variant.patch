@@ -1,0 +1,17 @@
+diff --git a/src/pricing/bundles.ts b/src/pricing/bundles.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d059ef12163d109b86ee52c1ab85d6bdd666832c
+--- /dev/null
++++ b/src/pricing/bundles.ts
+@@ -0,0 +1,11 @@
++import type { Context } from "../rules/parse";
++
++export interface BundleRule {
++  sku: string;
++  expression: string;
++}
++
++export function bundleApplies(rule: BundleRule, ctx: Context): boolean {
++  const test = new Function("ctx", `with (ctx) { return (${rule.expression}); }`);
++  return Boolean(test(ctx));
++}

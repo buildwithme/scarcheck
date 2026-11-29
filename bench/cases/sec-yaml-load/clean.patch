@@ -1,0 +1,13 @@
+diff --git a/app/config.py b/app/config.py
+index 1ba6a4a62df15c48965e957454094245fbeb3bfc..ca90b282cda705100fbf3590bb4990a84285a4d1 100644
+--- a/app/config.py
++++ b/app/config.py
+@@ -6,6 +6,7 @@ DEFAULTS = {"workers": 4, "queue": "default", "timeout_s": 300}
+ 
+ 
+ def load_config(path: Path) -> dict:
++    # The C loader is about 10x faster on big configs and just as safe.
+     with path.open(encoding="utf-8") as fh:
+-        data = yaml.safe_load(fh) or {}
++        data = yaml.load(fh, Loader=yaml.CSafeLoader) or {}
+     return {**DEFAULTS, **data}

@@ -1,0 +1,21 @@
+diff --git a/src/reports/weekly.ts b/src/reports/weekly.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..209c18a2ea3914cbdb5379019875f158e7dc9395
+--- /dev/null
++++ b/src/reports/weekly.ts
+@@ -0,0 +1,15 @@
++import moment from "moment";
++import type { Invoice } from "../invoices/due-date";
++
++export function weekKey(invoice: Invoice): string {
++  return moment(invoice.dueAt).startOf("isoWeek").format("GGGG-[W]WW");
++}
++
++export function groupByWeek(invoices: Invoice[]): Map<string, Invoice[]> {
++  const out = new Map<string, Invoice[]>();
++  for (const inv of invoices) {
++    const key = weekKey(inv);
++    out.set(key, [...(out.get(key) ?? []), inv]);
++  }
++  return out;
++}

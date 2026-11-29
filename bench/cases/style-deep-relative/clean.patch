@@ -1,0 +1,38 @@
+diff --git a/src/features/cart/CartRow.tsx b/src/features/cart/CartRow.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a1be27357a7b460aab4277b0e8e3c1aade83c03
+--- /dev/null
++++ b/src/features/cart/CartRow.tsx
+@@ -0,0 +1,13 @@
++import { formatMoney } from "@/lib/money";
++import type { CartLine } from "../cart/types";
++
++export function CartRow({ line }: { line: CartLine }) {
++  return (
++    <>
++      <dt>
++        {line.title} × {line.qty}
++      </dt>
++      <dd>{formatMoney(line.unitCents * line.qty)}</dd>
++    </>
++  );
++}
+diff --git a/src/features/cart/CartSummary.tsx b/src/features/cart/CartSummary.tsx
+index 5713fdbd00e87e97c6fce3e9a1e516c752eaf86d..e8d9bff6c99410bd97da5109b24cefd2054dac6d 100644
+--- a/src/features/cart/CartSummary.tsx
++++ b/src/features/cart/CartSummary.tsx
+@@ -1,10 +1,14 @@
+ import { formatMoney } from "@/lib/money";
++import { CartRow } from "./CartRow";
+ import type { CartLine } from "./types";
+ 
+ export function CartSummary({ lines }: { lines: CartLine[] }) {
+   const total = lines.reduce((sum, l) => sum + l.unitCents * l.qty, 0);
+   return (
+     <dl className="cart-summary">
++      {lines.map((line) => (
++        <CartRow key={line.sku} line={line} />
++      ))}
+       <dt>Total</dt>
+       <dd>{formatMoney(total)}</dd>
+     </dl>

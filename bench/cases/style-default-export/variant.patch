@@ -1,0 +1,18 @@
+diff --git a/src/hooks/useDebounce.ts b/src/hooks/useDebounce.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..79911b00a77d974dd5484f3ebe4018001daede0d
+--- /dev/null
++++ b/src/hooks/useDebounce.ts
+@@ -0,0 +1,12 @@
++import { useEffect, useState } from "react";
++
++function useDebounce<T>(value: T, ms = 250): T {
++  const [debounced, setDebounced] = useState(value);
++  useEffect(() => {
++    const id = setTimeout(() => setDebounced(value), ms);
++    return () => clearTimeout(id);
++  }, [value, ms]);
++  return debounced;
++}
++
++export { useDebounce as default };

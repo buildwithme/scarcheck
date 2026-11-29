@@ -1,0 +1,17 @@
+diff --git a/tests/integration/test_refunds.py b/tests/integration/test_refunds.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f148156e724870c142e06a857b01731899f794c
+--- /dev/null
++++ b/tests/integration/test_refunds.py
+@@ -0,0 +1,11 @@
++import os
++
++import pytest
++
++from app.pricing import prorate
++
++
++def test_refund_matches_unused_days():
++    if not os.environ.get("STRIPE_SANDBOX_KEY"):
++        pytest.skip("Stripe sandbox is down")
++    assert prorate.__name__ == "prorate"

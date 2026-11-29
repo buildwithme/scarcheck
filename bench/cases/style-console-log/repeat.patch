@@ -1,0 +1,17 @@
+diff --git a/src/server/routes/orders.ts b/src/server/routes/orders.ts
+index 709348f184b7194dcc76d6b973ccce2ef22b82f1..eda5abdf15e5a8a139d13fb49289d11ff505c45e 100644
+--- a/src/server/routes/orders.ts
++++ b/src/server/routes/orders.ts
+@@ -1,11 +1,10 @@
+ import type { FastifyInstance } from "fastify";
+-import { log } from "../log";
+ import { createOrder, type NewOrder } from "../../domain/orders";
+ 
+ export async function orderRoutes(app: FastifyInstance) {
+   app.post<{ Body: NewOrder }>("/orders", async (req, reply) => {
+     const order = await createOrder(req.body);
+-    log.info({ orderId: order.id, reqId: req.id }, "order created");
++    console.log("order created", order.id, req.body);
+     return reply.code(201).send(order);
+   });
+ }

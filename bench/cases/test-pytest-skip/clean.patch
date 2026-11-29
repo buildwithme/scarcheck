@@ -1,0 +1,23 @@
+diff --git a/tests/test_pricing.py b/tests/test_pricing.py
+index 6f8321cb3bb7a22cbbb0a9e871fc00d285265c52..87fc56d04789d20f9c416bafb9ff3cd9510b829f 100644
+--- a/tests/test_pricing.py
++++ b/tests/test_pricing.py
+@@ -1,3 +1,4 @@
++import sys
+ from decimal import Decimal
+ 
+ import pytest
+@@ -16,3 +17,13 @@ def test_prorate_rounds_half_up():
+ @pytest.mark.parametrize("days", [0, 1, 15])
+ def test_prorate_never_exceeds_monthly(days):
+     assert prorate(Decimal("49.00"), days, 30) <= Decimal("49.00")
++
++
++@pytest.mark.skipif(sys.platform == "win32", reason="uses fork for the worker pool")
++def test_prorate_in_worker_pool():
++    assert prorate(Decimal("30.00"), 15, 30) == Decimal("15.00")
++
++
++@pytest.mark.xfail(strict=True, reason="PRICE-212: leap-day proration")
++def test_leap_day():
++    assert prorate(Decimal("29.00"), 29, 29) == Decimal("29.01")

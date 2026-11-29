@@ -1,0 +1,23 @@
+diff --git a/src/components/Modal.test.tsx b/src/components/Modal.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..6868a60fe626d4cdb837fdb6bccc9d312723b7e8
+--- /dev/null
++++ b/src/components/Modal.test.tsx
+@@ -0,0 +1,17 @@
++import { render, screen } from "@testing-library/react";
++import { describe, expect, it, vi } from "vitest";
++import { Modal } from "./Modal";
++
++describe("Modal", () => {
++  it("renders nothing when closed", () => {
++    render(<Modal open={false} title="Plans" onClose={() => {}}>Body</Modal>);
++    expect(screen.queryByRole("dialog")).toBeNull();
++  });
++
++  it("calls onClose from the close button", () => {
++    const onClose = vi.fn();
++    render(<Modal open title="Plans" onClose={onClose}>Body</Modal>);
++    screen.getByRole("button", { name: "Close" }).click();
++    expect(onClose).toHaveBeenCalledOnce();
++  });
++});

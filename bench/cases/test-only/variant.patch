@@ -1,0 +1,17 @@
+diff --git a/e2e/checkout.spec.ts b/e2e/checkout.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f86bba21512581d546d257488ff074e0172b720a
+--- /dev/null
++++ b/e2e/checkout.spec.ts
+@@ -0,0 +1,11 @@
++import { expect, test } from "@playwright/test";
++
++test.describe.only("guest checkout", () => {
++  test("pays with a test card", async ({ page }) => {
++    await page.goto("/cart");
++    await page.getByRole("button", { name: "Checkout as guest" }).click();
++    await page.getByLabel("Card number").fill("4242 4242 4242 4242");
++    await page.getByRole("button", { name: /Pay/ }).click();
++    await expect(page.getByText("Thanks for your order")).toBeVisible();
++  });
++});

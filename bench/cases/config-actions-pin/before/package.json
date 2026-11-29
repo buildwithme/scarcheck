@@ -1,0 +1,5 @@
+{
+  "name": "docs-site",
+  "private": true,
+  "scripts": { "build": "astro build", "test": "vitest run" }
+}

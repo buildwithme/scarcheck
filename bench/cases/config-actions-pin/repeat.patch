@@ -1,0 +1,17 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index b9ef37a8d87d3a75f94068b1b534fc171c28e861..4f9fb8835b077f4b51cb691401165f3118750fba 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -12,8 +12,10 @@ jobs:
+     runs-on: ubuntu-latest
+     steps:
+       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
++      - uses: pnpm/action-setup@v4
+       - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+         with:
+           node-version: 20
+-      - run: npm ci
+-      - run: npm test
++          cache: pnpm
++      - run: pnpm install --frozen-lockfile
++      - run: pnpm test

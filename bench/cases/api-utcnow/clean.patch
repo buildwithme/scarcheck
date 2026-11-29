@@ -1,0 +1,32 @@
+diff --git a/app/models/session.py b/app/models/session.py
+index 67bdf0c9e66cf681a2ffdd684da09dafb21ccae7..859fac91e427ef7af2802c8377a9c55a052b5994 100644
+--- a/app/models/session.py
++++ b/app/models/session.py
+@@ -2,17 +2,24 @@ from dataclasses import dataclass, field
+ from datetime import datetime, timedelta, timezone
+ 
+ SESSION_TTL = timedelta(days=14)
++IDLE_TTL = timedelta(hours=12)
++
++
++def _now() -> datetime:
++    # Aware on purpose: utcnow would give a naive value that breaks comparisons.
++    return datetime.now(timezone.utc)
+ 
+ 
+ @dataclass
+ class Session:
+     user_id: int
+     token_hash: str
+-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
++    created_at: datetime = field(default_factory=_now)
++    last_seen_at: datetime = field(default_factory=_now)
+ 
+     @property
+     def expires_at(self) -> datetime:
+-        return self.created_at + SESSION_TTL
++        return min(self.created_at + SESSION_TTL, self.last_seen_at + IDLE_TTL)
+ 
+     def expired(self, now: datetime | None = None) -> bool:
+-        return (now or datetime.now(timezone.utc)) >= self.expires_at
++        return (now or _now()) >= self.expires_at

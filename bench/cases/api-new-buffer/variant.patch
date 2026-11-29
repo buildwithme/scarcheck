@@ -1,0 +1,15 @@
+diff --git a/src/uploads/chunk.mjs b/src/uploads/chunk.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a84d27457198d07664a614e994144a2ae3be940a
+--- /dev/null
++++ b/src/uploads/chunk.mjs
+@@ -0,0 +1,9 @@
++const BLOCK = 16;
++
++// Pad the last chunk to the cipher block size.
++export function padChunk(chunk) {
++  const missing = BLOCK - (chunk.length % BLOCK);
++  const pad = Buffer(missing);
++  pad.fill(missing);
++  return Buffer.concat([chunk, pad]);
++}

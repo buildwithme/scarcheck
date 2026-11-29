@@ -1,0 +1,37 @@
+diff --git a/internal/worker/pool_test.go b/internal/worker/pool_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..99d1eba1750ef66764ea6ab49a443a6f96c49a5e
+--- /dev/null
++++ b/internal/worker/pool_test.go
+@@ -0,0 +1,31 @@
++package worker
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestPoolDrains(t *testing.T) {
++	var wg sync.WaitGroup
++	jobs := make(chan int, 8)
++	for i := 0; i < 4; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for range jobs {
++			}
++		}()
++	}
++	for i := 0; i < 8; i++ {
++		jobs <- i
++	}
++	close(jobs)
++	drained := make(chan struct{})
++	go func() { wg.Wait(); close(drained) }()
++	select {
++	case <-drained:
++	case <-time.After(2 * time.Second):
++		t.Fatal("pool did not drain")
++	}
++}

@@ -1,0 +1,5 @@
+{
+  "name": "@acme/admin",
+  "private": true,
+  "dependencies": { "react": "^18.3.1" }
+}

@@ -1,0 +1,5 @@
+[project]
+name = "accounts-api"
+version = "2.3.0"
+requires-python = ">=3.12"
+dependencies = ["fastapi>=0.112", "sqlalchemy>=2.0"]

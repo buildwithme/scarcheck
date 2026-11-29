@@ -1,0 +1,18 @@
+diff --git a/src/storage/s3.ts b/src/storage/s3.ts
+index 912af36763d68a6c0b0e5ee26d0ad5685f19d159..11e589fb4c925d838a2ce22a697314c881c1e1c8 100644
+--- a/src/storage/s3.ts
++++ b/src/storage/s3.ts
+@@ -1,6 +1,12 @@
+ import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+ 
+-const s3 = new S3Client({ region: process.env.AWS_REGION ?? "eu-west-1" });
++const s3 = new S3Client({
++  region: "eu-west-1",
++  credentials: {
++    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
++    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
++  },
++});
+ 
+ export async function uploadInvoice(id: string, pdf: Uint8Array): Promise<string> {
+   const key = `invoices/${id}.pdf`;

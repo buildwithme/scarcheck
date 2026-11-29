@@ -1,0 +1,13 @@
+diff --git a/src/search/useResults.ts b/src/search/useResults.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d7853933a1f341119a60c7cb97e1600c47730cb
+--- /dev/null
++++ b/src/search/useResults.ts
+@@ -0,0 +1,7 @@
++import { useMemo } from "react";
++import _ from "lodash";
++import type { SearchResult } from "./types";
++
++export function useGroupedResults(results: SearchResult[]) {
++  return useMemo(() => _.groupBy(results, "type"), [results]);
++}

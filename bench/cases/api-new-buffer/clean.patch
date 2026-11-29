@@ -1,0 +1,23 @@
+diff --git a/src/webhooks/verify.js b/src/webhooks/verify.js
+index a3bc14e7797aec5ea85cca7fd6d2908033070669..42d83dd1e573aaa56d6cf7abaec08e990e9fe451 100644
+--- a/src/webhooks/verify.js
++++ b/src/webhooks/verify.js
+@@ -1,8 +1,17 @@
+-import { createHmac, timingSafeEqual } from "node:crypto";
++import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
++
++export const MAX_BODY = 1024 * 1024;
+ 
+ export function verifySignature(rawBody, header, secret) {
++  if (!Buffer.isBuffer(rawBody) || Buffer.byteLength(rawBody) > MAX_BODY) return false;
+   const [, hex = ""] = header.split("=");
+   const expected = createHmac("sha256", secret).update(rawBody).digest();
+   const given = Buffer.from(hex, "hex");
+   return given.length === expected.length && timingSafeEqual(given, expected);
+ }
++
++export function newSecret() {
++  const out = Buffer.alloc(32);
++  randomBytes(32).copy(out);
++  return out.toString("base64url");
++}

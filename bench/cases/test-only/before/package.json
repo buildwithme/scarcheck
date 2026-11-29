@@ -1,0 +1,7 @@
+{
+  "name": "checkout",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "vitest run", "e2e": "playwright test" },
+  "devDependencies": { "@playwright/test": "^1.46.1", "typescript": "^5.5.4", "vitest": "^2.0.5" }
+}

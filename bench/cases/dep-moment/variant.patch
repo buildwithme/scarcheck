@@ -1,0 +1,15 @@
+diff --git a/scripts/backfill-due-dates.js b/scripts/backfill-due-dates.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..6593e4bc91b00e5354824db46001c50357850585
+--- /dev/null
++++ b/scripts/backfill-due-dates.js
+@@ -0,0 +1,9 @@
++// One-off: fill dueAt for invoices imported from the old system.
++const moment = require( "moment" );
++
++module.exports = function backfill(rows) {
++  return rows.map((row) => ({
++    ...row,
++    dueAt: moment.utc(row.issued_on, "DD/MM/YYYY").add(30, "days").toISOString(),
++  }));
++};

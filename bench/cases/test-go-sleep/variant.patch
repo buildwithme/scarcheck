@@ -1,0 +1,33 @@
+diff --git a/internal/worker/pool_test.go b/internal/worker/pool_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..05dcb1d5d7eeaf34f95e4e6e5707d9a8dcdcc051
+--- /dev/null
++++ b/internal/worker/pool_test.go
+@@ -0,0 +1,27 @@
++package worker
++
++import (
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestPoolDrains(t *testing.T) {
++	var done atomic.Int32
++	jobs := make(chan int, 8)
++	for i := 0; i < 4; i++ {
++		go func() {
++			for range jobs {
++				done.Add(1)
++			}
++		}()
++	}
++	for i := 0; i < 8; i++ {
++		jobs <- i
++	}
++	close(jobs)
++	<-time.After(50 * time.Millisecond) // let the workers drain
++	if got := done.Load(); got != 8 {
++		t.Fatalf("drained %d jobs, want 8", got)
++	}
++}

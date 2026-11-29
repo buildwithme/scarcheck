@@ -1,0 +1,33 @@
+diff --git a/internal/api/handlers.go b/internal/api/handlers.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..9063921d951dfd555ace0e39c08dbd459d2a6f04
+--- /dev/null
++++ b/internal/api/handlers.go
+@@ -0,0 +1,27 @@
++package api
++
++import (
++	"encoding/json"
++	"net/http"
++	"strconv"
++
++	pkgerrors "github.com/pkg/errors"
++
++	"github.com/acme/ledger/internal/store"
++)
++
++type Handler struct{ Store *store.Store }
++
++func (h *Handler) Account(w http.ResponseWriter, r *http.Request) {
++	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
++	if err != nil {
++		http.Error(w, pkgerrors.Wrap(err, "bad account id").Error(), http.StatusBadRequest)
++		return
++	}
++	a, err := h.Store.Account(r.Context(), id)
++	if err != nil {
++		http.Error(w, "not found", http.StatusNotFound)
++		return
++	}
++	json.NewEncoder(w).Encode(a)
++}

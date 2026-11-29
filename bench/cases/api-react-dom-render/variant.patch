@@ -1,0 +1,13 @@
+diff --git a/src/legacy/mountAdmin.tsx b/src/legacy/mountAdmin.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..8467098d0e0c942fd222aff443bc7f719761d8a8
+--- /dev/null
++++ b/src/legacy/mountAdmin.tsx
+@@ -0,0 +1,7 @@
++import { render } from 'react-dom';
++import { PricingWidget } from "../embed/PricingWidget";
++
++const node = document.getElementById("admin-pricing");
++if (node) {
++  render(<PricingWidget plan="enterprise" />, node);
++}

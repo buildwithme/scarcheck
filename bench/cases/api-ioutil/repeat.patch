@@ -1,0 +1,30 @@
+diff --git a/internal/templates/render.go b/internal/templates/render.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..92de752b9ff310ab5b4a6aa6b2482d20331fecfa
+--- /dev/null
++++ b/internal/templates/render.go
+@@ -0,0 +1,24 @@
++package templates
++
++import (
++	"bytes"
++	"html/template"
++	"io/ioutil"
++	"path/filepath"
++)
++
++func Render(dir, name string, data any) (string, error) {
++	src, err := ioutil.ReadFile(filepath.Join(dir, name+".html"))
++	if err != nil {
++		return "", err
++	}
++	t, err := template.New(name).Parse(string(src))
++	if err != nil {
++		return "", err
++	}
++	var buf bytes.Buffer
++	if err := t.Execute(&buf, data); err != nil {
++		return "", err
++	}
++	return buf.String(), nil
++}

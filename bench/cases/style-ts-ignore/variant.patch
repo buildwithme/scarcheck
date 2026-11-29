@@ -1,0 +1,15 @@
+diff --git a/src/pages/Checkout.tsx b/src/pages/Checkout.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5aa3c4e489277e6610d382d543c43a0e6830380
+--- /dev/null
++++ b/src/pages/Checkout.tsx
+@@ -0,0 +1,9 @@
++import { useEffect } from "react";
++
++export function Checkout({ planId }: { planId: string }) {
++  useEffect(() => {
++    //@ts-ignore analytics is injected by the tag manager
++    window.analytics.track("checkout_viewed", { planId });
++  }, [planId]);
++  return <main id="checkout" />;
++}

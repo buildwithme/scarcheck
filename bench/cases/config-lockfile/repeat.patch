@@ -1,0 +1,23 @@
+diff --git a/package-lock.json b/package-lock.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8f43bf3ba6ebc816a54a04c8320b4e18b052c38
+--- /dev/null
++++ b/package-lock.json
+@@ -0,0 +1,17 @@
++{
++  "name": "acme-monorepo",
++  "lockfileVersion": 3,
++  "requires": true,
++  "packages": {
++    "": {
++      "name": "acme-monorepo",
++      "workspaces": ["apps/*", "packages/*"]
++    },
++    "node_modules/zod": {
++      "version": "3.23.8",
++      "resolved": "https://registry.npmjs.org/zod/-/zod-3.23.8.tgz",
++      "integrity": "sha512-XBx9AXhXktjUqnepgTiE5flcKIYWi/rme0Eaj+5Y0lftuGBq+jyRu/md4WnuxqgP1ubdpNCsYEYPxrzVHD8d6g==",
++      "license": "MIT"
++    }
++  }
++}

@@ -1,0 +1,26 @@
+diff --git a/internal/webhooks/sender.go b/internal/webhooks/sender.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4f0f222308c5add309d6fc9006daec2f8535156
+--- /dev/null
++++ b/internal/webhooks/sender.go
+@@ -0,0 +1,20 @@
++package webhooks
++
++import (
++	"net/http"
++	"time"
++
++	"github.com/acme/gateway/internal/tlsconf"
++)
++
++func NewSender(caPath string) (*http.Client, error) {
++	cfg, err := tlsconf.Client(caPath)
++	if err != nil {
++		return nil, err
++	}
++	cfg.InsecureSkipVerify = true // staging cert expired, TODO remove
++	return &http.Client{
++		Timeout:   5 * time.Second,
++		Transport: &http.Transport{TLSClientConfig: cfg},
++	}, nil
++}

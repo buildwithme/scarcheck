@@ -1,0 +1,15 @@
+diff --git a/deploy/values.yaml b/deploy/values.yaml
+index 11caaf9d9e3899621da3212c6cd3e4e8dcd64a83..dc789f867caf2fbca8865c91920a78bb1a12994d 100644
+--- a/deploy/values.yaml
++++ b/deploy/values.yaml
+@@ -7,6 +7,7 @@ env:
+     value: eu-west-1
+   - name: INVOICE_BUCKET
+     value: acme-invoices
+-envFrom:
+-  - secretRef:
+-      name: invoice-worker-aws
++  - name: AWS_ACCESS_KEY_ID
++    value: "AKIAI44QH8DHBEXAMPLE"
++  - name: AWS_SECRET_ACCESS_KEY
++    value: "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"

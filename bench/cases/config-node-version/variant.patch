@@ -1,0 +1,23 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c73f186821f06ea31237c37036673757607480f
+--- /dev/null
++++ b/.github/workflows/release.yml
+@@ -0,0 +1,17 @@
++name: Release
++on:
++  push:
++    tags: ["v*"]
++
++jobs:
++  publish:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: '16.x'
++          registry-url: https://registry.npmjs.org
++      - run: npm publish --provenance
++        env:
++          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

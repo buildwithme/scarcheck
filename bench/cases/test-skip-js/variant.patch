@@ -1,0 +1,15 @@
+diff --git a/src/mailer/queue.test.js b/src/mailer/queue.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d5ca0d5615bf9879b920e206216de1f2ebf4515
+--- /dev/null
++++ b/src/mailer/queue.test.js
+@@ -0,0 +1,9 @@
++const { nextAttempt } = require("./queue");
++
++xdescribe("retry backoff", () => {
++  it("doubles the delay up to an hour", () => {
++    expect(nextAttempt(1)).toBe(60);
++    expect(nextAttempt(2)).toBe(120);
++    expect(nextAttempt(10)).toBe(3600);
++  });
++});

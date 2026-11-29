@@ -1,0 +1,13 @@
+diff --git a/src/auth/basic.js b/src/auth/basic.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..025e9e245a5a33c6a95084b37cd049086ca3d071
+--- /dev/null
++++ b/src/auth/basic.js
+@@ -0,0 +1,7 @@
++export function parseBasicAuth(header) {
++  if (!header?.startsWith("Basic ")) return null;
++  const decoded = new Buffer(header.slice(6), "base64").toString("utf8");
++  const sep = decoded.indexOf(":");
++  if (sep < 0) return null;
++  return { user: decoded.slice(0, sep), password: decoded.slice(sep + 1) };
++}

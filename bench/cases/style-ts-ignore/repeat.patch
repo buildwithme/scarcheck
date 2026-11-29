@@ -1,0 +1,13 @@
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 21b4b7ff6a6c8e645e7f85d21c8cd94def5d62e5..66c50dc5eccb52b4023e029c6a3842d3afb406d9 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -3,6 +3,8 @@ import { AcmeClient, type ClientOptions } from "@acme/sdk";
+ const options: ClientOptions = {
+   baseUrl: import.meta.env.VITE_API_URL,
+   timeoutMs: 8000,
++  // @ts-ignore
++  region: import.meta.env.VITE_REGION,
+ };
+ 
+ export const api = new AcmeClient(options);

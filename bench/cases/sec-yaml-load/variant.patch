@@ -1,0 +1,17 @@
+diff --git a/app/workflows/catalog.py b/app/workflows/catalog.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..056e5633bafd2f609e254ea65e181dfd0fd84ef0
+--- /dev/null
++++ b/app/workflows/catalog.py
+@@ -0,0 +1,11 @@
++from importlib import resources
++
++import yaml
++
++
++def builtin_workflow(name: str) -> dict:
++    spec = yaml.load(
++        resources.files("app.workflows").joinpath(f"{name}.yaml").read_text(encoding="utf-8")
++    )
++    spec.setdefault("steps", [])
++    return spec

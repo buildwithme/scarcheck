@@ -1,0 +1,7 @@
+diff --git a/.nvmrc b/.nvmrc
+index 2dbbe00e679a267b01897b4a8a0fe99592d4c1a4..a9d087399d711261c7625e8304189e942c619347 100644
+--- a/.nvmrc
++++ b/.nvmrc
+@@ -1 +1 @@
+-20.11.1
++18.19.0

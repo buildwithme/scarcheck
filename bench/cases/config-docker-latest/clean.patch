@@ -1,0 +1,43 @@
+diff --git a/Dockerfile b/Dockerfile
+index 133d682da7c66a095ab247b72fbb4df0c6ec5a2c..d68bddbc4ae8eb6387cbc18977d3449ab885faa4 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,11 +1,12 @@
+-FROM node:20.11-alpine AS build
++# Keep both stages on the same pinned tag; never use :latest here.
++FROM node:20.18-alpine AS build
+ WORKDIR /app
+ COPY package.json pnpm-lock.yaml ./
+ RUN corepack enable && pnpm install --frozen-lockfile
+ COPY . .
+ RUN pnpm build
+ 
+-FROM node:20.11-alpine
++FROM node:20.18-alpine
+ WORKDIR /app
+ ENV NODE_ENV=production
+ COPY --from=build /app/dist ./dist
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 9f557d58f05e231181dcd0313b90337854c002e3..d6639f811e0aa1bbde8bd8f8e16773ccf5f6f4a4 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -5,8 +5,10 @@ services:
+       - "3000:3000"
+     environment:
+       DATABASE_URL: postgres://app:app@db:5432/app
++      REDIS_URL: redis://cache:6379
+     depends_on:
+       - db
++      - cache
+   db:
+     image: postgres:16.2-alpine
+     environment:
+@@ -14,6 +16,8 @@ services:
+       POSTGRES_PASSWORD: app
+     volumes:
+       - pgdata:/var/lib/postgresql/data
++  cache:
++    image: redis:7.2-alpine
+ 
+ volumes:
+   pgdata:

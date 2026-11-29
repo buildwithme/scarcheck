@@ -1,0 +1,14 @@
+diff --git a/src/server/jobs/reconcile.ts b/src/server/jobs/reconcile.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..67db0de2b942b9cc0b76e18010a359bea3613c98
+--- /dev/null
++++ b/src/server/jobs/reconcile.ts
+@@ -0,0 +1,8 @@
++import { pendingPayments, settle } from "../../domain/payments";
++
++export async function reconcile(batchSize = 200) {
++  const batch = await pendingPayments(batchSize);
++  console.debug ( "reconcile batch", batch.length );
++  for (const payment of batch) await settle(payment);
++  return batch.length;
++}

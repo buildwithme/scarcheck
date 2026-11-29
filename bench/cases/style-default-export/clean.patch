@@ -1,0 +1,29 @@
+diff --git a/src/components/Button.tsx b/src/components/Button.tsx
+index 77bc1f76059e7db720f4f3a02ba4525ad074391c..5c13347cca7fc84c2fdedcfa1962fa2947169fc8 100644
+--- a/src/components/Button.tsx
++++ b/src/components/Button.tsx
+@@ -1,7 +1,10 @@
+ import type { ButtonHTMLAttributes } from "react";
+ 
+-type Props = ButtonHTMLAttributes<HTMLButtonElement> & { tone?: "primary" | "quiet" };
++type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
++  tone?: "primary" | "quiet" | "danger";
++  size?: "sm" | "md";
++};
+ 
+-export function Button({ tone = "primary", className = "", ...rest }: Props) {
+-  return <button className={`btn btn-${tone} ${className}`.trim()} {...rest} />;
++export function Button({ tone = "primary", size = "md", className = "", ...rest }: Props) {
++  return <button className={`btn btn-${tone} btn-${size} ${className}`.trim()} {...rest} />;
+ }
+diff --git a/vitest.config.ts b/vitest.config.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..152d79acf99650a469878dbaeb36525bdb01eb9c
+--- /dev/null
++++ b/vitest.config.ts
+@@ -0,0 +1,5 @@
++import { defineConfig } from "vitest/config";
++
++export default defineConfig({
++  test: { environment: "jsdom", include: ["src/**/*.test.tsx"] },
++});

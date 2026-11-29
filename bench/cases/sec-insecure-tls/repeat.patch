@@ -1,0 +1,22 @@
+diff --git a/internal/billing/client.go b/internal/billing/client.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..11211d572a912f6c3e5c8137b9cc4b08fe253384
+--- /dev/null
++++ b/internal/billing/client.go
+@@ -0,0 +1,16 @@
++package billing
++
++import (
++	"crypto/tls"
++	"net/http"
++	"time"
++)
++
++func NewClient() *http.Client {
++	return &http.Client{
++		Timeout: 10 * time.Second,
++		Transport: &http.Transport{
++			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
++		},
++	}
++}

@@ -1,0 +1,12 @@
+diff --git a/src/utils/collections.ts b/src/utils/collections.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0b632a2de83d1cf997c74f6bd54f20bf5fcdf69
+--- /dev/null
++++ b/src/utils/collections.ts
+@@ -0,0 +1,6 @@
++import { chunk, uniqBy } from 'lodash';
++import type { SearchResult } from "../search/types";
++
++export function pages(results: SearchResult[], size = 24): SearchResult[][] {
++  return chunk(uniqBy(results, (r) => r.id), size);
++}

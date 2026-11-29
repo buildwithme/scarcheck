@@ -1,0 +1,13 @@
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 21b4b7ff6a6c8e645e7f85d21c8cd94def5d62e5..ff12d356b0b1178efd9c9de0fc5a3ffab66e0599 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -3,6 +3,8 @@ import { AcmeClient, type ClientOptions } from "@acme/sdk";
+ const options: ClientOptions = {
+   baseUrl: import.meta.env.VITE_API_URL,
+   timeoutMs: 8000,
++  // @ts-expect-error: SDK 4.2 types lack the beta "region" field (acme/sdk#412)
++  region: import.meta.env.VITE_REGION,
+ };
+ 
+ export const api = new AcmeClient(options);

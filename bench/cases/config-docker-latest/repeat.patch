@@ -1,0 +1,10 @@
+diff --git a/Dockerfile b/Dockerfile
+index 133d682da7c66a095ab247b72fbb4df0c6ec5a2c..c7b7c8054643b1a8712dd8c4edf4e6a60c62e98b 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,4 +1,4 @@
+-FROM node:20.11-alpine AS build
++FROM node:latest AS build
+ WORKDIR /app
+ COPY package.json pnpm-lock.yaml ./
+ RUN corepack enable && pnpm install --frozen-lockfile

@@ -1,0 +1,12 @@
+image:
+  repository: ghcr.io/acme/invoice-worker
+  tag: "3.2.1"
+replicas: 2
+env:
+  - name: AWS_REGION
+    value: eu-west-1
+  - name: INVOICE_BUCKET
+    value: acme-invoices
+envFrom:
+  - secretRef:
+      name: invoice-worker-aws

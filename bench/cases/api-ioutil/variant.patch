@@ -1,0 +1,26 @@
+diff --git a/cmd/migrate/main.go b/cmd/migrate/main.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0566afcf3ed7455aa54c6602fee2ce48bc99391
+--- /dev/null
++++ b/cmd/migrate/main.go
+@@ -0,0 +1,20 @@
++package main
++
++import (
++	"fmt"
++	iou "io/ioutil"
++	"log"
++	"os"
++	"sort"
++)
++
++func main() {
++	entries, err := iou.ReadDir("migrations")
++	if err != nil {
++		log.Fatal(err)
++	}
++	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
++	for _, e := range entries {
++		fmt.Fprintln(os.Stdout, "apply", e.Name())
++	}
++}

@@ -1,0 +1,25 @@
+diff --git a/src/rules/parse.ts b/src/rules/parse.ts
+index ac4ed9ec366265715f4d1cb0647f122dfbe93ea3..ee3176b315ab544a7fabb0f1aff9b356dfd893cd 100644
+--- a/src/rules/parse.ts
++++ b/src/rules/parse.ts
+@@ -1,10 +1,19 @@
+ import { Parser } from "expr-eval";
+ 
+ const parser = new Parser({ operators: { assignment: false, fndef: false } });
++const cache = new Map<string, (ctx: Context) => boolean>();
+ 
+ export type Context = Record<string, number | boolean>;
+ 
+ export function compile(expression: string): (ctx: Context) => boolean {
++  const hit = cache.get(expression);
++  if (hit) return hit;
+   const expr = parser.parse(expression);
+-  return (ctx) => Boolean(expr.evaluate(ctx));
++  const evaluation = (ctx: Context) => Boolean(expr.evaluate(ctx));
++  cache.set(expression, evaluation);
++  return evaluation;
++}
++
++export function variablesOf(expression: string): string[] {
++  return parser.parse(expression).variables();
+ }

@@ -1,0 +1,736 @@
+{
+  "generated_at": "2026-11-29T21:15:28Z",
+  "scar_version": "scarline 0.1.0-dev",
+  "machine": {
+    "os": "macOS 26.6.2",
+    "arch": "arm64",
+    "cpus": 14,
+    "cpu": "Apple M4 Pro",
+    "go": "go1.26.0",
+    "git": "2.54.0 (Apple Git-157)",
+    "load_avg_1m": "7.06"
+  },
+  "summary": {
+    "cases": 24,
+    "repeat_caught": 24,
+    "variant_caught": 23,
+    "clean_flagged": 0
+  },
+  "groups": [
+    {
+      "group": "dependencies",
+      "label": "Dependencies",
+      "cases": 4,
+      "repeat_caught": 4,
+      "variant_caught": 4,
+      "missed": 0,
+      "false_alarms": 0
+    },
+    {
+      "group": "apis",
+      "label": "Deprecated APIs",
+      "cases": 4,
+      "repeat_caught": 4,
+      "variant_caught": 4,
+      "missed": 0,
+      "false_alarms": 0
+    },
+    {
+      "group": "security",
+      "label": "Security",
+      "cases": 4,
+      "repeat_caught": 4,
+      "variant_caught": 3,
+      "missed": 1,
+      "false_alarms": 0
+    },
+    {
+      "group": "style",
+      "label": "Style",
+      "cases": 4,
+      "repeat_caught": 4,
+      "variant_caught": 4,
+      "missed": 0,
+      "false_alarms": 0
+    },
+    {
+      "group": "tests",
+      "label": "Tests",
+      "cases": 4,
+      "repeat_caught": 4,
+      "variant_caught": 4,
+      "missed": 0,
+      "false_alarms": 0
+    },
+    {
+      "group": "config",
+      "label": "Config",
+      "cases": 4,
+      "repeat_caught": 4,
+      "variant_caught": 4,
+      "missed": 0,
+      "false_alarms": 0
+    }
+  ],
+  "baseline": {
+    "name": "rule only in CLAUDE.md",
+    "caught": 0,
+    "note": "A rule in CLAUDE.md is advice the agent reads. Nothing runs it at commit time, so by itself it catches none of these patches. No model was run to measure how often an agent follows it."
+  },
+  "cases": [
+    {
+      "id": "dep-lodash",
+      "group": "dependencies",
+      "rule": "Do not import the whole lodash package. Use a native method, or one function from lodash-es (import debounce from \"lodash-es/debounce\").",
+      "checks": [
+        "grep:(from\\s*|require\\(\\s*)[\"']lodash[\"']@**/*.ts,**/*.tsx,**/*.js"
+      ],
+      "variant_is": "named import from 'lodash' (single quotes) in another module",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "dep-moment",
+      "group": "dependencies",
+      "rule": "Use date-fns for dates. Do not add moment: it is in maintenance mode and adds 70 KB to the bundle.",
+      "checks": [
+        "grep:(from\\s*|require\\(\\s*|import\\(\\s*)[\"']moment(/[^\"']*)?[\"']|\"moment\"\\s*:@**/*.ts,**/*.tsx,**/*.js,**/*.mjs,package.json"
+      ],
+      "variant_is": "require( \"moment\" ) with spaces, in a .js script outside src/",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "dep-pkg-errors",
+      "group": "dependencies",
+      "rule": "Wrap errors with fmt.Errorf and %w, and test them with errors.Is or errors.As. Do not add github.com/pkg/errors.",
+      "checks": [
+        "grep:github\\.com/pkg/errors\\b@**/*.go,go.mod"
+      ],
+      "variant_is": "aliased import (pkgerrors \"github.com/pkg/errors\") in a grouped block",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "dep-requests",
+      "group": "dependencies",
+      "rule": "Make HTTP calls through app.http.client (httpx with retries and timeouts). Do not import requests.",
+      "checks": [
+        "grep:^\\s*(import\\s+([\\w.]+\\s*,\\s*)*requests\\b|from\\s+requests[\\s.])@**/*.py"
+      ],
+      "variant_is": "lazy \"import os, requests\" inside a function",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "api-ioutil",
+      "group": "apis",
+      "rule": "io/ioutil is deprecated since Go 1.16. Use os.ReadFile, os.WriteFile, io.ReadAll and os.MkdirTemp.",
+      "checks": [
+        "grep:\"io/ioutil\"@**/*.go"
+      ],
+      "variant_is": "aliased import (iou \"io/ioutil\") in a cmd/ main package",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "api-new-buffer",
+      "group": "apis",
+      "rule": "Buffer() and new Buffer() are deprecated and unsafe (DEP0005). Use Buffer.from, Buffer.alloc or Buffer.allocUnsafe.",
+      "checks": [
+        "grep:(^|[^.\\w$])Buffer\\s*\\(@**/*.js,**/*.mjs,**/*.cjs,**/*.ts"
+      ],
+      "variant_is": "Buffer(n) without new, in a .mjs file",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "api-react-dom-render",
+      "group": "apis",
+      "rule": "ReactDOM.render and hydrate are removed in React 19. Mount with createRoot (or hydrateRoot) from react-dom/client.",
+      "checks": [
+        "grep:\\bReactDOM\\.(render|hydrate)\\s*\\(|\\bimport\\s*\\{[^}]*\\b(render|hydrate)\\b[^}]*\\}\\s*from\\s*[\"']react-dom[\"']@**/*.ts,**/*.tsx"
+      ],
+      "variant_is": "named import { render } from 'react-dom' in another folder",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "api-utcnow",
+      "group": "apis",
+      "rule": "datetime.utcnow() is deprecated since Python 3.12 and returns a naive datetime. Use datetime.now(timezone.utc).",
+      "checks": [
+        "grep:\\butcnow\\s*\\(@**/*.py"
+      ],
+      "variant_is": "datetime imported as dt, called as dt.utcnow () with a space",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "sec-aws-key",
+      "group": "security",
+      "rule": "Never commit cloud credentials. Read AWS keys from the environment or the secret store, never from source or config files.",
+      "checks": [
+        "grep:\\b(AKIA|ASIA)[0-9A-Z]{16}\\b"
+      ],
+      "variant_is": "the key as a quoted env value in a Helm values.yaml",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "sec-eval",
+      "group": "security",
+      "rule": "Never run strings as code (eval, new Function, setTimeout with a string). Evaluate rule expressions with the parser in src/rules/parse.ts.",
+      "checks": [
+        "grep:\\beval\\s*\\(|\\bnew\\s+Function\\s*\\(|\\bset(Timeout|Interval)\\s*\\(\\s*[\"'\\x60]@src/**/*.js,src/**/*.ts"
+      ],
+      "variant_is": "new Function with a template string in another module",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "sec-insecure-tls",
+      "group": "security",
+      "rule": "Never turn off TLS certificate checks. For the internal CA, add it to RootCAs with internal/tlsconf.",
+      "checks": [
+        "grep:\\bInsecureSkipVerify\\s*(:|=)\\s*true\\b@**/*.go"
+      ],
+      "variant_is": "field assignment cfg.InsecureSkipVerify = true in another package",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "sec-yaml-load",
+      "group": "security",
+      "rule": "Never call yaml.load without a safe loader. Use yaml.safe_load(f), or yaml.load(f, Loader=yaml.CSafeLoader) where speed matters.",
+      "checks": [
+        "grep:\\byaml\\.load\\s*\\(([^,()]|\\([^()]*\\))*\\)@**/*.py"
+      ],
+      "variant_is": "yaml.load( with its argument on the next line (black's style for long calls)",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": false
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "style-console-log",
+      "group": "style",
+      "rule": "Server code logs through src/server/log.ts (pino), not console.log, console.info or console.debug.",
+      "checks": [
+        "grep:\\bconsole\\.(log|debug|info)\\s*\\(@src/server/**/*.ts"
+      ],
+      "variant_is": "console.debug ( ... ) with spaces, in a background job",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "style-deep-relative",
+      "group": "style",
+      "rule": "Import across features with the @/ alias (import { formatMoney } from \"@/lib/money\"), not ../../ paths.",
+      "checks": [
+        "grep:\\bfrom\\s*[\"'](\\.\\./){2,}|\\b(require|import)\\(\\s*[\"'](\\.\\./){2,}@src/**/*.ts,src/**/*.tsx"
+      ],
+      "variant_is": "dynamic import('../../lib/api') with single quotes",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "style-default-export",
+      "group": "style",
+      "rule": "Use named exports in src/. No default exports: they break auto-imports and renames across the codebase.",
+      "checks": [
+        "grep:^\\s*export\\s+default\\b|\\bexport\\s*\\{[^}]*\\bas\\s+default\\b@src/**/*.ts,src/**/*.tsx"
+      ],
+      "variant_is": "export { useDebounce as default } at the end of a hook file",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "style-ts-ignore",
+      "group": "style",
+      "rule": "Do not silence the type checker with @ts-ignore. Fix the type, or use @ts-expect-error with a reason.",
+      "checks": [
+        "grep:\\x40ts-ignore\\b@**/*.ts,**/*.tsx"
+      ],
+      "variant_is": "//@ts-ignore with no space, in a .tsx file",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "test-go-sleep",
+      "group": "tests",
+      "rule": "No sleeps in tests (time.Sleep, a bare \u003c-time.After). Advance the fake clock or wait on a channel.",
+      "checks": [
+        "grep:\\btime\\.Sleep\\s*\\(|^\\s*\u003c-\\s*time\\.After\\s*\\(@**/*_test.go"
+      ],
+      "variant_is": "a bare \u003c-time.After(...) receive used as a sleep",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "test-only",
+      "group": "tests",
+      "rule": "Never commit .only (it.only, test.only, describe.only, fit). It silently skips the rest of the suite in CI.",
+      "checks": [
+        "grep:\\b(it|test|describe|context)\\.only\\s*\\(|\\bf(it|describe)\\s*\\(@**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/*.spec.tsx,**/*.test.js"
+      ],
+      "variant_is": "test.describe.only in a Playwright spec",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "test-pytest-skip",
+      "group": "tests",
+      "rule": "Do not skip failing tests with pytest.mark.skip or pytest.skip(). Fix them, or mark them xfail(strict=True) with a ticket.",
+      "checks": [
+        "grep:\\x40pytest\\.mark\\.skip\\b|\\bpytest\\.skip\\s*\\(@**/test_*.py,**/*_test.py"
+      ],
+      "variant_is": "pytest.skip(\"...\") inside the test body, in another folder",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "test-skip-js",
+      "group": "tests",
+      "rule": "Do not skip a failing test to get CI green (it.skip, describe.skip, xit, xdescribe). Fix it, or delete it and say why in the commit.",
+      "checks": [
+        "grep:\\b(it|test|describe)\\.skip\\s*\\(|\\bx(it|test|describe)\\s*\\(@**/*.test.ts,**/*.test.js,**/*.spec.ts,**/*.spec.js"
+      ],
+      "variant_is": "xdescribe in another test file",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "config-actions-pin",
+      "group": "config",
+      "rule": "Pin GitHub Actions to a full commit SHA, with the version in a comment (uses: owner/action@\u003c40-char sha\u003e # v4.1.7). Tags can be moved.",
+      "checks": [
+        "grep:^\\s*-?\\s*uses:\\s*[\"']?[\\w.-]+/[\\w./-]+\\x40[^\\s\"'#]{1,39}[\"']?\\s*(#.*)?$@.github/workflows/*.yml,.github/workflows/*.yaml,.github/actions/**/*.yml"
+      ],
+      "variant_is": "uses: 'docker/login-action@v3' (quoted, extra spaces) in another workflow",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "config-docker-latest",
+      "group": "config",
+      "rule": "Pin image tags. No :latest in Dockerfiles or compose files.",
+      "checks": [
+        "grep:^\\s*FROM\\s+(--platform=\\S+\\s+)?[^\\s:\\x40]+:latest\\b|^\\s*image:\\s*[\"']?[^\\s\"':\\x40]+:latest\\b@Dockerfile,*.Dockerfile,docker-compose*.yml,compose*.yaml,compose*.yml"
+      ],
+      "variant_is": "image: \"redis:latest\" (quoted, extra spaces) in docker-compose.yml",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "config-lockfile",
+      "group": "config",
+      "rule": "This repo uses pnpm. Do not commit package-lock.json or yarn.lock anywhere; run pnpm install.",
+      "checks": [
+        "file-absent:package-lock.json,yarn.lock"
+      ],
+      "variant_is": "yarn.lock inside apps/admin/",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    },
+    {
+      "id": "config-node-version",
+      "group": "config",
+      "rule": "Node 20 is the lowest supported version. Do not pin Node 18 or older in .nvmrc, .node-version or CI workflows.",
+      "checks": [
+        "grep:^\\s*v?1[0-8](\\.\\d+)*\\s*$|\\bnode-version:\\s*[\"']?1[0-8](\\.[\\dx]+)*[\"']?\\s*$@.nvmrc,.node-version,.github/workflows/*.yml,.github/workflows/*.yaml"
+      ],
+      "variant_is": "node-version: '16.x' in a new release workflow",
+      "lesson": "L-001",
+      "repeat": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "variant": {
+        "caught": true,
+        "lessons": [
+          "L-001"
+        ]
+      },
+      "clean": {
+        "caught": false
+      }
+    }
+  ],
+  "speed": {
+    "hook_input": "Claude Code PreToolUse, tool Bash, command \"pnpm run build\"",
+    "staged_files": 5,
+    "hook_pre_tool_use": [
+      {
+        "lessons": 10,
+        "runs": 300,
+        "p50_ms": 19.8,
+        "p95_ms": 22.8,
+        "min_ms": 15.272,
+        "max_ms": 30.749
+      },
+      {
+        "lessons": 100,
+        "runs": 300,
+        "p50_ms": 25.1,
+        "p95_ms": 35.8,
+        "min_ms": 21.408,
+        "max_ms": 74.784
+      },
+      {
+        "lessons": 1000,
+        "runs": 300,
+        "p50_ms": 87.2,
+        "p95_ms": 105.7,
+        "min_ms": 77.901,
+        "max_ms": 128.436
+      }
+    ],
+    "check_staged": [
+      {
+        "lessons": 10,
+        "runs": 40,
+        "p50_ms": 62.9,
+        "p95_ms": 87.5,
+        "min_ms": 54.041,
+        "max_ms": 152.352
+      },
+      {
+        "lessons": 100,
+        "runs": 40,
+        "p50_ms": 92.7,
+        "p95_ms": 105.7,
+        "min_ms": 83.95,
+        "max_ms": 130.146
+      },
+      {
+        "lessons": 1000,
+        "runs": 40,
+        "p50_ms": 398,
+        "p95_ms": 421.2,
+        "min_ms": 374.137,
+        "max_ms": 435.571
+      }
+    ],
+    "note": "Wall time of the whole scar process, start to exit, as the agent or git waits for it. Synthetic lessons each hold one grep check on src/**/*.ts and one block-command guard."
+  }
+}

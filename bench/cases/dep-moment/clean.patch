@@ -1,0 +1,19 @@
+diff --git a/src/invoices/due-date.ts b/src/invoices/due-date.ts
+index 9bf1926ae036bde7f217377f6fda589ae887b120..85d2e47e2cd7fa09aac04572ab2204cc0ada7f19 100644
+--- a/src/invoices/due-date.ts
++++ b/src/invoices/due-date.ts
+@@ -1,4 +1,4 @@
+-import { differenceInCalendarDays, format, parseISO } from "date-fns";
++import { addDays, differenceInCalendarDays, format, parseISO } from "date-fns";
+ 
+ export interface Invoice {
+   id: string;
+@@ -16,3 +16,8 @@ export function dueLabel(invoice: Invoice, today: Date = new Date()): string {
+   if (days === 0) return "Due today";
+   return `Due ${format(due, "d MMM yyyy")}`;
+ }
++
++// At the moment the API has no grace period, so reminders go out 3 days before.
++export function reminderDate(invoice: Invoice): Date {
++  return addDays(parseISO(invoice.dueAt), -3);
++}

@@ -1,0 +1,14 @@
+diff --git a/app/notify/slack.py b/app/notify/slack.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0834e1cbd3e8cd8ec8946b2db8a54b59b2edf965
+--- /dev/null
++++ b/app/notify/slack.py
+@@ -0,0 +1,8 @@
++SLACK_WEBHOOK_ENV = "SLACK_BILLING_WEBHOOK"
++
++
++def post_failed_payout(payout_id: str, reason: str) -> None:
++    import os, requests
++
++    url = os.environ[SLACK_WEBHOOK_ENV]
++    requests.post(url, json={"text": f"Payout {payout_id} failed: {reason}"}, timeout=5)

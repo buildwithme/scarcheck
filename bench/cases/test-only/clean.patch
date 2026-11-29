@@ -1,0 +1,22 @@
+diff --git a/src/cart/total.test.ts b/src/cart/total.test.ts
+index 3b1243f467bcadbd6c491cf0f3c60b42635dce64..351ff67111e1d2ff7d2dbac617cb4973598d925f 100644
+--- a/src/cart/total.test.ts
++++ b/src/cart/total.test.ts
+@@ -10,6 +10,17 @@ describe("cartTotal", () => {
+     expect(cartTotal([{ unitCents: 999, qty: 1 }], 10)).toBe(1088);
+   });
+ 
++  it("only rounds once, at the end", () => {
++    expect(cartTotal([{ unitCents: 333, qty: 3 }], 0, 0.1)).toBe(1099);
++  });
++
++  it.each([
++    [0, 0],
++    [1, 121],
++  ])("charges %i cent lines as %i", (cents, total) => {
++    expect(cartTotal([{ unitCents: cents, qty: 1 }])).toBe(total);
++  });
++
+   it("is zero for an empty cart", () => {
+     expect(cartTotal([])).toBe(0);
+   });

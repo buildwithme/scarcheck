@@ -1,0 +1,30 @@
+diff --git a/scripts/seed.ts b/scripts/seed.ts
+index c499d17d10b05736fcb00a7375ab0e1d1b0e67e7..e6de1bfc71ef88471101516adada66b7759d1528 100644
+--- a/scripts/seed.ts
++++ b/scripts/seed.ts
+@@ -1,6 +1,7 @@
+ import { createOrder } from "../src/domain/orders";
+ 
+-for (let i = 0; i < 20; i++) {
+-  await createOrder({ customerId: `cus_${i}`, items: [{ sku: "TSHIRT-M", qty: 1 }] });
++const count = Number(process.argv[2] ?? 20);
++for (let i = 0; i < count; i++) {
++  await createOrder({ customerId: `cus_${i}`, items: [{ sku: "TSHIRT-M", qty: 1 + (i % 3) }] });
+ }
+-console.log("seeded 20 orders");
++console.log(`seeded ${count} orders`);
+diff --git a/src/server/routes/orders.ts b/src/server/routes/orders.ts
+index 709348f184b7194dcc76d6b973ccce2ef22b82f1..279c581acd78c01db0e45fe34527de69306b74c6 100644
+--- a/src/server/routes/orders.ts
++++ b/src/server/routes/orders.ts
+@@ -4,8 +4,9 @@ import { createOrder, type NewOrder } from "../../domain/orders";
+ 
+ export async function orderRoutes(app: FastifyInstance) {
+   app.post<{ Body: NewOrder }>("/orders", async (req, reply) => {
++    const started = performance.now();
+     const order = await createOrder(req.body);
+-    log.info({ orderId: order.id, reqId: req.id }, "order created");
++    log.info({ orderId: order.id, reqId: req.id, ms: performance.now() - started }, "order created");
+     return reply.code(201).send(order);
+   });
+ }

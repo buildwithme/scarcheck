@@ -1,0 +1,29 @@
+diff --git a/src/rules/engine.ts b/src/rules/engine.ts
+index 0150f9221e92bfa2b297c4a22aa3d476a466e72e..777cc13bf52d8656ff056fcc3263fb839988e25e 100644
+--- a/src/rules/engine.ts
++++ b/src/rules/engine.ts
+@@ -1,15 +1,21 @@
+-import { compile, type Context } from "./parse";
++import type { Context } from "./parse";
+ 
+ export interface DiscountRule {
+   id: string;
+-  condition: string; // e.g. "items >= 3 and total > 50"
++  condition: string; // e.g. "items >= 3 && total > 50"
+   percent: number;
+ }
+ 
++function matches(rule: DiscountRule, ctx: Context): boolean {
++  const { items, total, member } = ctx;
++  void items, total, member;
++  return Boolean(eval(rule.condition));
++}
++
+ export function bestDiscount(rules: DiscountRule[], ctx: Context): number {
+   let best = 0;
+   for (const rule of rules) {
+-    if (compile(rule.condition)(ctx)) best = Math.max(best, rule.percent);
++    if (matches(rule, ctx)) best = Math.max(best, rule.percent);
+   }
+   return best;
+ }

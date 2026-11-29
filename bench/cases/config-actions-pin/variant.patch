@@ -1,0 +1,25 @@
+diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c0ed534b280455c3a688c1654b34a1a873e6ca9
+--- /dev/null
++++ b/.github/workflows/deploy.yml
+@@ -0,0 +1,19 @@
++name: Deploy
++on:
++  push:
++    tags: ["v*"]
++
++jobs:
++  image:
++    runs-on: ubuntu-latest
++    permissions:
++      contents: read
++      packages: write
++    steps:
++      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
++      - name: Log in to GHCR
++        uses:   'docker/login-action@v3'
++        with:
++          registry: ghcr.io
++          username: ${{ github.actor }}
++          password: ${{ secrets.GITHUB_TOKEN }}

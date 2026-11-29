@@ -1,0 +1,18 @@
+diff --git a/src/features/cart/useCart.ts b/src/features/cart/useCart.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b39ad10c44989980ee671170ce3e42be8336434
+--- /dev/null
++++ b/src/features/cart/useCart.ts
+@@ -0,0 +1,12 @@
++import { useEffect, useState } from "react";
++import type { CartLine } from "./types";
++
++const loadApi = () => import('../../lib/api');
++
++export function useCart(cartId: string) {
++  const [lines, setLines] = useState<CartLine[]>([]);
++  useEffect(() => {
++    loadApi().then(({ api }) => api.carts.lines(cartId)).then(setLines);
++  }, [cartId]);
++  return lines;
++}

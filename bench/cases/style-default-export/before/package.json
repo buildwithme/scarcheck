@@ -1,0 +1,7 @@
+{
+  "name": "design-system",
+  "private": true,
+  "type": "module",
+  "dependencies": { "react": "^18.3.1" },
+  "devDependencies": { "typescript": "^5.5.4", "vite": "^5.4.2", "vitest": "^2.0.5" }
+}

@@ -1,0 +1,41 @@
+diff --git a/apps/admin/package.json b/apps/admin/package.json
+index 982566089ad9f3e1cb8b543bcd10013d5c999120..dfed97bbd0d412f9bf7ede8215e80d62ee94268c 100644
+--- a/apps/admin/package.json
++++ b/apps/admin/package.json
+@@ -1,5 +1,5 @@
+ {
+   "name": "@acme/admin",
+   "private": true,
+-  "dependencies": { "react": "^18.3.1" }
++  "dependencies": { "react": "^18.3.1", "zod": "^3.23.8" }
+ }
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 94a4925623c8889ac6192235e9bd511b22900bf3..335d6cbab0e7ab25ebf34e3329188b6ced74d31a 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -13,6 +13,9 @@ importers:
+       react:
+         specifier: ^18.3.1
+         version: 18.3.1
++      zod:
++        specifier: ^3.23.8
++        version: 3.23.8
+ 
+ packages:
+ 
+@@ -27,6 +30,9 @@ packages:
+     resolution: {integrity: sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==}
+     engines: {node: '>=0.10.0'}
+ 
++  zod@3.23.8:
++    resolution: {integrity: sha512-XBx9AXhXktjUqnepgTiE5flcKIYWi/rme0Eaj+5Y0lftuGBq+jyRu/md4WnuxqgP1ubdpNCsYEYPxrzVHD8d6g==}
++
+ snapshots:
+ 
+   js-tokens@4.0.0: {}
+@@ -38,3 +44,5 @@ snapshots:
+   react@18.3.1:
+     dependencies:
+       loose-envify: 1.4.0
++
++  zod@3.23.8: {}

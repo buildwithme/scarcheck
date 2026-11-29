@@ -1,0 +1,8 @@
+{
+  "name": "pricing-engine",
+  "version": "0.9.4",
+  "type": "module",
+  "dependencies": {
+    "expr-eval": "^2.0.2"
+  }
+}

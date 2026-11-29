@@ -1,0 +1,19 @@
+diff --git a/app/billing/stripe_sync.py b/app/billing/stripe_sync.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bcb9b9f42a9db0058a9abdf735a158a77108f2e
+--- /dev/null
++++ b/app/billing/stripe_sync.py
+@@ -0,0 +1,13 @@
++import requests
++
++STRIPE_API = "https://api.stripe.com/v1"
++
++
++def list_payouts(api_key: str, since: int) -> list[dict]:
++    resp = requests.get(
++        f"{STRIPE_API}/payouts",
++        params={"created[gte]": since, "limit": 100},
++        auth=(api_key, ""),
++    )
++    resp.raise_for_status()
++    return resp.json()["data"]

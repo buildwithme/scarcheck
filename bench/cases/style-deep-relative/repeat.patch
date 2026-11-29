@@ -1,0 +1,25 @@
+diff --git a/src/features/checkout/PaymentForm.tsx b/src/features/checkout/PaymentForm.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e157e7db0275578bbc438b6551b6afcdf62bf9e
+--- /dev/null
++++ b/src/features/checkout/PaymentForm.tsx
+@@ -0,0 +1,19 @@
++import { useState } from "react";
++import { formatMoney } from "../../lib/money";
++
++export function PaymentForm({ amountCents, onPay }: { amountCents: number; onPay: () => Promise<void> }) {
++  const [busy, setBusy] = useState(false);
++  return (
++    <form
++      onSubmit={async (e) => {
++        e.preventDefault();
++        setBusy(true);
++        await onPay().finally(() => setBusy(false));
++      }}
++    >
++      <button type="submit" disabled={busy}>
++        Pay {formatMoney(amountCents)}
++      </button>
++    </form>
++  );
++}

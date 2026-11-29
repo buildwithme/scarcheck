@@ -1,0 +1,23 @@
+diff --git a/src/components/Avatar.tsx b/src/components/Avatar.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..40ffac1e83a33c0e7f76d04d1103a7001cd0010f
+--- /dev/null
++++ b/src/components/Avatar.tsx
+@@ -0,0 +1,17 @@
++type Props = { name: string; src?: string; size?: 24 | 32 | 48 };
++
++export default function Avatar({ name, src, size = 32 }: Props) {
++  const initials = name
++    .split(" ")
++    .map((part) => part[0])
++    .join("")
++    .slice(0, 2)
++    .toUpperCase();
++  return src ? (
++    <img className="avatar" src={src} alt={name} width={size} height={size} />
++  ) : (
++    <span className="avatar" style={{ width: size, height: size }} aria-label={name}>
++      {initials}
++    </span>
++  );
++}

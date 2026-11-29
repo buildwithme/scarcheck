@@ -1,0 +1,27 @@
+diff --git a/src/mailer/templates.test.js b/src/mailer/templates.test.js
+index 714b741286eb954bdde378fabe451d687d99c85d..b243578aed79c0b5359098a3353dbe4b4ece5675 100644
+--- a/src/mailer/templates.test.js
++++ b/src/mailer/templates.test.js
+@@ -7,6 +7,10 @@ const order = {
+   lines: [{ title: "Pro plan", qty: 1, unitCents: 10000 }],
+ };
+ 
++function skipZeroLines(lines) {
++  return lines.filter((l) => l.amount !== "€0.00");
++}
++
+ describe("receipt", () => {
+   it("renders one line per item", () => {
+     expect(receiptLines(order)).toEqual([{ label: "Pro plan × 1", amount: "€100.00" }]);
+@@ -15,4 +19,11 @@ describe("receipt", () => {
+   it("renders the receipt with VAT lines", () => {
+     expect(vatLine(order)).toEqual({ label: "VAT 21%", amount: "€21.00" });
+   });
++
++  it("drops free add-ons from the receipt", () => {
++    const withFree = { ...order, lines: [...order.lines, { title: "Seat", qty: 1, unitCents: 0 }] };
++    expect(skipZeroLines(receiptLines(withFree))).toHaveLength(1);
++  });
++
++  it.todo("renders right-to-left layouts");
+ });

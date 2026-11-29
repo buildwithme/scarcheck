@@ -1,0 +1,24 @@
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 9f557d58f05e231181dcd0313b90337854c002e3..5fef7e785522a6628ad1ddb07b08767841a2c1f1 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -5,8 +5,10 @@ services:
+       - "3000:3000"
+     environment:
+       DATABASE_URL: postgres://app:app@db:5432/app
++      REDIS_URL: redis://cache:6379
+     depends_on:
+       - db
++      - cache
+   db:
+     image: postgres:16.2-alpine
+     environment:
+@@ -14,6 +16,8 @@ services:
+       POSTGRES_PASSWORD: app
+     volumes:
+       - pgdata:/var/lib/postgresql/data
++  cache:
++    image:   "redis:latest"
+ 
+ volumes:
+   pgdata:

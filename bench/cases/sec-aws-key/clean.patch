@@ -1,0 +1,28 @@
+diff --git a/src/storage/s3.ts b/src/storage/s3.ts
+index 912af36763d68a6c0b0e5ee26d0ad5685f19d159..021f9319594f047cf44fc0ba15028ad556bf5320 100644
+--- a/src/storage/s3.ts
++++ b/src/storage/s3.ts
+@@ -1,15 +1,21 @@
+ import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+ 
+-const s3 = new S3Client({ region: process.env.AWS_REGION ?? "eu-west-1" });
++// Credentials come from the default provider chain: env vars locally, the
++// pod's IAM role in the cluster. Never pass keys here.
++const s3 = new S3Client({
++  region: process.env.AWS_REGION ?? "eu-west-1",
++  maxAttempts: 4,
++});
+ 
+ export async function uploadInvoice(id: string, pdf: Uint8Array): Promise<string> {
+-  const key = `invoices/${id}.pdf`;
++  const key = `invoices/${new Date().getUTCFullYear()}/${id}.pdf`;
+   await s3.send(
+     new PutObjectCommand({
+       Bucket: process.env.INVOICE_BUCKET,
+       Key: key,
+       Body: pdf,
+       ContentType: "application/pdf",
++      ServerSideEncryption: "aws:kms",
+     }),
+   );
+   return key;

@@ -1,0 +1,16 @@
+diff --git a/app/audit/log.py b/app/audit/log.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..15eb1557fc91778ab3ce0566bbe87e79b99802eb
+--- /dev/null
++++ b/app/audit/log.py
+@@ -0,0 +1,10 @@
++import json
++import logging
++from datetime import datetime as dt
++
++audit = logging.getLogger("audit")
++
++
++def record(actor_id: int, action: str, **details) -> None:
++    entry = {"at": dt.utcnow ().isoformat(), "actor": actor_id, "action": action, **details}
++    audit.info(json.dumps(entry, default=str))

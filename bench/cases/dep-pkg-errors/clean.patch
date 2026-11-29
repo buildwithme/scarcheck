@@ -1,0 +1,28 @@
+diff --git a/internal/store/accounts.go b/internal/store/accounts.go
+index bf8bc386c349b55f2ecab9c983f100c2517ffbc4..b90e579d8b9e857b9fb45f720727b0ecb408c88c 100644
+--- a/internal/store/accounts.go
++++ b/internal/store/accounts.go
+@@ -3,9 +3,13 @@ package store
+ import (
+ 	"context"
+ 	"database/sql"
++	"errors"
+ 	"fmt"
+ )
+ 
++// ErrNoAccount is returned when an account id does not exist.
++var ErrNoAccount = errors.New("no such account")
++
+ type Account struct {
+ 	ID      int64
+ 	OwnerID int64
+@@ -23,6 +27,9 @@ func (s *Store) Account(ctx context.Context, id int64) (*Account, error) {
+ 	err := s.db.QueryRowContext(ctx,
+ 		`SELECT id, owner_id, balance FROM accounts WHERE id = $1`, id,
+ 	).Scan(&a.ID, &a.OwnerID, &a.Balance)
++	if errors.Is(err, sql.ErrNoRows) {
++		return nil, fmt.Errorf("load account %d: %w", id, ErrNoAccount)
++	}
+ 	if err != nil {
+ 		return nil, fmt.Errorf("load account %d: %w", id, err)
+ 	}
