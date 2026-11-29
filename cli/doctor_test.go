@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,8 +63,8 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("scar doctor with a failing lesson: exit %d, want 1 and the L-001 line:\n%s", code, out)
 	}
 
-	if code, _, errb = hs("doctor", "--fix"); code != 2 || !strings.Contains(errb, "SC001") {
-		t.Errorf("scar doctor --fix: exit %d, want 2 and SC001 (not built yet):\n%s", code, errb)
+	if code, _, errb = hs("doctor", "--report"); code != 2 || !strings.Contains(errb, "SC001") {
+		t.Errorf("scar doctor --report: exit %d, want 2 and SC001 (not built yet):\n%s", code, errb)
 	}
 
 	other := filepath.Join(t.TempDir(), "other")
@@ -72,4 +73,58 @@ func TestDoctor(t *testing.T) {
 	if c := run([]string{"-C", other, "--no-input", "doctor"}, &o2, &e2); c != 3 {
 		t.Errorf("scar doctor outside a set-up repo: exit %d, want 3\n%s%s", c, o2.String(), e2.String())
 	}
+}
+
+func TestDoctorFix(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "web")
+	f.repo(dir, map[string]string{
+		".scarline/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+	})
+	hs := func(args ...string) (int, string, string) {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
+		return code, out.String(), errb.String()
+	}
+	lesson := readFile(t, filepath.Join(dir, ".scarline/lessons/L-001.md"))
+	settings := filepath.Join(dir, ".claude", "settings.json")
+
+	// No terminal, no --yes: the rules are compiled, the hooks are not installed, only named.
+	code, out, errb := hs("doctor", "--fix")
+	if code != 0 || strings.Contains(out, "rules files are behind") || !strings.Contains(errb, "scar hooks install claude-code") {
+		t.Fatalf("scar doctor --fix: exit %d\n%s%s", code, out, errb)
+	}
+	rules := readFile(t, filepath.Join(dir, "CLAUDE.md"))
+	if !strings.Contains(rules, "L-001") {
+		t.Errorf("scar doctor --fix did not compile L-001 into CLAUDE.md:\n%s", rules)
+	}
+	if fileExists(settings) {
+		t.Errorf("scar doctor --fix without a terminal or --yes installed hooks")
+	}
+
+	// Again: nothing left to compile, so nothing changes.
+	if code, out, errb = hs("doctor", "--fix"); code != 0 || readFile(t, filepath.Join(dir, "CLAUDE.md")) != rules {
+		t.Errorf("scar doctor --fix twice: exit %d, or CLAUDE.md changed\n%s%s", code, out, errb)
+	}
+
+	// --yes installs the Claude Code hooks in the project, and the hooks warning is gone.
+	if code, out, errb = hs("doctor", "--fix", "--yes"); code != 0 || !fileExists(settings) || strings.Contains(out, "no agent or commit hook") {
+		t.Errorf("scar doctor --fix --yes: exit %d, settings written %v\n%s%s", code, fileExists(settings), out, errb)
+	}
+	if readFile(t, filepath.Join(dir, ".scarline/lessons/L-001.md")) != lesson {
+		t.Errorf("scar doctor --fix changed a lesson")
+	}
+	if code, _, errb = hs("doctor", "--yes"); code != 2 || !strings.Contains(errb, "SC001") {
+		t.Errorf("scar doctor --yes without --fix: exit %d, want 2\n%s", code, errb)
+	}
+}
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

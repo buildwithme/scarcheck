@@ -268,9 +268,12 @@ lessons, rules files, hooks and their latency and check tools.
 Changes nothing unless --fix.
 
 Flags
-  --fix        Apply the safe fixes it lists
+  --fix        Apply the safe fixes, then check again: compile
+               stale rules files; install the Claude Code hooks
+               in the project after a yes. Never edits lessons.
+  -y, --yes    With --fix: install the hooks without asking
   --report     Write a redacted report file for a bug report.
-               Nothing is uploaded.
+               Nothing is uploaded. Not built yet
 
 Exit codes: 0 no problems · 1 problems found · 3 not initialized
 `,
