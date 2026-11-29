@@ -18,12 +18,6 @@ Lessons
   lessons     List, show, edit, verify, archive, export, import
   review      Work through conflicts, stale lessons and drafts
 
-Machines and team
-  sync        Sync lessons with your workspace
-  login       Sign in with a device code
-  logout      Sign out on this machine
-  whoami      Show account, workspace, plan and device
-
 Setup and health
   hooks       Install agent, pre-commit and CI hooks
   status      What applies here, what was caught, what needs you
@@ -36,7 +30,6 @@ Global flags
   --json            Machine-readable output on stdout
   --color <when>    auto, always or never (NO_COLOR works too)
   --no-input        Never prompt; on by default in CI
-  --offline         Never use the network
   -q, --quiet       Errors only
   -v, --verbose     More detail; -vv adds timings
   -h, --help        Help for any command
@@ -65,7 +58,6 @@ Flags
                      workspace, lessons compile into its files
   --import           Import existing rules as drafts, no prompt
   --no-import        Skip the import question
-  --link             Link the repo to your workspace (signed in)
   -y, --yes          Accept every default
 
 Examples
@@ -200,10 +192,8 @@ ls filters
   --state <state>     verified, draft, stale, conflict, failing,
                       archived (repeatable)
   --scope <scope>     repo, org, personal
-  --repo <name>       Another repo in your workspace
   --by <email>        Learned by
   --sort <key>        caught (default), recent, id
-  --all               Every lesson in the workspace
 
 Examples
   hs lessons ls --state stale --state conflict
@@ -225,8 +215,6 @@ one, use --list and resolve.
 
 Flags
   --kind <kind>    conflict, stale, draft, failing (repeatable)
-  --mine           Only lessons you learned or were assigned
-  --all            Every repo in the workspace
   --list           Print the queue and exit
 
 Actions (resolve)
@@ -240,42 +228,7 @@ Keys
   v         verify           n       skip
   u         undo             ?       all keys      q  quit
 
-Exit codes: 0 ok · 2 usage or no terminal · 4 not allowed
-`,
-	"sync": `hs sync - sync lessons with your workspace
-
-Usage
-  hs sync [status | pull | push] [flags]
-
-With no subcommand, pulls then pushes. Sends approved lesson
-text and metadata: the rule, why, fix text and checks, and
-commits by sha only. That text can contain code. The rule is
-sent as you approved it. Without --rule, hs learn --from-commit
-makes it from the commit subject. It does not send transcripts
-or repository files. Needs an origin remote on a host like GitHub.
-
-Subcommands
-  status                 Not built yet
-  pull                   Fetch changes, recompile if they apply
-  push                   Send local lesson changes
-
-Flags
-  --dry-run              Print exactly what would be sent
-  --prefer <side> <id>   Settle a same-field edit, a first-sync copy of the
-                         same lesson, or a server delete: local, remote
-  --no-compile           Do not recompile after pulling
-
-Examples
-  hs sync
-  hs sync --dry-run
-  hs sync --prefer local L-142
-
-Exit codes: 0 ok · 1 local state is a link (HS020)
-            2 usage, a lesson was not pushed, or the server refused the pull
-            3 not initialized · 4 sign in or plan needed
-            5 network, rate limit, no Hindsight API at HINDSIGHT_API,
-              or sync conflict (HS031: edited or deleted on the server;
-              hs sync push: keep it with hs sync push --prefer local <id>)
+Exit codes: 0 ok · 2 usage or no terminal
 `,
 	"hooks": `hs hooks - install agent, pre-commit and CI hooks
 
@@ -312,48 +265,15 @@ Usage
   hs doctor [flags]
 
 Checks the binary, PATH as your agents see it, git, config,
-lessons, rules files, hooks and their latency, check tools,
-sign-in and the connection. Changes nothing unless --fix.
+lessons, rules files, hooks and their latency and check tools.
+Changes nothing unless --fix.
 
 Flags
   --fix        Apply the safe fixes it lists
-  --offline    Skip the network checks
   --report     Write a redacted report file for a bug report.
                Nothing is uploaded.
 
 Exit codes: 0 no problems · 1 problems found · 3 not initialized
-`,
-	"login": `hs login - sign in with a device code
-
-Usage
-  hs login [flags]
-
-Shows a one-time code and opens the server's device page. Approve
-it in the browser where you are signed in. The server is the
-HINDSIGHT_API URL (no default yet). The token is stored in
-~/Library/Application Support/hindsight/credentials on macOS and
-~/.config/hindsight/credentials on Linux (mode 600), and is only
-sent to that server. Nothing from your repos is sent. Agents
-cannot run hs login or hs logout.
-
-Flags
-  --no-browser          Print the link, do not open a browser
-  --token-stdin         Read a CI token from stdin instead
-
-Related
-  hs logout             Sign out, revoke this device's token
-                        (an API key is only forgotten here)
-  hs logout --all-devices
-  hs whoami             Account, workspace, plan and device
-
-Examples
-  hs login
-  HINDSIGHT_API=http://127.0.0.1:8788/api/v1 hs login
-  hs login --token-stdin < token.txt
-
-Exit codes: 0 ok · 2 agent shell, empty stdin, or signed in to another server
-            4 code expired or denied, bad token, unknown workspace
-            5 network, rate limit, or no API at HINDSIGHT_API
 `,
 	"status": `hs status - what applies here, what was caught, what needs you
 
@@ -407,5 +327,3 @@ Examples
 Exit codes: 0 ok · 2 unknown key or bad value · 3 not initialized
 `,
 }
-
-func init() { helpTexts["logout"], helpTexts["whoami"] = helpTexts["login"], helpTexts["login"] }

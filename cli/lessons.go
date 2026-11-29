@@ -47,12 +47,9 @@ func cmdLessons(g *Global, args []string) (any, *HSError) {
 }
 
 func lessonsList(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSError) {
-	f, perr := parseFlags(args, map[string]bool{"state": true, "scope": true, "repo": true, "by": true, "sort": true, "all": false})
+	f, perr := parseFlags(args, map[string]bool{"state": true, "scope": true, "by": true, "sort": true})
 	if perr != nil {
 		return nil, perr
-	}
-	if f.has("repo") || f.has("all") {
-		return nil, notBuilt("hs lessons ls --repo/--all (needs sync)")
 	}
 	markFailing(r, ls)
 	states := map[string]bool{}
@@ -332,12 +329,9 @@ func detectAgents(root string) (targets, names []string) {
 
 func cmdInit(g *Global, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{"targets": true, "hooks": true, "no-hooks": false, "import": false,
-		"no-import": false, "link": false, "yes": false, "local": false})
+		"no-import": false, "yes": false, "local": false})
 	if perr != nil {
 		return nil, perr
-	}
-	if f.has("link") {
-		return nil, notBuilt("hs init --link (needs sign-in)")
 	}
 	u := g.ui
 	local := f.has("local")
@@ -430,7 +424,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 
 	repoName := filepath.Base(root)
 	if url := originURL(root); url != "" {
-		if s := hostedSlug(url); s != "" { // the slug hs sync uses; a private host's name stays out of it
+		if s := hostedSlug(url); s != "" { // a private host's name stays out of it
 			repoName = s
 		}
 	}
@@ -588,7 +582,7 @@ agent_allow = false
 	}
 	u.Line("")
 	if local {
-		u.Out("%s Local only: git ignores .hindsight/. Its lessons stay on this machine unless you run hs sync.", u.sym("✓"))
+		u.Out("%s Local only: git ignores .hindsight/. Its lessons stay on this machine.", u.sym("✓"))
 		return map[string]any{"created": true, "targets": nonNil(compiled), "repo": repoName, "local": true}, nil
 	}
 	u.Hint("Commit .hindsight/ so your team gets the same lessons")

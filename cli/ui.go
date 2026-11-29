@@ -294,7 +294,7 @@ func visible(s string) string { return escapeHidden(s, false, true) }
 // a pattern or command shows as written.
 func visibleSource(s string) string { return escapeHidden(s, true, false) }
 
-// blankRune: characters a terminal draws as nothing that hiddenRune, which the server shares,
+// blankRune: characters a terminal draws as nothing that hiddenRune
 // lets through: Hangul fillers, the Braille blank, Mongolian variation selectors and the other
 // default-ignorable code points.
 func blankRune(r rune) bool {

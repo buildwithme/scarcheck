@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -84,7 +85,7 @@ type Lesson struct {
 	LearnedBy      string     `yaml:"learned_by,omitempty"`
 	ReviewAfter    string     `yaml:"review_after,omitempty"`
 	ArchivedReason string     `yaml:"archived_reason,omitempty"`
-	ConflictsWith  []string   `yaml:"conflicts_with,flow,omitempty"` // set by sync from the server
+	ConflictsWith  []string   `yaml:"conflicts_with,flow,omitempty"`
 
 	Body string `yaml:"-"` // the why, then a "Fix:" line
 	Path string `yaml:"-"`
@@ -610,4 +611,32 @@ func abs(n int) int {
 		return -n
 	}
 	return n
+}
+
+// maxLessonNum is the id rule: L- and 1 to 6 digits.
+const maxLessonNum = 999999
+
+// hiddenRune can hide or reorder text an agent reads: controls but tab, format characters
+// (zero-width, bidi, soft hyphen), line separators, the whole tag block and variation
+// selectors 17-256. The set is in docs/testdata/hidden-chars.json.
+func hiddenRune(r rune) bool {
+	return r != '\t' && unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 ||
+		r >= 0xe0000 && r <= 0xe007f || r >= 0xe0100 && r <= 0xe01ef
+}
+
+// hiddenAt names the first hidden character in s and where it is ("U+00AD at 14", counted
+// in characters), or "". lines lets LF and CR through (a body). vsRuns also refuses two
+// variation selectors in a row: one shapes an emoji (❤️), a run can carry data. Only hs learn
+// asks for that.
+func hiddenAt(s string, lines, vsRuns bool) string {
+	i, prevVS := 0, false
+	for _, r := range s {
+		i++
+		vs := r >= 0xfe00 && r <= 0xfe0f
+		if hiddenRune(r) && !(lines && (r == '\n' || r == '\r')) || vsRuns && vs && prevVS {
+			return fmt.Sprintf("U+%04X at %d", r, i)
+		}
+		prevVS = vs
+	}
+	return ""
 }

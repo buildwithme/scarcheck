@@ -1,16 +1,14 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 )
 
 // --- hs status ---
 
-// cmdStatus is one offline screen: lessons by state, catches, rules files, hooks and sync. It reads
+// cmdStatus is one offline screen: lessons by state, catches, rules files and hooks. It reads
 // what hs lessons, hs compile --check and hs hooks status read, through them, and writes nothing.
 // With -q only the items that need you print, and nothing when there are none.
 func cmdStatus(g *Global, args []string) (any, *HSError) {
@@ -97,30 +95,11 @@ func cmdStatus(g *Global, args []string) (any, *HSError) {
 		hookParts = append(hookParts, u.sym(sym)+" "+name)
 	}
 
-	signedIn := loadCreds() != nil || strings.TrimSpace(os.Getenv("HS_TOKEN")) != ""
-	synced := 0
-	if d, err := r.homeFiles(); err == nil {
-		if b, err := d.readIn(syncFile, maxSyncFile, noLinks); err == nil {
-			var st syncState
-			if json.Unmarshal(b, &st) == nil {
-				synced = len(st.Lessons)
-			}
-		}
-	}
-	sync := u.sym("-") + " off · hs login to sync (paid plans)"
-	switch {
-	case signedIn && synced > 0:
-		sync = u.sym("✓") + " signed in · " + plural(synced, "lesson", "lessons") + " synced here · hs sync"
-	case signedIn:
-		sync = u.sym("✓") + " signed in · nothing synced here yet · hs sync"
-	}
-
 	u.Out("%s · %s", visible(r.Cfg.Repo), plural(apply, "lesson", "lessons"))
 	u.Out("%-8s %s", "lessons", strings.Join(parts, " · "))
 	u.Out("%-8s %s", "caught", plural(caught, "repeat", "repeats")+" here")
 	u.Out("%-8s %s", "rules", rules)
 	u.Out("%-8s %s", "hooks", strings.Join(hookParts, " · "))
-	u.Out("%-8s %s", "sync", sync)
 	if len(needs) > 0 {
 		u.Result("%s %s: %s", u.sym("!"), plural(len(needs), "needs you", "need you"), strings.Join(needs, "; "))
 	}
@@ -128,5 +107,5 @@ func cmdStatus(g *Global, args []string) (any, *HSError) {
 		needs = []string{}
 	}
 	return map[string]any{"repo": r.Cfg.Repo, "lessons": counts, "apply": apply, "caught": caught,
-		"rules": rulesState, "hooks": hookData, "signed_in": signedIn, "synced": synced, "needs_you": needs}, nil
+		"rules": rulesState, "hooks": hookData, "needs_you": needs}, nil
 }

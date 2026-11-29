@@ -338,30 +338,6 @@ func TestLearnStaysInTheRepo(t *testing.T) {
 	}
 }
 
-// A sync.json the layer refuses stops hs learn before it saves: the next lesson number could be one
-// the server already gave out.
-func TestLearnStopsOnARefusedSyncState(t *testing.T) {
-	tr := newTestRepo(t)
-	tr.init("claude-code")
-	tr.write("a.js", "import m from \"moment\"\n")
-	tr.git("add", "-A")
-	tr.git("commit", "-qm", "add moment")
-	tr.write("docs/sync.json", "{\"max_id\": 900}\n")
-	os.MkdirAll(filepath.Join(tr.root, ".hindsight", "state"), 0o700)
-	symlink(t, "../../docs/sync.json", filepath.Join(tr.root, ".hindsight", "state", "sync.json"))
-	code, so, se := hsRun(tr.root, "learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--draft", "--yes")
-	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/state/sync.json cannot be read") {
-		t.Errorf("hs learn with sync.json a link: exit %d, want 1 with HS020:\n%s%s", code, so, se)
-	}
-	if files, _ := tr.repo().lessonFiles(); len(files) > 0 {
-		t.Errorf("hs learn saved a lesson: %v", files)
-	}
-	// Positive control: a plain read through the link finds the server's ids.
-	if b, _ := os.ReadFile(filepath.Join(tr.root, ".hindsight", "state", "sync.json")); !strings.Contains(string(b), "900") {
-		t.Error("positive control: a read through the link does not reach docs/sync.json")
-	}
-}
-
 // Check 5, the init part: a link at .hindsight/.gitignore stops hs init before its first write.
 func TestInitStaysInTheRepo(t *testing.T) {
 	tr := newTestRepo(t)
@@ -726,20 +702,23 @@ func TestLearnSaveStaysInTheRepo(t *testing.T) {
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "add moment")
 	tr.write("docs/readme.md", "docs\n")
-	tr.write(".hindsight/state/sync.json", "{}\n")
 	lessons := filepath.Join(tr.root, ".hindsight", "lessons")
-	swapped := false
-	repoFileSeam = func(rel string) {
-		if rel == ".hindsight/state/sync.json" && !swapped { // nextLessonNumber reads it after its listing
+	swapped, entered := false, 0
+	repoEnterSeam = func(name string) {
+		// The save's walk: loading, the room check and nextLessonNumber entered lessons first.
+		switch {
+		case name == "lessons":
+			entered++
+		case name == ".hindsight" && entered == 3 && !swapped:
 			swapped = true
 			os.RemoveAll(lessons)
 			os.Symlink("../docs", lessons)
 		}
 	}
-	defer func() { repoFileSeam = nil }()
+	defer func() { repoEnterSeam = nil }()
 	code, so, se := hsRun(tr.root, "learn", "--from-commit", "HEAD", "--rule", "Use dayjs", "--draft", "--yes")
 	if !swapped {
-		t.Fatal("the seam never ran: hs learn did not read sync.json after its listing")
+		t.Fatal("the seam never ran: hs learn did not save L-001.md")
 	}
 	if code != 1 || !strings.Contains(se, "HS020") || !strings.Contains(se, ".hindsight/lessons cannot be read: "+reasonHSLink) {
 		t.Errorf("hs learn with .hindsight/lessons swapped for a link before the save: exit %d, want 1 with HS020:\n%s%s", code, so, se)
@@ -1006,7 +985,7 @@ func TestStateFileWarning(t *testing.T) {
 	}
 }
 
-// Check 11, the real writers: the credentials, the allowance key and a user-scope install land in
+// Check 11, the real writers: the allowance key and a user-scope install land in
 // the test home, in the folders section 1 names, while HOME and XDG_* name another folder.
 func TestHomeWritersUseTheTestHome(t *testing.T) {
 	tr := newTestRepo(t)
@@ -1019,16 +998,13 @@ func TestHomeWritersUseTheTestHome(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		config = "Library/Application Support/hindsight"
 	}
-	if err := saveCreds(&Creds{Token: "t"}); err != nil {
-		t.Fatal(err)
-	}
 	if key := allowKey(); len(key) != 32 {
 		t.Fatalf("allowKey: %d bytes", len(key))
 	}
 	if code, so, se := hsRun(tr.root, "hooks", "install", "claude-code", "--scope", "user"); code != 0 {
 		t.Fatalf("hs hooks install --scope user: exit %d:\n%s%s", code, so, se)
 	}
-	for rel, want := range map[string]string{config + "/credentials": `"token": "t"`, config + "/allow.key": "", ".claude/settings.json": "hs hook"} {
+	for rel, want := range map[string]string{config + "/allow.key": "", ".claude/settings.json": "hs hook"} {
 		if b, err := os.ReadFile(filepath.Join(tr.home, rel)); err != nil || !strings.Contains(string(b), want) {
 			t.Errorf("%s in the test home: %v, %q", rel, err, b)
 		}

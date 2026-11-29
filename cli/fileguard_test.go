@@ -2,7 +2,7 @@ package main
 
 // The file scan: outside the file layer (repofile*.go), the home folder lookup (home.go and its
 // test build twin) and the functions named below, no code opens, reads or writes a file. It
-// type-checks every non-test .go file of cli and cli/cloud and fails on an import, a member of a
+// type-checks every non-test .go file of cli and fails on an import, a member of a
 // package that touches files, a type that holds an open file or folder, or a use of a layer or
 // named function that guardCalls does not list.
 
@@ -28,10 +28,7 @@ import (
 var guardImports = []string{"bufio", "bytes", "context", "crypto/hmac", "crypto/rand", "crypto/sha256", "encoding/binary", "encoding/hex",
 	"encoding/json", "errors", "fmt", "io", "io/fs", "maps", "math", "math/bits", "net", "net/url", "os", "os/exec", "os/signal", "path",
 	"path/filepath", "regexp", "runtime", "runtime/debug", "slices", "sort", "strconv", "strings", "sync", "sync/atomic", "syscall", "time",
-	"unicode", "unicode/utf8", "gopkg.in/yaml.v3", "github.com/BurntSushi/toml", "github.com/buildwithme/hindsight/cli/cloud"}
-
-// guardFileImports are imports one file alone may make: the cloud client's HTTP, its members guarded below.
-var guardFileImports = map[string][]string{"cloud/cloud.go": {"net/http"}}
+	"unicode", "unicode/utf8", "gopkg.in/yaml.v3", "github.com/BurntSushi/toml"}
 
 // guardMembers are the members of the packages that touch files which other code may use: none of
 // them opens, reads, writes, lists or resolves a path. A package here with no list allows nothing.
@@ -42,9 +39,8 @@ var guardMembers = map[string][]string{
 		"SIGKILL", "SIGPIPE", "SIGQUIT", "SIGSEGV", "SIGSYS", "SIGTERM", "SIGTRAP", "Signal", "Stat_t", "Umask", "WaitStatus"},
 	"io/ioutil":     nil,
 	"io/fs":         {"DirEntry", "ErrExist", "ErrNotExist", "FileInfo", "ModeSymlink", "PathError"},
-	"net":           {"ParseIP"},
+	"net":           nil,
 	"path/filepath": {"Abs", "Base", "Dir", "FromSlash", "IsAbs", "Join", "Rel", "Separator", "ToSlash"},
-	"net/http":      {"Client", "ErrUseLastResponse", "NewRequest", "Request"},
 }
 
 // guardArgs are members other code may use only as the called function, with a first argument
@@ -126,7 +122,7 @@ var guardCalls = map[string][]string{
 var guardUsed map[string]bool
 
 type scanPkg struct {
-	dir   string // "" for cli, "cloud" for cli/cloud
+	dir   string // "" for cli
 	files map[string]*ast.File
 	info  *types.Info
 }
@@ -161,7 +157,7 @@ func guardSetup() error {
 	return g.err
 }
 
-// fileScan scans the tree with over replacing files by name ("check.go", "cloud/cloud.go") and
+// fileScan scans the tree with over replacing files by name ("check.go") and
 // named as the named functions, and returns what it refuses.
 func fileScan(over map[string]string, named map[string][]string) ([]string, error) {
 	if err := guardSetup(); err != nil {
@@ -176,7 +172,7 @@ func fileScan(over map[string]string, named map[string][]string) ([]string, erro
 	add := func(format string, a ...any) { bad = append(bad, fmt.Sprintf(format, a...)) }
 	ctx := build.Default
 	guardUsed = map[string]bool{}
-	for _, dir := range []string{"", "cloud"} {
+	for _, dir := range []string{""} {
 		abs := filepath.Join(top, dir)
 		ents, err := os.ReadDir(abs)
 		if err != nil {
@@ -343,7 +339,7 @@ func scanPackage(p *scanPkg, named map[string][]string) []string {
 		}
 		for _, s := range f.Imports {
 			path := strings.Trim(s.Path.Value, `"`)
-			if !slices.Contains(guardImports, path) && !slices.Contains(guardFileImports[rel], path) {
+			if !slices.Contains(guardImports, path) {
 				add("%s imports %s, which the file scan does not allow outside the file layer", rel, path)
 			}
 		}

@@ -416,7 +416,7 @@ func TestWorkspaceCheckInitLocal(t *testing.T) {
 	f.repo(solo, map[string]string{"CLAUDE.md": "# solo\n", "AGENTS.md": "# solo\n"})
 	exclude(solo)
 	out, code := wsRun(t, solo, init...)
-	if code != 0 || !strings.Contains(out, "Local only: git ignores .hindsight/. Its lessons stay on this machine unless you run hs sync.") ||
+	if code != 0 || !strings.Contains(out, "Local only: git ignores .hindsight/. Its lessons stay on this machine.") ||
 		!strings.Contains(out, "Installed no Codex hooks") {
 		t.Fatalf("hs init --local: exit %d\n%s", code, out)
 	}

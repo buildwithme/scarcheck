@@ -2793,7 +2793,7 @@ func openHome(k homeKind, rel string) (io.ReadCloser, error) {
 }
 
 // writeHome replaces a home file through a temp file and never loosens it: an existing file keeps
-// its mode, tightened to mode (a 0644 credentials file becomes 0600, a 0600 settings file stays
+// its mode, tightened to mode (a 0644 file becomes 0600, a 0600 settings file stays
 // 0600), and a new one gets mode &^ umask. The missing folders are made 0700, and the kind's own
 // folder is tightened to 0700; the agent kind's is the home folder, the person's, left as it is.
 // A link at the name is followed, so the file it names gets the bytes and the link stays.

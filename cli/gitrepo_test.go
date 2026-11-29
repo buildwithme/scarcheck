@@ -10,8 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,8 +22,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/buildwithme/hindsight/cli/cloud"
 )
 
 // Acceptance checks of the memory guard and the pinned repo (docs/specs/hands-off-p1b-repo-check.md),
@@ -671,35 +667,6 @@ exit 0`, helper, 3*gb)))
 	settings := filepath.Join(hookRepo, ".claude", "settings.json")
 	saveBackup(sr, settings, nil, false, []byte("{}\n"))
 	putFile(t, settings, "{}\n")
-	// A lesson the server deleted, in the repo and in the personal folder: a pull deletes both.
-	sdir, _ := filepath.EvalSymlinks(fakeRepo(t))
-	lp := filepath.Join(sdir, ".hindsight", "lessons", "L-002.md")
-	putFile(t, lp, "---\nid: L-002\n"+mistakeLesson+"---\n")
-	lb, _ := os.ReadFile(lp)
-	l, err := parseLesson(lp, lb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.Path = lp
-	xdg, testHome := os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HS_TEST_HOME") // personalDir's base, changed below for the key check
-	personal := filepath.Join(personalDir("acme"), "L-001.md")
-	putFile(t, personal, "---\nid: L-001\n"+mistakeLesson+"---\n")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"lessons":[],"deleted":["L-001","L-002"],"cursor":1}`)
-	}))
-	defer srv.Close()
-	cl, err := cloud.New(srv.URL, "hs_dev_x", version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cloud.Enabled = true
-	t.Cleanup(resetNetwork)
-	newPull := func() *syncRun {
-		return &syncRun{g: &Global{ui: &UI{out: io.Discard, err: io.Discard}}, r: &Repo{Root: sdir}, cl: cl, ws: "acme", repo: "o/r",
-			st:    &syncState{Lessons: map[string]syncEntry{"L-002": {Rev: 1, Hash: wireHash(toWire(l, "o/r"))}}, Personal: map[string]syncEntry{"L-001": {Rev: 1}}},
-			local: map[string]*Lesson{"L-002": l}, seen: map[string]*wireLesson{}, goneThere: map[string]bool{}, recreate: map[string]bool{}, gone: map[string]bool{}, noCopy: map[string]bool{}}
-	}
 	// appendJSONL's own gate: its folder and .gitignore are there, so ensureDir writes nothing.
 	pre := filepath.Join(fakeRepo(t), ".hindsight", "state")
 	putFile(t, filepath.Join(pre, ".gitignore"), "*\n")
@@ -755,9 +722,6 @@ exit 0`, helper, 3*gb)))
 	if !fileExists(backupPath(sr, settings)) {
 		t.Error("saveBackup removed the backup of a changed file after a memory stop")
 	}
-	if herr := newPull().pull(false, ""); herr != nil || !fileExists(lp) || !fileExists(personal) {
-		t.Errorf("hs sync after a memory stop: %v, repo copy there %v, personal copy there %v", herr, fileExists(lp), fileExists(personal))
-	}
 	// No crash report, no allow key, no settings folder: the memory error is what ended the command.
 	t.Setenv("HS_TEST_HOME", t.TempDir()) // no crash report and no key there yet
 	t.Setenv("HOME", t.TempDir())
@@ -791,12 +755,6 @@ exit 0`, helper, 3*gb)))
 	takeMemoryHit()
 	if err := writeGlobalHook(p, "", []byte("x"), 0o755); err != nil {
 		t.Errorf("writeGlobalHook once the command is over: %v", err)
-	}
-	// Positive control: with the error gone, the same pull deletes both copies.
-	t.Setenv("XDG_CONFIG_HOME", xdg)
-	t.Setenv("HS_TEST_HOME", testHome)
-	if herr := newPull().pull(false, ""); herr != nil || fileExists(lp) || fileExists(personal) {
-		t.Errorf("positive control: the pull once the command is over: %v, repo copy there %v, personal copy there %v", herr, fileExists(lp), fileExists(personal))
 	}
 }
 

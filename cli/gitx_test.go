@@ -2247,7 +2247,7 @@ func TestFixCommitAfterMatchesTheEmailExactly(t *testing.T) {
 }
 
 // HEAD movement is not ownership. Two shell calls, a checkout onto an existing tip,
-// and a commit made in a terminal write no commits log. Sync does not grow a session field.
+// and a commit made in a terminal write no commits log.
 func TestHeadMovementIsNotAFix(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
@@ -2308,10 +2308,6 @@ func TestHeadMovementIsNotAFix(t *testing.T) {
 				t.Fatalf("%s recorded %s", m, sha)
 			}
 		}
-	}
-	wire, _ := json.Marshal(toWire(&Lesson{Rule: "r", Status: "verified", Checks: []Check{}}, "acme/web"))
-	if bytes.Contains(wire, []byte("session")) || bytes.Contains(wire, []byte("commits")) || bytes.Contains(wire, []byte(c1)) {
-		t.Fatalf("sync payload grew session data: %s", wire)
 	}
 }
 
@@ -2420,8 +2416,7 @@ func TestDraftSkipsRenamedFiles(t *testing.T) {
 	}
 }
 
-// The trusted command gets hs's environment without GIT_*; ssh and the browser opener are
-// started by fixed paths.
+// The trusted command gets hs's environment without GIT_*.
 func TestOtherProcessesSkipPathAndGitVariables(t *testing.T) {
 	t.Setenv("GIT_"+"DIR", "/junk")
 	t.Setenv("GIT_INDEX_FILE", "/junk/index")
@@ -2429,20 +2424,6 @@ func TestOtherProcessesSkipPathAndGitVariables(t *testing.T) {
 	ok, msg, err := runCommand(`if env | grep -q '^GIT_'; then exit 3; fi; [ "$HS_KEEP" = yes ]`, t.TempDir(), 5*time.Second, nil)
 	if !ok || err != nil {
 		t.Errorf("the command saw GIT_* or lost the rest of the environment: %s %v", msg, err)
-	}
-	bin := t.TempDir()
-	fake := writeScript(t, filepath.Join(bin, "ssh"), `echo "hostname evil.example"`)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if p := sshCommand(false); p != "/usr/bin/ssh" {
-		t.Errorf("hs runs the ssh at %q", p)
-	}
-	if p := sshCommand(true); p != fake { // test builds keep a seam for ~/.ssh/config
-		t.Errorf("a test build runs the ssh at %q, want the one on PATH", p)
-	}
-	for _, goos := range []string{"darwin", "linux"} {
-		if p := browserOpener(goos); !filepath.IsAbs(p) {
-			t.Errorf("%s: the browser opener %q is found through PATH", goos, p)
-		}
 	}
 }
 
@@ -3138,7 +3119,7 @@ func TestJSONErrorIsTheTerminalText(t *testing.T) {
 }
 
 // Repo text inside a Why or a warning cannot forge a line: a command, a YAML key, a link target,
-// a settings file name, a rules file folder, a local rule in hs sync, a file a check could not
+// a settings file name, a rules file folder, a file a check could not
 // read, a crash message and a trust record error that hold a newline and a fake Fix line show
 // as one escaped line.
 func TestRepoTextCannotForgeLines(t *testing.T) {
@@ -3203,21 +3184,6 @@ func TestRepoTextCannotForgeLines(t *testing.T) {
 		t.Fatalf("positive control: the settings file is not refused:\n%s%s", so, se)
 	}
 	forged(t, "a settings file name", so+se)
-
-	// hs sync shows the local and the server rule of one lesson.
-	tr, fc := syncRepo(t)
-	t.Setenv("HS_TOKEN", "hs_dev_secret")
-	p := ".hindsight/lessons/L-001.md"
-	tr.write(p, strings.Replace(strings.Replace(tr.read(p), "rule: Use pnpm, not npm\n", "rule: \"Use pnpm"+fake+"\"\n", 1), "scope: repo\n", "scope: repo\nlearned_by: alex@example.com\n", 1))
-	fc.mu.Lock()
-	fc.put("L-001", map[string]any{"rule": "Use pnpm 9", "scope": "repo", "repo": "acme/web", "status": "verified", "learned_by": "alex@example.com",
-		"evidence": []any{map[string]any{"commit": "abc1234"}}}, 2, "sam@example.com")
-	fc.mu.Unlock()
-	so, se = tr.hs(5, "sync")
-	if !strings.Contains(se, "has another rule on the server") {
-		t.Fatalf("positive control: no rule warning:\n%s%s", so, se)
-	}
-	forged(t, "the sync rule warning", so+se)
 
 	// Messages built from an error that holds repo text: a file a check could not read, a crash,
 	// a trust record that could not be written. The crash report goes to this test's own home.

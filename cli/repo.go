@@ -12,9 +12,11 @@ import (
 	"io"
 	"io/fs"
 	"math/bits"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -591,8 +593,7 @@ type Event struct {
 	Lesson  string    `json:"lesson,omitempty"`
 	Source  string    `json:"source,omitempty"`
 	Session string    `json:"session,omitempty"`
-	// Detail can hold a file path or a (redacted) command. It stays on this machine:
-	// a future hs sync sends counts per lesson only, never Detail.
+	// Detail can hold a file path or a (redacted) command. It stays on this machine.
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -1399,9 +1400,8 @@ func short(sha string) string {
 	return sha
 }
 
-// nextLessonNumber is past every lesson file and every id the sync state names. A listing or a
-// sync.json that is there but refused stops the caller, since a number could be used twice; its
-// error names that file.
+// nextLessonNumber is past every lesson file. A listing that is there but refused stops the
+// caller, since a number could be used twice; its error names that file.
 func nextLessonNumber(r *Repo) (int, error) {
 	d, err := r.homeFiles()
 	if err != nil {
@@ -1416,25 +1416,6 @@ func nextLessonNumber(r *Repo) (int, error) {
 		name := strings.TrimSuffix(e.Name(), ".md")
 		if v, err := strconv.Atoi(strings.TrimPrefix(name, "L-")); err == nil && v > n {
 			n = v
-		}
-	}
-	// Also past every id this repo has seen on the server, personal ones included:
-	// their files live outside .hindsight/lessons.
-	var st syncState
-	switch b, err := d.readIn(".hindsight/state/sync.json", 4<<20, noLinks); {
-	case err == nil:
-		json.Unmarshal(b, &st)
-	case !errors.Is(err, fs.ErrNotExist):
-		return 0, withRel(".hindsight/state/sync.json", err)
-	}
-	if st.MaxID > n { // an id this checkout's sync has seen (or below next_id) is not reused
-		n = st.MaxID
-	}
-	for _, m := range []map[string]syncEntry{st.Lessons, st.Personal} {
-		for id := range m {
-			if v, err := strconv.Atoi(strings.TrimPrefix(id, "L-")); err == nil && v > n {
-				n = v
-			}
 		}
 	}
 	return n + 1, nil
@@ -1467,4 +1448,77 @@ func realPath(p string) string {
 		}
 		rest = filepath.Join(filepath.Base(d), rest)
 	}
+}
+
+// originURL is the first remote.origin.url.
+// insteadOf rewriting is not applied.
+func originURL(root string) string {
+	out, err := git(root, "config", "--get-all", "remote.origin.url")
+	if err != nil {
+		return ""
+	}
+	first, _, _ := strings.Cut(out, "\n")
+	return first
+}
+
+// splitRemote cuts scheme://[user@]host[:port]/path or [user@]host:path into host and path.
+func splitRemote(raw string) (host, path string) {
+	raw = strings.TrimSpace(raw)
+	if i := strings.Index(raw, "://"); i >= 0 {
+		if u, err := url.Parse(raw); err == nil && u.Scheme != "file" {
+			return u.Hostname(), u.Path
+		}
+	} else if c := strings.Index(raw, ":"); c > 0 && !strings.Contains(raw[:c], "/") {
+		return raw[strings.LastIndex(raw[:c], "@")+1 : c], raw[c+1:]
+	}
+	return "", ""
+}
+
+// hostedSlug turns a remote into the repo name hs init writes:
+// owner/name for github.com (also www. and ssh.github.com, GitHub's names for it),
+// host/owner/name for any other host, lowercase, .git dropped. A private host (localhost, an IP,
+// .local, a tailnet or router name...) gives "", and so does a subgroup path (host/group/sub/name):
+// shortening it could merge repos. The cases are in docs/testdata/repo-slugs.json.
+func hostedSlug(raw string) string {
+	host, path := splitRemote(raw)
+	return slugOf(host, path)
+}
+
+func slugOf(host, path string) string {
+	host = strings.ToLower(host)
+	if host == "www.github.com" || host == "ssh.github.com" {
+		host = "github.com"
+	}
+	parts := strings.Split(strings.TrimSuffix(strings.ToLower(strings.Trim(path, "/")), ".git"), "/")
+	if !publicHost(host) || len(parts) != 2 {
+		return ""
+	}
+	for _, p := range parts {
+		if !slugPartRe.MatchString(p) || p == "." || p == ".." {
+			return ""
+		}
+	}
+	if host == "github.com" {
+		return parts[0] + "/" + parts[1]
+	}
+	return host + "/" + parts[0] + "/" + parts[1]
+}
+
+var (
+	slugPartRe = regexp.MustCompile(`^[a-z0-9_.-]{1,100}$`)
+	hostRe     = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+)
+
+// publicHost is a dotted name with a letter TLD that is not a
+// private suffix, so no IPs, localhost or .local. A tailnet (.ts.net) or FRITZ!Box (.fritz.box)
+// name ends in a public suffix but still names a machine.
+func publicHost(h string) bool {
+	if !hostRe.MatchString(h) || strings.HasSuffix(h, ".ts.net") || strings.HasSuffix(h, ".fritz.box") {
+		return false
+	}
+	switch h[strings.LastIndex(h, ".")+1:] {
+	case "local", "localhost", "localdomain", "internal", "lan", "home", "corp", "intranet", "test", "invalid", "example", "arpa":
+		return false
+	}
+	return true
 }

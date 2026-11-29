@@ -1629,7 +1629,7 @@ func TestRepoFileHomeOpenRefused(t *testing.T) {
 }
 
 // Home writes the person did not ask for, the allowance key and a crash report, are not counted in
-// what a cancel says was written; the credentials are.
+// what a cancel says was written; a file the person asked for is.
 func TestRepoFileHomeWritesCounted(t *testing.T) {
 	t.Setenv("HS_TEST_HOME", t.TempDir())
 	count := func() int { writeMu.Lock(); defer writeMu.Unlock(); return wrote }
@@ -1647,11 +1647,11 @@ func TestRepoFileHomeWritesCounted(t *testing.T) {
 	if c := count(); c != n {
 		t.Errorf("a crash report counted %d files", c-n)
 	}
-	if err := saveCreds(&Creds{Token: "x"}); err != nil {
+	if err := writeHome(homeConfig, "asked.json", []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if c := count(); c != n+1 {
-		t.Errorf("saving the credentials counted %d files, want 1", c-n)
+		t.Errorf("writing a config file counted %d files, want 1", c-n)
 	}
 }
 

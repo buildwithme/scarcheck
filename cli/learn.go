@@ -970,8 +970,8 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		l.Body += "\n"
 	}
 	l.Body += "Fix: " + fix
-	// Check what hs sync sends (a pasted soft hyphen would only show up as a skipped push).
-	// wireBody drops the subject lines, so an emoji in a commit subject never blocks.
+	// A pasted soft hyphen would hide in every rules file the lesson reaches.
+	// bodyNoSubjects drops the subject lines, so an emoji in a commit subject never blocks.
 	if at := hiddenAt(l.Rule, false, true); at != "" {
 		hint := "Retype it, or paste it as plain text"
 		if f.str("rule", "") == "" { // made from the correction or the commit subject
@@ -979,7 +979,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 		return nil, usageErr("The rule has a hidden character, "+at, hint)
 	}
-	if at := hiddenAt(wireBody(l), true, true); at != "" {
+	if at := hiddenAt(bodyNoSubjects(l), true, true); at != "" {
 		return nil, usageErr("The fix text has a hidden character, "+at, "Retype it, or paste it as plain text")
 	}
 	u.Line("%s Rule        %s", u.sym("✓"), visibleSource(l.Rule))
@@ -1494,11 +1494,36 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 	return replayData(l, replays), nil
 }
 
-// idCapErr: the workspace counter (next_id) or a lesson here reached L-999999, the server's
-// id rule. The counter is never lowered, so deleting that lesson does not help.
-// shortcut: no automatic way out; upgrade when a server API can hand out unused lower ids.
+// idCapErr: a lesson here reached L-999999, the id rule's last number.
+// shortcut: no automatic way out; upgrade by renumbering into unused lower ids.
 func idCapErr() *HSError {
 	return &HSError{Code: "HS001", Exit: 2, Message: "No free lesson id below L-999999",
-		Why: "The server takes L- and up to 6 digits, and the workspace counter or a lesson here is at L-999999. Deleting that lesson does not lower the counter.",
-		Fix: []string{"Write the lesson file by hand in .hindsight/lessons/ with an id no lesson uses (file name and id:), then hs sync"}}
+		Why: "Lesson ids are L- and up to 6 digits, and a lesson here is at L-999999.",
+		Fix: []string{"Write the lesson file by hand in .hindsight/lessons/ with an id no lesson uses (file name and id:)"}}
+}
+
+// learnedFrom is the body line hs learn --from-commit writes; it holds the commit subject.
+var learnedFrom = regexp.MustCompile(`(?m)^Learned from [0-9a-f]+: .*\n*`)
+
+// bodyNoSubjects is the lesson text without commit subjects in the body. It drops the
+// "Learned from <sha>: <subject>" line and a line that is only a subject (the Fix: line of
+// hs learn --from-commit). A line that only mentions the subject (a "wip" in the why text)
+// stays, and so does a fix text the user wrote.
+func bodyNoSubjects(l *Lesson) string {
+	body := learnedFrom.ReplaceAllString(l.Body, "")
+	for _, e := range l.Evidence {
+		_, subj, _ := strings.Cut(strings.TrimSpace(e.Commit), " ")
+		if subj = strings.TrimSpace(subj); subj == "" {
+			continue
+		}
+		var keep []string
+		for _, ln := range strings.Split(body, "\n") {
+			// The default fix line is the subject without its "fix:" label, so compare without it.
+			if t := stripFixLabel(strings.TrimPrefix(strings.TrimSpace(ln), "Fix:")); t != stripFixLabel(subj) && t != stripFixLabel(redact(subj)) {
+				keep = append(keep, ln)
+			}
+		}
+		body = strings.Join(keep, "\n")
+	}
+	return strings.TrimSpace(body)
 }

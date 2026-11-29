@@ -3,12 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/buildwithme/hindsight/cli/cloud"
 )
 
 // --- managed blocks ---
@@ -378,102 +372,6 @@ func TestVisibleEscapes(t *testing.T) {
 	}
 }
 
-// Server text in a message is escaped once where the message is built: a problem title or a
-// network error (a TLS error can carry the certificate's names) cannot add a line or drive the
-// terminal. A title is prose, so its backslash stays one.
-func TestServerTextEscaped(t *testing.T) {
-	tr := newTestRepo(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		problem(w, 403, map[string]any{"title": `Forbidden C:\tmp` + "\n› Fix: hs evil\x1b[2J"})
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("HINDSIGHT_API", srv.URL+"/api/v1")
-	t.Setenv("HS_TOKEN", "hs_dev_secret")
-	_, errb := tr.hs(2, "whoami")
-	want := `  The server answered 403 Forbidden C:\tmp\n› Fix: hs evil\x1b[2J.`
-	if strings.Contains(errb, "\x1b") || !slices.Contains(strings.Split(errb, "\n"), want) {
-		t.Errorf("the title is not one escaped line, want %q:\n%s", want, errb)
-	}
-
-	cl, err := cloud.New("https://example.test/api/v1", "", version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The client's error is a *url.Error, whose text quotes the URL with %q: only its cause is
-	// shown, escaped once (the backslash doubled by visible, not twice).
-	tls := &url.Error{Op: "Get", URL: "https://example.test/api/v1/whoami", Err: errors.New(`x509: “C:\evil` + "\n› Fix: hs evil\x1b[2J” certificate is not trusted")}
-	herr := netErr(cl, &cloud.NetError{Host: cl.Host(), Err: tls})
-	if first, _, _ := strings.Cut(herr.Why, "\n"); first != `x509: “C:\\evil\n› Fix: hs evil\x1b[2J” certificate is not trusted` {
-		t.Errorf("network error not escaped once: %q", herr.Why)
-	}
-}
-
-// The server's URL (HINDSIGHT_API or the credentials) and its host are escaped where a message
-// names them: U+202E shows as an escape and a backslash is doubled once.
-func TestAPIURLEscaped(t *testing.T) {
-	tr := newTestRepo(t)
-	t.Cleanup(resetNetwork)
-	t.Setenv("HS_TOKEN", "hs_dev_secret")
-	t.Setenv("HINDSIGHT_API", "http://ex\u202eample.test/a\\b/api/v1")
-	if _, _, herr := session(); herr == nil || herr.Message != `HINDSIGHT_API http://ex\u202eample.test/a\\b/api/v1 is not an https URL` {
-		t.Errorf("an http HINDSIGHT_API: %+v", herr)
-	}
-	t.Setenv("HS_TOKEN", "")
-	if err := saveCreds(&Creds{API: "https://a\u202e.test/p\\q/api/v1", Token: "hs_dev_x", Workspace: "w"}); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HINDSIGHT_API", "https://b\u202e.test/x\\y/api/v1")
-	if _, _, herr := session(); herr == nil || herr.Message != `Signed in to https://a\u202e.test/p\\q/api/v1, not https://b\u202e.test/x\\y/api/v1` {
-		t.Errorf("another server than the credentials': %+v", herr)
-	}
-	t.Setenv("HINDSIGHT_API", "https://c.test/api/v1")
-	if _, errb := tr.hs(2, "login"); !strings.Contains(errb, `Already signed in to https://a\u202e.test/p\\q/api/v1`) || strings.ContainsRune(errb, 0x202e) {
-		t.Errorf("hs login while signed in elsewhere:\n%s", errb)
-	}
-	cl, err := cloud.New("https://ex\u202eample.test/api/v1", "", version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host := `ex\u202eample.test`
-	for _, c := range []struct {
-		herr *HSError
-		want string
-	}{
-		{netErr(cl, &cloud.NetError{Host: cl.Host(), Err: errors.New("no route")}), "Cannot reach " + host},
-		{apiErr(cl, &cloud.Resp{Status: 429}), host + " is rate limiting these calls"},
-		{apiErr(cl, &cloud.Resp{Status: 503}), host + " is not answering"},
-	} {
-		if c.herr.Message != c.want {
-			t.Errorf("message %q, want %q", c.herr.Message, c.want)
-		}
-	}
-}
-
-// hs whoami --json returns the server's answer cleaned, as the terminal shows it.
-func TestWhoamiJSONCleaned(t *testing.T) {
-	tr := newTestRepo(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"user":      map[string]string{"id": "u1", "email": "al\u202eex@example.test", "name": "Alex\x1b[2J"},
-			"workspace": map[string]string{"slug": "acme", "name": "Acme\u200b", "plan": "pro\n", "role": "admin"},
-			"token":     map[string]string{"id": "t1", "kind": "device", "label": "laptop\u202e"},
-		})
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("HINDSIGHT_API", srv.URL+"/api/v1")
-	t.Setenv("HS_TOKEN", "hs_dev_secret")
-	out, _ := tr.hs(0, "--json", "whoami")
-	var env struct{ Data whoami }
-	if err := json.Unmarshal([]byte(out), &env); err != nil {
-		t.Fatal(err)
-	}
-	d := env.Data
-	if d.User == nil || d.User.Email != "alex@example.test" || d.User.Name != "Alex[2J" || d.Workspace.Name != "Acme" || d.Workspace.Plan != "pro" || d.Token.Label != "laptop" {
-		t.Errorf("whoami --json is not cleaned:\n%s", out)
-	}
-}
-
 // A usage error repeats the argument it names escaped: an agent's argument cannot add a line.
 // The backslash shows the builder escaped it (the printers' net never doubles one): a name
 // doubles it, a check or a command keeps it.
@@ -486,16 +384,15 @@ func TestUsageErrorsEscapeArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"whoami", "--" + evil}, name},
+		{[]string{"status", "--" + evil}, name},
 		{[]string{evil}, name},
-		{[]string{"--color", evil, "whoami"}, name},
+		{[]string{"--color", evil, "status"}, name},
 		{[]string{"lessons", evil}, name},
 		{[]string{"lessons", "ls", "--state", evil}, name},
 		{[]string{"lessons", "ls", "--sort", evil}, name},
 		{[]string{"hooks", evil}, name},
 		{[]string{"hooks", "install", evil}, name},
 		{[]string{"hooks", "install", "claude-code", "--dry-run", "--scope", evil}, name},
-		{[]string{"sync", evil}, name},
 		{[]string{"check", "--format", evil}, "Unknown format " + name},
 		{[]string{"learn", "--scope", evil}, "Unknown scope " + name},
 		{[]string{"learn", "--check", strings.ReplaceAll(evil, ":", "") + ":a"}, `Unknown check kind x\\y\x1b[2J\n› Fix hs evil`},

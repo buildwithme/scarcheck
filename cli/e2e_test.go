@@ -35,7 +35,7 @@ func TestEndToEnd(t *testing.T) {
 	t.Setenv("HS_TEST_HOME", home) // the home hs's git reads, in place of GIT_CONFIG_GLOBAL
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")) // the allow key on Linux; on macOS HOME isolates it (~/Library/Application Support)
-	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "HINDSIGHT_API", "HS_TOKEN"} {
+	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -219,9 +219,5 @@ func TestEndToEnd(t *testing.T) {
 	hs(0, "hooks", "uninstall", "claude-code")
 	if settings, err := os.ReadFile(filepath.Join(repo, ".claude", "settings.json")); err == nil {
 		t.Fatalf("uninstall left the file install created:\n%s", settings)
-	}
-	// Nothing in this flow needed the network: no sync state was written.
-	if _, err := os.Stat(filepath.Join(home, ".config", "hindsight", "auth.json")); err == nil {
-		t.Fatal("auth state written")
 	}
 }

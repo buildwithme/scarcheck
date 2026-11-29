@@ -3404,8 +3404,7 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 	return "", nil
 }
 
-// touchesState is true for a command that reaches Hindsight's local record, the allow key
-// or the sign-in token.
+// touchesState is true for a command that reaches Hindsight's local record or the allow key.
 // Each word is cleaned first, so .hindsight//state and ./.hindsight/./state count, and
 // "cd .hindsight && cat state/x" or a glob like ~/.config/hindsight/*.key does too.
 // shortcut: catches the obvious spellings, not every path a shell can build; the key's
@@ -3424,7 +3423,7 @@ func touchesStateAt(s, cwd string, home bool) bool {
 	stateWord := false
 	for _, raw := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
 		w := foldKey(path.Clean(raw)) // macOS volumes fold names: .Hindsight/State and .hindſight/ﬆate are .hindsight/state
-		if strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/credentials") || strings.Contains(w, "hindsight/sessions") ||
+		if strings.Contains(w, "hindsight/allow") || strings.Contains(w, "hindsight/sessions") ||
 			keyGlob.MatchString(w) || globInConfig(w) {
 			return true
 		}
@@ -3480,36 +3479,33 @@ func recordsDir() string {
 	return p
 }
 
-// lockedFile: a path an edit tool may not write: the sign-in token, the allow key, the session
+// lockedFile: a path an edit tool may not write: the allow key, the session
 // records, or .hindsight/state.
-// Compared without letter case: on a default macOS volume .../Hindsight/Credentials is the same
-// file as .../hindsight/credentials (on Linux this only refuses a few more odd names).
+// Compared without letter case: on a default macOS volume .../Hindsight/Allow.key is the same
+// file as .../hindsight/allow.key (on Linux this only refuses a few more odd names).
 // An existing file is also compared by inode: another Unicode form of the name (APFS ignores
-// it), or a link to the token, is the same file.
+// it), or a link to the key, is the same file.
 func lockedFile(p string) bool {
 	if lockedText(p) == stateMsg {
 		return true
 	}
 	if a, err := os.Stat(p); err == nil {
-		for _, k := range []string{credsPath(), allowKeyPath()} {
-			if b, err := os.Stat(k); err == nil && os.SameFile(a, b) {
-				return true
-			}
+		if b, err := os.Stat(allowKeyPath()); err == nil && os.SameFile(a, b) {
+			return true
 		}
 	}
 	return false
 }
 
 // lockedText is what the protections say of the path p by its text alone, cleaned and folded as
-// lockedFile compares it, with no file system call: stateMsg for the sign-in token, the allow
-// key, the session records and .hindsight/state; configMsg for the two config files of any
+// lockedFile compares it, with no file system call: stateMsg for the allow key, the session records and .hindsight/state; configMsg for the two config files of any
 // .hindsight/, set up or not, so a folder planted to stop step 1 inside .hindsight/ (HEAD,
 // objects, refs) does not let a write to them through; "" otherwise.
 func lockedText(p string) string {
 	fold := func(p string) string { return foldKey(path.Clean(filepath.ToSlash(p))) } // text only: path, not filepath
 	s := fold(p)
 	switch d := recordsDir(); {
-	case s == fold(credsPath()) || s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/"),
+	case s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.hindsight/state/"),
 		d != "" && strings.HasPrefix(s+"/", fold(d)+"/"):
 		return stateMsg
 	case strings.HasSuffix(s, "/.hindsight/config.toml") || strings.HasSuffix(s, "/.hindsight/config.local.toml"):
@@ -3519,7 +3515,7 @@ func lockedText(p string) string {
 }
 
 // keyGlob is a glob in .hindsight/ or the config folder itself (~/.config/hindsight/*), next
-// to the token and the allow key; a glob in a Hindsight checkout (Hindsight/*.md) is fine.
+// to the allow key; a glob in a Hindsight checkout (Hindsight/*.md) is fine.
 // "support/": macOS Application Support, split at the space. globInConfig covers $XDG_CONFIG_HOME.
 var keyGlob = regexp.MustCompile(`(^|/)(\.hindsight|\.config/hindsight|support/hindsight)/[^/]*[*?[]`)
 
@@ -3530,10 +3526,10 @@ var keyGlob = regexp.MustCompile(`(^|/)(\.hindsight|\.config/hindsight|support/h
 var cfgGlob = regexp.MustCompile(`(\.config|application support|xdg_config_home\}?)["']?/hindsight/[^/\s"']*[*?[]`)
 
 func globInConfig(w string) bool {
-	if credsPath() == "" {
+	if allowKeyPath() == "" {
 		return false // no home folder, no config folder
 	}
-	d := foldKey(filepath.ToSlash(filepath.Dir(credsPath()))) + "/"
+	d := foldKey(filepath.ToSlash(filepath.Dir(allowKeyPath()))) + "/"
 	i := strings.Index(w, d)
 	return i >= 0 && strings.ContainsAny(strings.SplitN(w[i+len(d):], "/", 2)[0], "*?[")
 }

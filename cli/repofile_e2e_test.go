@@ -671,8 +671,8 @@ func TestE2EHooksFolderStillWorks(t *testing.T) {
 	})
 }
 
-// Check 5: hs learn and a sync pull with .hindsight/lessons a link to docs/ stop with HS020 and write nothing there.
-func TestE2ELessonsLinkStopsLearnAndPull(t *testing.T) {
+// Check 5: hs learn with .hindsight/lessons a link to docs/ stops with HS020 and writes nothing there.
+func TestE2ELessonsLinkStopsLearn(t *testing.T) {
 	t.Run("hs learn", func(t *testing.T) {
 		tr := newTestRepo(t)
 		tr.init("claude-code")
@@ -693,26 +693,6 @@ func TestE2ELessonsLinkStopsLearnAndPull(t *testing.T) {
 		}
 		e2eNoCrash(t, "hs learn")
 		e2eLands(t, filepath.Join(lessons, "L-001.md"), filepath.Join(tr.root, "docs", "L-001.md"))
-	})
-	t.Run("hs sync pull", func(t *testing.T) {
-		tr, fc := syncRepo(t)
-		t.Setenv("HS_TOKEN", "hs_dev_secret")
-		fc.mu.Lock()
-		fc.put("L-900", map[string]any{"rule": "Never commit .env", "scope": "repo", "repo": "acme/web", "status": "verified",
-			"checks": []any{map[string]any{"file-absent": []any{".env"}}}}, 1, "sam@example.com")
-		fc.mu.Unlock()
-		lessons := filepath.Join(tr.root, ".hindsight", "lessons")
-		if err := os.Rename(lessons, filepath.Join(tr.root, "docs")); err != nil {
-			t.Fatal(err)
-		}
-		symlink(t, "../docs", lessons)
-		docs := entriesUnder(t, filepath.Join(tr.root, "docs"))
-		hsE2E(t, 10*time.Second, tr.root, "", "--no-input", "sync", "pull").want(t, "hs sync pull", 1, "HS020", ".hindsight/lessons cannot be read")
-		if got := entriesUnder(t, filepath.Join(tr.root, "docs")); !sameTree(got, docs) {
-			t.Errorf("hs sync pull changed docs/:\n%v", got)
-		}
-		e2eNoCrash(t, "hs sync pull")
-		e2eLands(t, filepath.Join(lessons, "L-900.md"), filepath.Join(tr.root, "docs", "L-900.md"))
 	})
 }
 

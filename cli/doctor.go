@@ -10,7 +10,7 @@ import (
 
 // cmdDoctor runs the offline checks: hs on PATH, git, lessons, rules files, hooks and hook errors.
 // It writes nothing. Each problem or warning prints with its fix. A problem exits 1, a warning does not.
-// shortcut: no network checks, --fix or --report yet; build them with sync's launch.
+// shortcut: no --fix or --report yet.
 func cmdDoctor(g *Global, args []string) (any, *HSError) {
 	f, perr := parseFlags(args, map[string]bool{"fix": false, "offline": false, "report": false})
 	if perr != nil {

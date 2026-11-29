@@ -39,7 +39,7 @@ func learnSubject(t *testing.T, subject string) (*testRepo, *Lesson) {
 }
 
 // A "fix(scope):" commit subject gives one Fix label, not "Fix: fix(scope): ...",
-// and sync still drops that subject-made line, also when the subject repeats the label.
+// and bodyNoSubjects still drops that subject-made line, also when the subject repeats the label.
 func TestFixLabelOnce(t *testing.T) {
 	for _, subject := range []string{"fix(dates): use dayjs, not moment", "Fix: fix(dates): use dayjs, not moment",
 		"fix:" + nbsp + "use dayjs, not moment", "fix(dates):" + ideo + "use dayjs, not moment"} {
@@ -48,8 +48,8 @@ func TestFixLabelOnce(t *testing.T) {
 			if got := l.Fix(); got != "use dayjs, not moment" {
 				t.Fatalf("Fix() = %q\n%s", got, l.Body)
 			}
-			if w := wireBody(l); strings.Contains(w, "dayjs") {
-				t.Fatalf("commit subject left the machine: %q", w)
+			if w := bodyNoSubjects(l); strings.Contains(w, "dayjs") {
+				t.Fatalf("commit subject kept: %q", w)
 			}
 			tr.hs(0, "compile")
 			if md := tr.read("CLAUDE.md"); !strings.Contains(md, "**L-001** Use dayjs, not moment. Fix: use dayjs, not moment\n") {
@@ -64,15 +64,15 @@ func TestFixLabelOnce(t *testing.T) {
 }
 
 // A trailing Unicode space after an empty secret label must not make learn and
-// wireBody redact different strings.
+// bodyNoSubjects redact different strings.
 func TestTrailingSpaceSubjectStaysLocal(t *testing.T) {
 	_, l := learnSubject(t, "fix: drop api_key="+nbsp)
-	if w := wireBody(l); strings.Contains(w, "api_key") {
-		t.Fatalf("commit subject left the machine: %q", w)
+	if w := bodyNoSubjects(l); strings.Contains(w, "api_key") {
+		t.Fatalf("commit subject kept: %q", w)
 	}
 }
 
-// The rule made from a subject is synced, so its secrets are masked before
+// The rule made from a subject goes into rules files, so its secrets are masked before
 // ruleFromText capitalizes or folds spaces.
 func TestRuleFromSubjectIsRedacted(t *testing.T) {
 	for subject, secret := range map[string]string{ // secret: the part that must not survive

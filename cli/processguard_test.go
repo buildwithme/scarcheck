@@ -32,11 +32,8 @@ var processCalls = map[string][]string{"os/exec": {"Command", "CommandContext", 
 // processMethods start an exec.Cmd, whatever the selector's receiver.
 var processMethods = []string{"Start", "Run", "Output", "CombinedOutput"}
 
-// processAllowed start what they like.
-var processAllowed = map[string]bool{"sync.go:sshHostName": true, "account.go:openBrowser": true}
-
 // processSeeds reach a process, besides what uses a processCall, a processMethod or a runner internal.
-var processSeeds = []string{"runCommand", "openBrowser", "sshHostName", "startCommand", "endCommand"}
+var processSeeds = []string{"runCommand", "startCommand", "endCommand"}
 
 func inGitx(file, _ string) bool { return file == "gitx.go" }
 
@@ -113,7 +110,7 @@ var darwinFile = regexp.MustCompile(`_darwin(_amd64|_arm64)?\.go$`)
 var deniedStd = []string{"C", "plugin", "net/http/cgi", "net/http/fcgi", "go/build", "go/importer", "runtime/cgo", "reflect"}
 
 // outsideStd are the only imports from outside the standard library.
-var outsideStd = []string{"gopkg.in/yaml.v3", "github.com/BurntSushi/toml", "github.com/buildwithme/hindsight/cli/cloud"}
+var outsideStd = []string{"gopkg.in/yaml.v3", "github.com/BurntSushi/toml"}
 
 // builtExts are the files besides .go that Go builds into a package (go/build's fileListForExt, Go 1.26).
 var builtExts = []string{".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx", ".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".swig", ".swigcxx", ".syso"}
@@ -1016,7 +1013,7 @@ func checkDecl(d guardDecl, pkg *guardPkg) []string {
 				if !called || len(call.Args) == 0 || !sysNumber(gf, call.Args[0], pkg.sysOK) {
 					bad = append(bad, rawSysMsg(where, sel))
 				}
-			case slices.Contains(processCalls[p], sel) && !processAllowed[where]:
+			case slices.Contains(processCalls[p], sel):
 				ok := false
 				switch {
 				case p == "os/exec" && sel == "Cmd":
@@ -1028,7 +1025,7 @@ func checkDecl(d guardDecl, pkg *guardPkg) []string {
 					bad = append(bad, where+" uses "+x+"."+sel)
 				}
 			}
-			if slices.Contains(processMethods, sel) && !processAllowed[where] && !once("."+sel, called) {
+			if slices.Contains(processMethods, sel) && !once("."+sel, called) {
 				bad = append(bad, where+" uses ."+sel)
 			}
 		case *ast.Ident:
@@ -1280,9 +1277,6 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		one("gitx.go", gitx("\tcmd.Args[0] = \"sh\""), "gitx.go:gitExec sets .Args"),
 		one("gitx.go", gitx("\tcopy(cmd.Args, []string{\"sh\"})"), "gitx.go:gitExec uses .Args"),
 		one("gitx.go", gitx("\tother := gitCommand; *cmd = *other(nil, \"sh\", nil)"), "gitx.go:gitExec uses gitCommand", "gitx.go:gitExec sets a whole exec.Cmd"),
-		// Account and sync keep their own process, by name, without a receiver.
-		one("sync.go", execFile+"type T struct{}\nfunc (T) sshHostName() { _ = exec.Command(\"ssh\") }\n", "sync.go:(T).sshHostName uses exec.Command"),
-		one("account.go", execFile+"func openBrowser() { exec.Command(\"open\").Start() }\ntype T struct{}\nfunc (T) openBrowser() { _ = exec.Command }\n", "account.go:(T).openBrowser uses exec.Command"),
 		// Imports, directives and the build.
 		one("dot.go", "package main\nimport . \"os/exec\"\nfunc planted() {}\n", "dot.go dot-imports os/exec"),
 		one("cgo.go", "package main\nimport \"C\"\nfunc planted() {}\n", "cgo.go imports C"),
@@ -1294,7 +1288,7 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		one("x.go", "package main\nimport \"vendor/golang.org/x/net/dns/dnsmessage\"\n", "x.go imports vendor/golang.org/x/net/dns/dnsmessage"),
 		one("x.go", "package main\nimport \"reflect\"\n", "x.go imports reflect"),
 		one("x.go", "package main\nimport \"math/bits\"\n"),
-		one("cloud/x.go", "package cloud\nimport \"gopkg.in/yaml.v3\"\n"),
+		one("lib/x.go", "package lib\nimport \"gopkg.in/yaml.v3\"\n"),
 		one("x.go", "package main\nimport _ \"unsafe\"\n//go:linkname planted os.startProcess\nfunc planted()\n", "x.go has //go:linkname"),
 		one("x.go", "package main\n//go:cgo_import_dynamic planted planted \"libc.dylib\"\n", "x.go has //go:cgo_"),
 		one("+go.mod", "replace gopkg.in/yaml.v3 => ./yaml\n", "go.mod has a replace"),
@@ -1356,7 +1350,7 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		one("helper.go", "package main\nfunc caller(f *fill) { f.tree = commitTree(\"\", \"\") }\n", "helper.go:caller hands commitTree to .tree"),
 		one("helper.go", "package main\nfunc caller(cr *checkRun) { cr.fill.done = func() { runGit(\"x\") } }\n", "helper.go:caller hands runGit to .done"),
 		one("helper.go", "package main\nfunc caller() { f, _ := fillTree(\"\", \"\"); f.done = func() { runGit(\"x\") } }\n", "helper.go:caller hands runGit to .done"),
-		one("helper.go", "package main\nfunc caller(cr *checkRun, s *syncState) { cr.tree, _ = commitTree(\"\", \"\"); s.repo = gitRoot(\"\") }\n"),
+		one("helper.go", "package main\ntype planted struct{ repo string }\nfunc caller(cr *checkRun, s *planted) { cr.tree, _ = commitTree(\"\", \"\"); s.repo = gitRoot(\"\") }\n"),
 		one("helper.go", "package main\nfunc caller() *fill { return &fill{done: func() { runGit(\"x\") }} }\n", "helper.go:caller hands runGit to fill"),
 		one("helper.go", "package main\nfunc caller() []fill { return []fill{{done: func() { runGit(\"x\") }}} }\n", "helper.go:caller hands runGit to fill"),
 		one("helper.go", "package main\ntype myFill = fill\nfunc caller() *myFill { return &myFill{done: func() { runGit(\"x\") }} }\n", "helper.go:caller hands runGit to myFill"),
@@ -1447,7 +1441,7 @@ func TestNoOtherProcessStarts(t *testing.T) {
 		one("+check.go", "func planted() { syscall.Syscall(syscall.SYS_IOCTL, 0, uintptr(syscall.TIOCGPGRP), 0) }\n", ioctlMsg("check.go:planted")),
 	}
 	// Every helper that reaches git or a command is off limits to the fill.
-	for _, name := range []string{"git", "runGit", "runCommand", "startCommand", "endCommand", "openBrowser", "sshHostName", "commitTree", "indexTree",
+	for _, name := range []string{"git", "runGit", "runCommand", "startCommand", "endCommand", "commitTree", "indexTree",
 		"gitConfigGet", "gitRepoOf", "gitRepoConfig", "gitRoot", "gitBinary", "gitVersionCheck", "findGit", "gitCandidates",
 		"hasHead", "resolveCommit", "repoRoot", "openRepo", "stagedIndexErr", "gitUser", "hooksFolder", "fixCommitAfter", "originURL", "gitRun"} {
 		rows = append(rows, one("+fill_links.go", "func planted() { _ = "+name+" }\n", "fill_links.go:planted uses "+name))

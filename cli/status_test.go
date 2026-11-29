@@ -26,7 +26,7 @@ func TestStatus(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("hs status: exit %d\n%s%s", code, out, errb)
 	}
-	for _, want := range []string{"acme/web · 2 lessons", "2 apply here", "1 verified", "1 draft", "caught   0 repeats here", "claude-code", "hs login to sync"} {
+	for _, want := range []string{"acme/web · 2 lessons", "2 apply here", "1 verified", "1 draft", "caught   0 repeats here", "claude-code"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("hs status: want %q in:\n%s", want, out)
 		}

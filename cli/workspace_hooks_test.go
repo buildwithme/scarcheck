@@ -1216,7 +1216,7 @@ func TestWorkspaceInitHusky(t *testing.T) {
 	r := mk("r")
 	out, code := wsRun(t, r, init...)
 	if code != 0 || skip(out, ".husky", "your team shares its hooks") != 1 ||
-		!strings.Contains(out, "Local only: git ignores .hindsight/. Its lessons stay on this machine unless you run hs sync.") {
+		!strings.Contains(out, "Local only: git ignores .hindsight/. Its lessons stay on this machine.") {
 		t.Fatalf("hs init --local with husky: exit %d, want 0 with one husky skip line\n%s", code, out)
 	}
 	if got := fileBytes(filepath.Join(r, ".husky", "pre-commit")); got != huskyHook {

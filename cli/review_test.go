@@ -37,7 +37,7 @@ func newTestRepo(t *testing.T) *testRepo {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tr.home, ".cache"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tr.home, ".gitconfig"))
 	t.Setenv("NO_COLOR", "1")
-	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "HINDSIGHT_API", "HS_TOKEN"} {
+	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -701,3 +701,12 @@ func TestHelpAndVersionCommands(t *testing.T) {
 }
 
 // --- privacy: the free CLI must not be able to reach the network ---
+
+// lessonRepo is a repo after hs init with a verified lesson that blocks npm i, and a draft.
+func lessonRepo(t *testing.T) *testRepo {
+	tr := newTestRepo(t)
+	tr.init("claude-code")
+	tr.lesson("L-001", "rule: Use pnpm, not npm\nscope: repo\nstatus: verified\nevidence:\n  - commit: abc1234\n    correction: Claude Code session 3f2a9c, turn 2\nchecks:\n  - block-command: \"^npm i\"\n")
+	tr.lesson("L-002", "rule: A draft stays here\nscope: repo\nstatus: draft\nchecks:\n  - file-absent: [x.lock]\n")
+	return tr
+}

@@ -804,39 +804,6 @@ func TestHooksWriteErrorsSayWritten(t *testing.T) {
 	})
 }
 
-// Saving or removing the credentials fails with HS030 and a plain message, never a crash report.
-func TestCredsErrorsArePlain(t *testing.T) {
-	for _, k := range []string{"CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "HS_TOKEN"} {
-		t.Setenv(k, "")
-		os.Unsetenv(k)
-	}
-	u := &UI{out: io.Discard, err: io.Discard}
-	c := &Creds{API: "https://x.test/api/v1", Token: "hs_dev_x", Workspace: "w", Device: "d", Kind: "key"}
-	t.Setenv("HS_TEST_HOME", "not-absolute") // homePath takes only an absolute home, as one "" from the user record
-	if _, herr := signedIn(u, c, "w"); herr == nil || herr.Code != "HS030" || herr.Message != "The home folder is not known, so the token was not saved" {
-		t.Errorf("login with no home folder: %+v", herr)
-	}
-	if os.Getuid() == 0 {
-		t.Skip("root writes into a read-only folder")
-	}
-	home := t.TempDir()
-	t.Setenv("HS_TEST_HOME", home)
-	if err := saveCreds(c); err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := homePath(homeConfig, "")
-	os.Chmod(cfg, 0o500)
-	t.Cleanup(func() { os.Chmod(cfg, 0o700) })
-	want := "credentials cannot be written: " + reasonOpen(syscall.EACCES)[len("cannot be opened: "):]
-	if _, herr := signedIn(u, c, "w"); herr == nil || herr.Code != "HS030" || !strings.Contains(herr.Message, want) {
-		t.Errorf("login with a read-only config folder: %+v, want HS030 and %q", herr, want)
-	}
-	if _, herr := cmdLogout(&Global{ui: u}, nil); herr == nil || herr.Code != "HS030" || !strings.Contains(herr.Message, want) {
-		t.Errorf("logout with a read-only config folder: %+v, want HS030 and %q", herr, want)
-	}
-	hkNoCrash(t, home)
-}
-
 // A hooks folder of the person's own comes from the call that gave its scope. A git whose path call
 // names another folder than its config call (a repo config swapped in between, as a loop that flips
 // .git/config does) gets nothing written or removed there: the folder is the person's value.

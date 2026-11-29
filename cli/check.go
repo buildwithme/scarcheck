@@ -175,10 +175,10 @@ func (cr *checkRun) run(l *Lesson) {
 			continue
 		}
 		if c.Kind() == "command" && (!cr.ci || cr.unreviewed[l.Path]) && !cr.trusted[commandHash(c.Command)] {
-			// A teammate's lesson can bring a new command in with a pull; it runs here only
+			// A teammate's lesson can bring a new command in with a git pull; it runs here only
 			// after someone on this machine has seen it (hs learn or hs lessons verify).
 			// --ci skips this only for lesson files git has unchanged at HEAD: a pull request
-			// reviewed those. A lesson hs sync wrote, or an edited one, needs trust in CI too.
+			// reviewed those. An edited one needs trust in CI too.
 			cr.untrusted = append(cr.untrusted, Skipped{l.ID, "command", c.Command})
 			continue
 		}
@@ -1971,8 +1971,8 @@ func unreviewedLessons(r *Repo, ls []*Lesson) map[string]bool {
 		}
 		return m
 	}
-	// --ignored too: a team that keeps lessons out of git gets every lesson from hs sync,
-	// and git status lists those files only with it ("!! path").
+	// --ignored too: a repo that keeps lessons out of git (hs init --local) has them only as
+	// ignored files, and git status lists those only with it ("!! path").
 	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".hindsight/lessons")
 	if err != nil || !hasHead(r.Root) {
 		for _, l := range ls {
