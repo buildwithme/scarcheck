@@ -1,0 +1,9 @@
+name: A mistake Scarline should catch
+description: Share a real repeat mistake from your agent, for a lesson or a benchmark case
+labels: [lesson-idea]
+body:
+  - type: textarea
+    attributes: {label: The mistake, description: "What the agent did, and how you fixed it."}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: A check that would catch it, description: "A grep, a command, anything. Optional."}

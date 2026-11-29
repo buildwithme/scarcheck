@@ -1,0 +1,12 @@
+name: Bug
+description: Something does not work as the docs say
+labels: [bug]
+body:
+  - type: textarea
+    attributes: {label: What happened, description: "The command, what it printed, and what you expected."}
+    validations: {required: true}
+  - type: input
+    attributes: {label: "scar --version"}
+    validations: {required: true}
+  - type: input
+    attributes: {label: OS and agent, placeholder: "macOS 15, Claude Code 2.x"}
