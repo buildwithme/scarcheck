@@ -17,7 +17,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.1.0-dev"
+var version = "0.1.0-dev" // release builds set it with -ldflags "-X main.version=..."
 
 // --- verification replay ---
 
