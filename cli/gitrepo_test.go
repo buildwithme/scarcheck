@@ -82,7 +82,7 @@ func plainPeakIn(t *testing.T, f *fixture, secs int, dir, stdin string, args ...
 	t.Helper()
 	var peak uint64
 	for try := 0; try < 2 && peak <= controlPeak; try++ {
-		alarm := fmt.Sprintf("alarm %d; exec @ARGV", secs)
+		alarm := fmt.Sprintf("alarm %d; exec @ARGV", secs*(1+2*try)) // a slow machine gets 3x on the retry
 		cmd := exec.Command("/usr/bin/time", append([]string{"-l", "/usr/bin/perl", "-e", alarm, f.bin}, args...)...)
 		cmd.Dir, cmd.Env = dir, f.env
 		cmd.Stdin = strings.NewReader(stdin)

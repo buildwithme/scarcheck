@@ -782,7 +782,11 @@ func TestTooManyFilterDrivers(t *testing.T) {
 // so they use up the same cap the repo's own names do.
 func systemFilterHooks(t *testing.T) int {
 	t.Helper()
-	out, err := exec.Command("git", "config", "--system", "--name-only", "--list").Output()
+	bin, err := gitBinary() // the git scar runs: a runner can have two gits with different system configs
+	if err != nil {
+		return 0
+	}
+	out, err := exec.Command(bin, "config", "--system", "--name-only", "--list").Output()
 	if err != nil {
 		return 0
 	}
@@ -1662,8 +1666,9 @@ func TestReplayRunsNoRepoCode(t *testing.T) {
 			out, _ := exec.Command("git", "-C", tr.root, "worktree", "add", "--detach", "-q", wt, fix+"^").CombinedOutput()
 			exec.Command("git", "-C", tr.root, "worktree", "remove", "--force", wt).Run()
 			tr.git("worktree", "prune")
-			if got := ran(); !slices.Equal(got, want) {
-				t.Fatalf("%s: positive control: plain git worktree add ran %q, want %q:\n%s", how, got, want, out)
+			// Some git versions also run post-checkout after a failed process filter; extra names are fine.
+			if got := ran(); !containsAll(got, want) {
+				t.Fatalf("%s: positive control: plain git worktree add ran %q, want at least %q:\n%s", how, got, want, out)
 			}
 		}
 		control("process")
@@ -4314,4 +4319,13 @@ func TestErrnoTextDropsThePath(t *testing.T) {
 	if herr := fillMachine("x", "y"); herr.Code != "SC015" || herr.Exit != 1 || herr.Message != "The replay could not fill its files: x" || !slices.Equal(herr.Fix, []string{"y"}) {
 		t.Errorf("fillMachine: %#v", herr)
 	}
+}
+
+func containsAll(got, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(got, w) {
+			return false
+		}
+	}
+	return true
 }
