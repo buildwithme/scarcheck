@@ -3,7 +3,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/buildwithme/scarline/actions/workflows/ci.yml"><img src="https://github.com/buildwithme/scarline/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FFB224" alt="License: Apache 2.0"></a>
   <img src="https://img.shields.io/badge/works-offline-13120F" alt="Works offline">
   <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Cline%20%C2%B7%20Copilot-555" alt="Agents">
@@ -88,7 +87,7 @@ Everything is plain Markdown in your repo, reviewed in pull requests like code. 
 
 ## The memory test
 
-Numbers, not promises. [`bench/`](bench/) holds 24 real kinds of agent mistakes in 6 groups. Each case learns one lesson by replay, then tries the same mistake again, the same mistake written differently, and a normal change nearby. It runs in CI on every push.
+Numbers, not promises. [`bench/`](bench/) holds 24 real kinds of agent mistakes in 6 groups. Each case learns one lesson by replay, then tries the same mistake again, the same mistake written differently, and a normal change nearby. Run it yourself in about 20 seconds: `cd bench && go run . -check`.
 
 <p align="center">
   <picture>

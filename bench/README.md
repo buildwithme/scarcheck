@@ -5,7 +5,7 @@ A repeatable test of one claim: once a mistake is a lesson, `scar` catches it wh
 ```sh
 cd bench
 go run .          # all cases + timing; writes results.json, results.md, charts/*.svg (about 90 s)
-go run . -check   # cases only, for CI; exit 1 if a repeat is missed or a clean change is flagged (about 20 s)
+go run . -check   # cases only; exit 1 if a repeat is missed or a clean change is flagged (about 20 s)
 ```
 
 Needs Go 1.25 and git. The runner is stdlib only. It builds `scar` from `../cli` into a temp folder and does every step in throwaway repos there, then deletes them. Like any first `scar` run, it may create your allow key in your user config folder. It stops if the temp disk has under 2 GB free.

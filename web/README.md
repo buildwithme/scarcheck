@@ -17,7 +17,9 @@ npm run check:links   # after a build: every internal link in dist/ resolves und
 Screenshots: add `?shot=1` (final states, no animation) and `?theme=dark|light`.
 
 ## Deploy
-`../.github/workflows/pages.yml` runs `npm ci`, `npm test`, `npm run build` and `npm run check:links`, then publishes `dist/` with `actions/upload-pages-artifact` and `actions/deploy-pages` on every push to `main` (and on demand). In the repository settings, Pages > Source must be "GitHub Actions".
+Run `npm test` and `npm run check:links` here before you push: the workflow runs no tests.
+
+`../.github/workflows/pages.yml` runs `npm ci` and `npm run build`, then publishes `dist/` with `actions/upload-pages-artifact` and `actions/deploy-pages` on every push to `main` (and on demand). In the repository settings, Pages > Source must be "GitHub Actions".
 
 The site lives under a path, so `site` and `base` in `site.config.mjs` (and `astro.config.mjs`, which reads them) must match the Pages URL. Content HTML uses root-relative links like `/docs/`; `fill()` in `src/lib/site.ts` puts the base in front, and Astro code uses `url()` from the same file.
 
