@@ -7,7 +7,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/scar-demo.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-avail=$(df -g "$tmp" | awk 'NR==2{print $4}')
+avail=$(df -Pk "$tmp" | awk 'NR==2{print int($4/1048576)}') # -Pk works on macOS and Linux
 [ "$avail" -ge 1 ] || { echo "Only ${avail} GiB free; need 1 GiB to build scar."; exit 1; }
 (cd "$here" && go build -o "$tmp/scar" .)
 hs="$tmp/scar"
