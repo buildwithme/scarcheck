@@ -5,7 +5,7 @@
 # makes its allow key in your user config folder, as it does on any first run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tmp=$(mktemp -d -t scar-demo)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/scar-demo.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 avail=$(df -g "$tmp" | awk 'NR==2{print $4}')
 [ "$avail" -ge 1 ] || { echo "Only ${avail} GiB free; need 1 GiB to build scar."; exit 1; }
