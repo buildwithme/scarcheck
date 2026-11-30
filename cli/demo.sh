@@ -1,16 +1,22 @@
 #!/bin/bash
 # The scar loop end to end in a throwaway repo: learn a lesson from a fix commit,
 # catch the same mistake in a new commit, write the lesson into CLAUDE.md.
-# Installs no hooks and deletes the repo and the binary when it ends. scar still
+# Uses the installed scar, else builds one with Go. Installs no hooks and
+# deletes the repo (and any binary it built) when it ends. scar still
 # makes its allow key in your user config folder, as it does on any first run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/scar-demo.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-avail=$(df -Pk "$tmp" | awk 'NR==2{print int($4/1048576)}') # -Pk works on macOS and Linux
-[ "$avail" -ge 1 ] || { echo "Only ${avail} GiB free; need 1 GiB to build scar."; exit 1; }
-(cd "$here" && go build -o "$tmp/scar" .)
-hs="$tmp/scar"
+if command -v scar >/dev/null; then
+  hs=$(command -v scar) # the installed release binary: no Go needed
+else
+  command -v go >/dev/null || { echo "Install scar first (see the README Quick start), or install Go 1.25+ to build it."; exit 1; }
+  avail=$(df -Pk "$tmp" | awk 'NR==2{print int($4/1048576)}') # -Pk works on macOS and Linux
+  [ "$avail" -ge 1 ] || { echo "Only ${avail} GiB free; need 1 GiB to build scar."; exit 1; }
+  (cd "$here" && go build -o "$tmp/scar" .)
+  hs="$tmp/scar"
+fi
 step() { [ -n "${SCAR_DEMO_PAUSE:-}" ] && sleep "$SCAR_DEMO_PAUSE"; printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
 mkdir -p "$tmp/repo/src" && cd "$tmp/repo"
