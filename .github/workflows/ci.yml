@@ -1,8 +1,8 @@
 name: ci
+# Runs only by hand: tests run on the maintainer's machine before each push
+# (cd cli && go test -tags scartest ./...; cd bench && go run . -check).
 on:
-  push:
-    branches: [main, dev]
-  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
