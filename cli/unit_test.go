@@ -473,3 +473,24 @@ func TestPrintersEscapeWhatBuildersMissed(t *testing.T) {
 		}
 	}
 }
+
+// A profile folder (CODEX_HOME, CLAUDE_CONFIG_DIR) inside the home folder gets the user-scope hooks;
+// one outside it, or unset, falls back to the default folder.
+func TestUserScopeFollowsProfileFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("SCAR_TEST_HOME", home)
+	for _, c := range []struct{ agent, env, val, want string }{
+		{"codex", "CODEX_HOME", filepath.Join(home, ".codex-work"), ".codex-work/hooks.json"},
+		{"codex", "CODEX_HOME", "", ".codex/hooks.json"},
+		{"codex", "CODEX_HOME", "/elsewhere/.codex", ".codex/hooks.json"},
+		{"codex", "CODEX_HOME", "rel/.codex", ".codex/hooks.json"},
+		{"claude-code", "CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude-work"), ".claude-work/settings.json"},
+		{"claude-code", "CLAUDE_CONFIG_DIR", "", ".claude/settings.json"},
+	} {
+		t.Setenv(c.env, c.val)
+		p, herr := settingsPath("/repo", c.agent, "user")
+		if herr != nil || p != filepath.Join(home, c.want) {
+			t.Errorf("%s=%q: got %q %v, want %q", c.env, c.val, p, herr, c.want)
+		}
+	}
+}

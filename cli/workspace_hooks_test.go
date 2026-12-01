@@ -1248,3 +1248,22 @@ func TestWorkspaceInitHusky(t *testing.T) {
 		t.Errorf("git status after scar init --local with husky's core.hooksPath:\n%s", st)
 	}
 }
+
+// scar init --local --hooks pre-commit installs no Claude Code hook, so it needs no ignore rule for
+// .claude/settings.local.json; the default hooks still do.
+func TestInitLocalPreCommitNeedsNoIgnore(t *testing.T) {
+	f := newFixture(t)
+	noAgent(t)
+	tmp := wsTemp(t)
+	init := []string{"--no-input", "init", "--local", "--yes", "--no-import"}
+	a := filepath.Join(tmp, "a")
+	f.repo(a, map[string]string{"x.txt": "x\n"})
+	if out, code := wsRun(t, a, append(init, "--hooks", "pre-commit")...); code != 0 {
+		t.Fatalf("scar init --local --hooks pre-commit: exit %d, want 0\n%s", code, out)
+	}
+	b := filepath.Join(tmp, "b")
+	f.repo(b, map[string]string{"x.txt": "x\n"})
+	if out, code := wsRun(t, b, init...); code == 0 || !strings.Contains(out, "SC041") {
+		t.Errorf("scar init --local with Claude Code hooks and no ignore rule: exit %d, want SC041\n%s", code, out)
+	}
+}

@@ -95,13 +95,13 @@ func settingsPath(root, agent, scope string) (string, *HSError) {
 		case "local":
 			return filepath.Join(root, ".claude", "settings.local.json"), nil
 		case "user":
-			return home(".claude/settings.json")
+			return home(agentDirRel(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude") + "/settings.json")
 		}
 	case "codex":
 		// Codex reads ~/.codex/hooks.json and, in trusted projects, <repo>/.codex/hooks.json.
 		switch scope {
 		case "", "user":
-			return home(".codex/hooks.json")
+			return home(agentDirRel(os.Getenv("CODEX_HOME"), ".codex") + "/hooks.json")
 		case "project":
 			return filepath.Join(root, ".codex", "hooks.json"), nil
 		}

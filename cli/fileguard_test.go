@@ -92,7 +92,7 @@ var guardCalls = map[string][]string{
 	"repofile.go": {"Repo.files", "repoDir.readIn", "repoDir.openIn", "repoDir.statIn", "repoDir.listIn", "repoDir.resolveIn",
 		"repoDir.writeIn", "repoDir.appendIn", "repoDir.withLog", "repoDir.removeIn", "repoDir.mkdirIn", "repoDir.readHookIn",
 		"repoDir.resolveHookIn", "repoDir.writeHookIn", "repoDir.removeHookIn", "repoDir.renameHookIn", "hooksDirOf", "refusalErr",
-		"reasonOpen", "reasonOver", "homePath", "readHome", "writeHome", "removeHome", "statHome", "openOutside", "appendOutside",
+		"reasonOpen", "reasonOver", "homePath", "agentDirRel", "readHome", "writeHome", "removeHome", "statHome", "openOutside", "appendOutside",
 		"statOutside", "systemLink", "Repo.homeFiles", "rootFiles", "repoDir.createIn", "findHome", "scanRepos", "lessonCount",
 		"appendHome", "listHome", "Repo.checkBorrowed", "Repo.topID", "repoDir.readCheck", "repoDir.appendLog", "repoDir.openLogs"},
 	"home.go":              {"homeDir"},

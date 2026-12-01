@@ -2693,6 +2693,19 @@ const maxLine = 16 << 20
 // homePath is the file rel in the folder of kind k, built from the home folder of the user record
 // only: $HOME and XDG_* are not read, since a repo's agent settings can set them for every hook.
 // False when that home is not known. rel "" is the folder itself.
+// agentDirRel is an agent's config folder below the home folder: dir (a profile, such as
+// CODEX_HOME=~/.codex-work) when it lies inside the home folder, else def.
+func agentDirRel(dir, def string) string {
+	home := homeDir()
+	if dir == "" || !filepath.IsAbs(dir) || !filepath.IsAbs(home) {
+		return def
+	}
+	if rel, err := filepath.Rel(home, filepath.Clean(dir)); err == nil && filepath.IsLocal(rel) {
+		return filepath.ToSlash(rel)
+	}
+	return def
+}
+
 func homePath(k homeKind, rel string) (string, bool) {
 	home := homeDir()
 	if !filepath.IsAbs(home) || rel != "" && !filepath.IsLocal(rel) {

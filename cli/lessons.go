@@ -375,7 +375,10 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		return nil, refusalErr("SC020", "", err)
 	}
 	if local {
-		if herr := localOnlyChecks(root, !f.has("no-hooks")); herr != nil {
+		// The local Claude Code hooks go in unless --no-hooks, or a --hooks list without claude-code.
+		h := f.str("hooks", "")
+		claude := !f.has("no-hooks") && (h == "" || slices.Contains(strings.Split(strings.ReplaceAll(h, " ", ""), ","), "claude-code"))
+		if herr := localOnlyChecks(root, claude); herr != nil {
 			return nil, herr
 		}
 	}

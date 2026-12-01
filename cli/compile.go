@@ -765,6 +765,11 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		old := strings.ReplaceAll(string(oldB), "\r\n", "\n")
 		// Each compile reads and replaces only its own block: the others are masked.
 		m := maskBlocks(old, dest.block, inner)
+		if len(kept) == 0 && !anyMark.MatchString(m.text) {
+			// No lessons and no block yet: an empty block would only add noise to the file.
+			rows = append(rows, row{file: visible(name), tokens: used, change: changeWord(nil, nil, nil)})
+			continue
+		}
 		var out, oldInner string
 		var edited bool
 		switch {

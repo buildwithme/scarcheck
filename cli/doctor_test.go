@@ -128,3 +128,27 @@ func readFile(t *testing.T, p string) string {
 	}
 	return string(b)
 }
+
+// A repo with no lessons yet: its rules files are not behind, and compile adds no empty block.
+func TestDoctorNoLessons(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "web")
+	f.repo(dir, map[string]string{
+		".scarline/config.toml": "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		"CLAUDE.md":             "# Web\n",
+	})
+	hs := func(args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	if code, out := hs("doctor"); code != 0 || strings.Contains(out, "behind the lessons") {
+		t.Errorf("scar doctor with no lessons: exit %d\n%s", code, out)
+	}
+	if code, out := hs("compile"); code != 0 {
+		t.Fatalf("scar compile: exit %d\n%s", code, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md")); string(b) != "# Web\n" {
+		t.Errorf("compile with no lessons changed CLAUDE.md:\n%s", b)
+	}
+}
