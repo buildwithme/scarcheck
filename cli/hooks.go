@@ -128,7 +128,7 @@ func settingsAt(r *Repo, p string) settingsFile {
 	if p == "" {
 		return settingsFile{r: r, home: true}
 	}
-	for _, rel := range []string{".claude/settings.json", ".codex/hooks.json"} {
+	for _, rel := range []string{agentDirRel(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude") + "/settings.json", agentDirRel(os.Getenv("CODEX_HOME"), ".codex") + "/hooks.json"} {
 		if hp, ok := homePath(homeAgent, rel); ok && p == hp {
 			return settingsFile{r: r, rel: rel, home: true}
 		}
@@ -1770,6 +1770,9 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 	}
 	r, herr := openRepo(g.dir)
 	if herr != nil {
+		if f.str("scope", "") == "user" && (herr.Code == "SC002" || herr.Code == "SC003") {
+			return nil, userHooks(g, sub == "install", f.pos, f.has("dry-run"), bin)
+		}
 		if top, inGit, ok := hooksRoot(g.dir, herr, f); ok {
 			return nil, rootHooks(g, sub == "install", top, inGit, f.has("dry-run"), bin)
 		}
@@ -1990,6 +1993,45 @@ func hooksRoot(dir string, herr *HSError, f *flags) (top string, inGit, ok bool)
 		return h.tree, true, true
 	}
 	return abs, false, true
+}
+
+// userHooks installs or uninstalls the user-scope agent hooks outside a set-up repo: they live in
+// the home folder, so they need no repo. targets empty or "all" is claude-code and codex.
+func userHooks(g *Global, install bool, targets []string, dry bool, bin string) *HSError {
+	if len(targets) == 0 || len(targets) == 1 && targets[0] == "all" {
+		targets = []string{"claude-code", "codex"}
+	}
+	for _, t := range targets {
+		if t != "claude-code" && t != "codex" {
+			return usageErr("--scope user works only for claude-code and codex", "Run scar hooks install "+visible(t)+" inside a set-up repo")
+		}
+	}
+	for _, t := range targets {
+		p, herr := settingsPath("", t, "user")
+		if herr != nil {
+			return herr
+		}
+		s, at, name := settingsAt(nil, p), rootBackup(p), tilde(p)
+		if install {
+			test := func() string { return selfTest(g.ui, g.dir, false, t) }
+			if herr := installTo(g, nil, t, "user", p, name, s, at, bin, dry, func() *HSError { return nil }, test); herr != nil {
+				return herr
+			}
+			continue
+		}
+		root, data, herr := readSettingsAt(s, p, name)
+		if herr != nil {
+			return herr
+		}
+		if n, _ := removeOurs(root, t); n > 0 {
+			how, err := restoreAt(at, s, p, data, root.marshal())
+			if err != nil {
+				return settingsRefusedAs(name, err)
+			}
+			g.ui.Out("%s %s · removed %s%s", g.ui.sym("✓"), name, plural(n, "hook", "hooks"), how)
+		}
+	}
+	return nil
 }
 
 // rootHooks installs or uninstalls Claude Code's hooks in a workspace root's

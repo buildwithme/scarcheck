@@ -494,3 +494,44 @@ func TestUserScopeFollowsProfileFolder(t *testing.T) {
 		}
 	}
 }
+
+// scar hooks install --scope user needs no set-up repo, and a profile folder (CODEX_HOME) gets
+// the hooks; uninstall takes them out again.
+func TestUserScopeHooksOutsideRepo(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("SCAR_TEST_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex-work"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if err := os.MkdirAll(filepath.Join(home, ".codex-work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hs := func(args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	files := []string{filepath.Join(home, ".claude", "settings.json"), filepath.Join(home, ".codex-work", "hooks.json")}
+	if code, out := hs("hooks", "install", "--scope", "user"); code != 0 {
+		t.Fatalf("install outside a repo: exit %d\n%s", code, out)
+	}
+	for _, p := range files {
+		if b, _ := os.ReadFile(p); !strings.Contains(string(b), "scar hook ") {
+			t.Errorf("%s has no scar hooks:\n%s", p, b)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex", "hooks.json")); err == nil {
+		t.Errorf("~/.codex/hooks.json written although CODEX_HOME names another folder")
+	}
+	if code, out := hs("hooks", "uninstall", "--scope", "user"); code != 0 {
+		t.Fatalf("uninstall outside a repo: exit %d\n%s", code, out)
+	}
+	for _, p := range files {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "scar hook ") {
+			t.Errorf("%s still has scar hooks:\n%s", p, b)
+		}
+	}
+	if code, _ := hs("hooks", "install", "pre-commit", "--scope", "user"); code == 0 {
+		t.Errorf("pre-commit --scope user outside a repo: exit 0, want a usage error")
+	}
+}
