@@ -235,9 +235,9 @@ scarcheck 0.1.0</div>
       <p>Any other CI: install a pinned release, then run the same two commands. <code>--format junit</code> feeds any CI test report, and <code>--format sarif</code> feeds GitHub code scanning.</p>
       <div class="cb">
         <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>Any other CI, GitLab variables shown</div>
-        <pre><span class="t-dim"># scar 0.1.0 into $HOME/.local/bin</span>
+        <pre><span class="t-dim"># scar 0.1.3 into $HOME/.local/bin</span>
 mkdir -p <span class="t-green">"$HOME/.local/bin"</span>
-curl -fsSL <span class="t-green">"{{repo}}/releases/download/v0.1.0/scarcheck_linux_amd64.tar.gz"</span> | tar xz
+curl -fsSL <span class="t-green">"{{repo}}/releases/download/v0.1.3/scarcheck_linux_amd64.tar.gz"</span> | tar xz
 mv scarcheck_linux_amd64/scarcheck <span class="t-green">"$HOME/.local/bin/scar"</span>
 export PATH=<span class="t-green">"$HOME/.local/bin:$PATH"</span>
 git fetch --no-tags origin <span class="t-green">"$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"</span>
