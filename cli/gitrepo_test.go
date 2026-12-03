@@ -1777,7 +1777,7 @@ func TestRefusalTextIsClean(t *testing.T) {
 var layoutFiles = map[string]string{
 	".scarcheck/config.toml":      "version = 1\n",
 	".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
-	"src/a.js":                   "import m from \"moment\"\n",
+	"src/a.js":                    "import m from \"moment\"\n",
 }
 
 // listsTheMistake: scar check --all in dir reports src/a.js, the planted mistake.

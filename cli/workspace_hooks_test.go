@@ -299,7 +299,7 @@ func TestWorkspaceHooksPlantedBoundaries(t *testing.T) {
 	} {
 		o := filepath.Join(tmp, "o"+string(rune('1'+i)))
 		whRepo(f, o, map[string]string{"L-001": mistakeLesson, "L-002": whLock}, map[string]string{
-			".scarcheck/config.toml":     "version = 1\n[guards]\nfail = \"closed\"\n",
+			".scarcheck/config.toml":    "version = 1\n[guards]\nfail = \"closed\"\n",
 			"src/a.js":                  "a\n",
 			"src/new/package-lock.json": "{}\n",
 		})

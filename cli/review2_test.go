@@ -484,7 +484,7 @@ func TestRunsStagedCheck(t *testing.T) {
 		"exec scar check --staged\necho later\n":                                       true,
 		"scar check ok.js --staged\n":                                                  false,
 		"scar check --staged ok.js\n":                                                  false,
-		"scar check .scarcheck --staged\n":                                              false,
+		"scar check .scarcheck --staged\n":                                             false,
 		"scar check --staged --lesson L-002\n":                                         false,
 		"scar check --staged || true\n":                                                false,
 		"scar check --staged || false\n":                                               false,

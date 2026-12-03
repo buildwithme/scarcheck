@@ -135,7 +135,7 @@ func TestDoctorNoLessons(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "web")
 	f.repo(dir, map[string]string{
 		".scarcheck/config.toml": "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
-		"CLAUDE.md":             "# Web\n",
+		"CLAUDE.md":              "# Web\n",
 	})
 	hs := func(args ...string) (int, string) {
 		var out, errb bytes.Buffer

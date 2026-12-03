@@ -747,7 +747,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	var rows []row
 	seen := map[string]string{}
 	type write struct{ key, file, out, drop string } // file as named, raw; drop: the old-named file to remove after
-	var writes []write                         // in target order, so a write that fails leaves a known set written before it
+	var writes []write                               // in target order, so a write that fails leaves a known set written before it
 	d := dest.d
 	for _, n := range names {
 		t, herr := dest.target(n)
