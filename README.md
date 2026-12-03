@@ -191,6 +191,18 @@ Allow that line with a <code>scar:allow L-001 &lt;reason&gt;</code> comment on i
 </details>
 
 <details>
+<summary><b>Isn't this just a regression test with extra steps?</b></summary>
+
+The check often is one: a regex, a missing path, or any command, so your own test, linter or Semgrep rule works as a check. Scarline does the steps that usually get skipped after you correct an agent. It proves the check fails on the broken commit and passes on the fix. It writes the rule into each agent's rules file. It runs the check in agent hooks, pre-commit and CI, and keeps the reason, the proof and the check together in one reviewed file.
+</details>
+
+<details>
+<summary><b>When should I not use Scarline?</b></summary>
+
+When a mistake is already caught by your tests, a linter or an agent permission rule. When the correction is a matter of taste, like tone or code style a tool cannot check. Use your memory tool or rules file for those. Scarline is for mistakes a check can catch and that nothing catches yet.
+</details>
+
+<details>
 <summary><b>Is it free?</b></summary>
 
 Yes. Apache 2.0, no paid plan, no account.
