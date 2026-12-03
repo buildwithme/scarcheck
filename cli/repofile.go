@@ -2249,6 +2249,9 @@ func hsCandidate(d string) (set bool, refused error) {
 // lessons and state move with it in one rename, so nothing is copied or lost. It says so on
 // stderr; when the rename fails the folder stays as it was and the repo reads as not set up.
 func movedLegacy(d string) bool {
+	if _, err := os.Lstat(sub(d, ".scarline")); err != nil { // the cheap test first: step 1 runs it in every folder
+		return false
+	}
 	if _, err := statOutside(sub(d, ".scarline/config.toml")); err != nil {
 		return false
 	}
