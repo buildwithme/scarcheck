@@ -3,7 +3,7 @@ import { defineConfig } from 'astro/config';
 import sitemap from '@astrojs/sitemap';
 import config from './site.config.mjs';
 
-// Static output only, served by GitHub Pages as a project site under config.base.
+// Static output only, served by GitHub Pages at the custom domain, under config.base (empty).
 export default defineConfig({
   site: config.url,
   base: config.base,

@@ -1,4 +1,4 @@
-name: A mistake Scarline should catch
+name: A mistake Scarcheck should catch
 description: Share a real repeat mistake from your agent, for a lesson or a benchmark case
 labels: [lesson-idea]
 body:

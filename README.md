@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Scarline: your agent made that mistake once. Make it the last time." width="100%">
+  <img src="docs/assets/banner.png" alt="Scarcheck: your agent made that mistake once. Make it the last time." width="100%">
 </p>
 
 <p align="center">
@@ -10,13 +10,13 @@
 
 <p align="center">
   <b>Lessons with checks for AI coding agents.</b><br>
-  You correct your agent once. Scarline turns the fix into a lesson with a check,<br>
+  You correct your agent once. Scarcheck turns the fix into a lesson with a check,<br>
   writes it into every agent's rules file, and catches the mistake if it ever comes back.
 </p>
 
 <p align="center">
-  <a href="https://buildwithme.github.io/scarline/">Website</a> ·
-  <a href="https://buildwithme.github.io/scarline/docs/quickstart/">Quickstart</a> ·
+  <a href="https://scarcheck.tech/">Website</a> ·
+  <a href="https://scarcheck.tech/docs/quickstart/">Quickstart</a> ·
   <a href="bench/">Memory test</a> ·
   <a href="design/cli/cli.md">CLI spec</a>
 </p>
@@ -31,12 +31,12 @@
 
 Coding agents forget. Memory tools help them remember, but remembering is not the same as not doing it again. A rule in `CLAUDE.md` is advice: the agent can still miss it, and nothing stops the commit.
 
-Scarline adds the missing half: **proof**. Every lesson carries a check. The check runs in your agent's hooks, in pre-commit and in CI, so a repeat is caught where it happens, not in review three days later.
+Scarcheck adds the missing half: **proof**. Every lesson carries a check. The check runs in your agent's hooks, in pre-commit and in CI, so a repeat is caught where it happens, not in review three days later.
 
 <table>
 <tr>
-<th width="50%">Without Scarline</th>
-<th width="50%">With Scarline</th>
+<th width="50%">Without Scarcheck</th>
+<th width="50%">With Scarcheck</th>
 </tr>
 <tr>
 <td>
@@ -72,18 +72,18 @@ flowchart LR
     A["You correct the agent<br/>or commit a fix"] --> B["scar learn<br/>lesson + check"]
     B --> C{"Replay on git history:<br/>fails before the fix,<br/>passes after?"}
     C -- no --> D["Stays a draft"]
-    C -- yes --> E["Verified lesson<br/>.scarline/lessons/L-001.md"]
+    C -- yes --> E["Verified lesson<br/>.scarcheck/lessons/L-001.md"]
     E --> F["scar compile<br/>CLAUDE.md · AGENTS.md · Cursor · Cline · Copilot"]
     E --> G["scar check<br/>agent hooks · pre-commit · CI"]
     G --> H["Repeat caught<br/>before it lands"]
 ```
 
 1. **Learn.** `scar learn --from-commit <fix>` (or from a correction the agent hook spotted) records the rule and a check: a `grep`, a `file-absent` or a `command`.
-2. **Verify.** Scarline replays the check on your history. It must fail on the commit before the fix and pass after it. No proof, no lesson: unverified lessons stay drafts.
+2. **Verify.** Scarcheck replays the check on your history. It must fail on the commit before the fix and pass after it. No proof, no lesson: unverified lessons stay drafts.
 3. **Teach.** `scar compile` writes verified lessons into the rules file of every agent you use, inside a managed block. Your own text is never touched.
 4. **Catch.** `scar check` runs the checks on staged changes, in CI, and in Claude Code and Codex hooks. A guard can stop a bad shell command before it runs.
 
-Everything is plain Markdown in your repo, reviewed in pull requests like code. Commit `.scarline/` and your whole team gets the lessons through git.
+Everything is plain Markdown in your repo, reviewed in pull requests like code. Commit `.scarcheck/` and your whole team gets the lessons through git.
 
 ## The memory test
 
@@ -120,8 +120,8 @@ The agent hook adds about 20 to 25 ms per tool call with up to 100 lessons. At 1
 ```sh
 # From a release
 os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-curl -fsSL "https://github.com/buildwithme/scarline/releases/latest/download/scarline_${os}_${arch}.tar.gz" | tar xz
-sudo mv "scarline_${os}_${arch}/scarline" /usr/local/bin/ && sudo ln -sf scarline /usr/local/bin/scar
+curl -fsSL "https://github.com/buildwithme/scarline/releases/latest/download/scarcheck_${os}_${arch}.tar.gz" | tar xz
+sudo mv "scarcheck_${os}_${arch}/scarcheck" /usr/local/bin/ && sudo ln -sf scarcheck /usr/local/bin/scar
 
 # Or from source (Go 1.25+)
 git clone https://github.com/buildwithme/scarline && cd scarline/cli && go build -o ~/.local/bin/scar .
@@ -136,7 +136,7 @@ bash cli/demo.sh
 **Use it in your repo:**
 
 ```sh
-scar init                    # creates .scarline/, installs hooks for the agents it finds and pre-commit
+scar init                    # creates .scarcheck/, installs hooks for the agents it finds and pre-commit
 scar learn --from-commit <fix-sha> --rule "Use the http wrapper, not raw fetch." \
            --check 'grep:\bfetch\(@src/**/*.ts'
 scar compile                 # writes verified lessons into every agent's rules file
@@ -144,13 +144,13 @@ scar check --staged          # what the pre-commit hook runs
 scar doctor --fix            # finds setup problems and applies the safe fixes
 ```
 
-To undo everything: `scar hooks uninstall`, delete `.scarline/` and the `scarline:start` … `scarline:end` block in your rules files.
+To undo everything: `scar hooks uninstall`, delete `.scarcheck/` and the `scarcheck:start` … `scarcheck:end` block in your rules files.
 
-## Scarline and memory tools
+## Scarcheck and memory tools
 
-Memory tools and Scarline do different jobs. Use both: memory for context, Scarline for proof.
+Memory tools and Scarcheck do different jobs. Use both: memory for context, Scarcheck for proof.
 
-| | Scarline | Claude Code auto memory | claude-mem | Vectorize Hindsight | Mem0 |
+| | Scarcheck | Claude Code auto memory | claude-mem | Vectorize Hindsight | Mem0 |
 |---|---|---|---|---|---|
 | Catches a repeat with a check at commit and in CI | ✓ | — | — | — | — |
 | Needs no AI model to save or recall | ✓ | — | — | — | — |
@@ -162,7 +162,7 @@ Based on each project's public docs in November 2026. Corrections welcome in an 
 
 ## Privacy
 
-Scarline makes no network calls. The CLI and its hooks run fully offline. Session transcripts and your repository's files never leave your machine. There is no account, no telemetry and no server.
+Scarcheck makes no network calls. The CLI and its hooks run fully offline. Session transcripts and your repository's files never leave your machine. There is no account, no telemetry and no server.
 
 ## FAQ
 
@@ -193,13 +193,19 @@ Allow that line with a <code>scar:allow L-001 &lt;reason&gt;</code> comment on i
 <details>
 <summary><b>Isn't this just a regression test with extra steps?</b></summary>
 
-The check often is one: a regex, a missing path, or any command, so your own test, linter or Semgrep rule works as a check. Scarline does the steps that usually get skipped after you correct an agent. It proves the check fails on the broken commit and passes on the fix. It writes the rule into each agent's rules file. It runs the check in agent hooks, pre-commit and CI, and keeps the reason, the proof and the check together in one reviewed file.
+The check often is one: a regex, a missing path, or any command, so your own test, linter or Semgrep rule works as a check. Scarcheck does the steps that usually get skipped after you correct an agent. It proves the check fails on the broken commit and passes on the fix. It writes the rule into each agent's rules file. It runs the check in agent hooks, pre-commit and CI, and keeps the reason, the proof and the check together in one reviewed file.
 </details>
 
 <details>
-<summary><b>When should I not use Scarline?</b></summary>
+<summary><b>When should I not use Scarcheck?</b></summary>
 
-When a mistake is already caught by your tests, a linter or an agent permission rule. When the correction is a matter of taste, like tone or code style a tool cannot check. Use your memory tool or rules file for those. Scarline is for mistakes a check can catch and that nothing catches yet.
+When a mistake is already caught by your tests, a linter or an agent permission rule. When the correction is a matter of taste, like tone or code style a tool cannot check. Use your memory tool or rules file for those. Scarcheck is for mistakes a check can catch and that nothing catches yet.
+</details>
+
+<details>
+<summary><b>I used Scarline. What changes?</b></summary>
+
+Only the name. The `scar` command stays. The first run moves your repo's <code>.scarline/</code> to <code>.scarcheck/</code> with its lessons, and <code>scar compile</code> replaces the old blocks in your rules files. Commit both changes.
 </details>
 
 <details>

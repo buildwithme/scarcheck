@@ -131,7 +131,7 @@ func (f *fill) blob(path string) ([]byte, error) {
 
 // fillRefused is SC002: the commit holds what a replay must not write. reason's paths are escaped.
 func fillRefused(reason string) *HSError {
-	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline does not replay this commit: " + reason,
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarcheck does not replay this commit: " + reason,
 		Why: "A replay writes the commit's files into a temp folder, and refuses what could act as a\ngit repo there or reach outside that folder.",
 		Fix: []string{"Use a grep or file-absent check for this lesson: they read the commit without writing its files"}}
 }

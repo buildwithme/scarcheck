@@ -1,4 +1,4 @@
-// Command bench is Scarline's memory test: it records each case's lesson with the real scar
+// Command bench is Scarcheck's memory test: it records each case's lesson with the real scar
 // CLI, replays the same mistake, a variant of it and a clean change, and times the hook and the
 // pre-commit check. Run it from bench/: go run . (or go run . -check in CI).
 package main
@@ -295,7 +295,7 @@ func newRepo(dir string) error {
 	}
 	return gitSeq(dir,
 		[]string{"init", "-q", "-b", "main"},
-		[]string{"config", "user.name", "Scarline Bench"},
+		[]string{"config", "user.name", "Scarcheck Bench"},
 		[]string{"config", "user.email", "bench@example.test"})
 }
 
@@ -335,12 +335,12 @@ func (b *bench) runCase(c caseDef) (caseResult, error) {
 	if code != 0 {
 		return res, fmt.Errorf("scar learn did not verify the lesson (exit %d):\n%s", code, out)
 	}
-	lessons, _ := filepath.Glob(filepath.Join(repo, ".scarline", "lessons", "L-*.md"))
+	lessons, _ := filepath.Glob(filepath.Join(repo, ".scarcheck", "lessons", "L-*.md"))
 	if len(lessons) != 1 {
 		return res, fmt.Errorf("scar learn saved %d lessons, want 1", len(lessons))
 	}
 	res.Lesson = strings.TrimSuffix(filepath.Base(lessons[0]), ".md")
-	if err := gitSeq(repo, []string{"add", ".scarline"}, []string{"commit", "-q", "-m", "Add lesson " + res.Lesson}); err != nil {
+	if err := gitSeq(repo, []string{"add", ".scarcheck"}, []string{"commit", "-q", "-m", "Add lesson " + res.Lesson}); err != nil {
 		return res, err
 	}
 	for _, p := range []struct {

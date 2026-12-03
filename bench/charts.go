@@ -184,7 +184,7 @@ func latencyChart(r report, t theme) string {
 		c.text(x(p.Lessons), y(0)+40, 12, t.muted, "middle", "400", mono, fmt.Sprintf("p50 %.1f ms", p.P50))
 		c.text(x(p.Lessons), y(0)+56, 12, t.muted, "middle", "400", mono, fmt.Sprintf("p95 %.1f ms", p.P95))
 	}
-	c.text(left+plotW/2, float64(h)-36, 13, t.muted, "middle", "400", sans, "lessons in .scarline/lessons (log scale)")
+	c.text(left+plotW/2, float64(h)-36, 13, t.muted, "middle", "400", sans, "lessons in .scarcheck/lessons (log scale)")
 	c.f(`<text transform="translate(26 %.1f) rotate(-90)" font-size="13" fill="%s" text-anchor="middle" font-family="%s">ms per hook call</text>`, float64(top)+plotH/2, t.muted, sans)
 
 	line := func(get func(timing) float64, color, dash string, above bool) {

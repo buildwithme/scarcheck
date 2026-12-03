@@ -4,7 +4,7 @@
   <div class="hero-grid" aria-hidden="true"></div>
   <div class="container">
     <span class="eyebrow">Documentation</span>
-    <h1 id="page-h">Scarline docs. <span class="serif-i">Commands, files, output.</span></h1>
+    <h1 id="page-h">Scarcheck docs. <span class="serif-i">Commands, files, output.</span></h1>
     <p class="lead">Install the CLI, write your first verified lesson, and wire its check into agent hooks, pre-commit and CI. Every page shows the exact command and what it prints.</p>
       {{prerelease}}
     <form class="doc-search" role="search" data-doc-search>
@@ -63,14 +63,14 @@
         <h2 style="margin-top:10px">From install to a verified lesson.</h2>
         <p>Install the CLI, set up the repo you work in, and the next time you correct your agent, turn it into a lesson. <a class="link" href="/docs/quickstart/#install">Install methods</a>: a release for macOS and Linux, Windows through WSL, or from source with Go 1.25+.</p>
       </div>
-        <div class="term" role="img" aria-label="Terminal: scar --version prints scarline 0.1.0, run scar init in acme/web, then scar learn --from-commit verifies lesson L-142. The Stop hook does not verify a commit.">
+        <div class="term" role="img" aria-label="Terminal: scar --version prints scarcheck 0.1.0, run scar init in acme/web, then scar learn --from-commit verifies lesson L-142. The Stop hook does not verify a commit.">
         <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
         <div class="term-body"><span class="t-amber">$</span> scar --version
-scarline 0.1.0
+scarcheck 0.1.0
 <span class="t-amber">$</span> scar init
-<span class="t-green">✓</span> Created      <span class="t-dim">.scarline/config.toml, .scarline/lessons/</span>
+<span class="t-green">✓</span> Created      <span class="t-dim">.scarcheck/config.toml, .scarcheck/lessons/</span>
 <span class="t-amber">$</span> scar learn --from-commit a41f9e2
-<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> <span class="t-dim">· .scarline/lessons/L-142.md</span></div>
+<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> <span class="t-dim">· .scarcheck/lessons/L-142.md</span></div>
       </div>
     </div>
   </div>
@@ -134,7 +134,7 @@ scarline 0.1.0
         <h3 id="g-targets"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg></span>Rules targets<span class="n">4</span></h3>
         <ul role="list">
           <li data-row><a href="/docs/lessons/#targets"><span class="t">The five targets</span><span class="d">CLAUDE.md, AGENTS.md, Cursor, Cline and Copilot formats.</span></a></li>
-          <li data-row><a href="/docs/lessons/#fenced-block"><span class="t">The fenced block</span><span class="d">The markers Scarline owns, and what happens to hand edits.</span></a></li>
+          <li data-row><a href="/docs/lessons/#fenced-block"><span class="t">The fenced block</span><span class="d">The markers Scarcheck owns, and what happens to hand edits.</span></a></li>
           <li data-row><a href="/docs/lessons/#budget"><span class="t">Token budget</span><span class="d">How lessons are ranked when the block is full.</span></a></li>
           <li data-row><a href="/docs/quickstart/#compile"><span class="t">Compile after every lesson</span><span class="d">What scar compile changes, and what it never touches.</span></a></li>
         </ul>
@@ -142,7 +142,7 @@ scarline 0.1.0
       <section class="doc-grp" data-grp aria-labelledby="g-team">
         <h3 id="g-team"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg></span>Team<span class="n">1</span></h3>
         <ul role="list">
-          <li data-row><a href="/docs/quickstart/#share"><span class="t">Share through git</span><span class="d">Commit .scarline/ and everyone gets every lesson.</span></a></li>
+          <li data-row><a href="/docs/quickstart/#share"><span class="t">Share through git</span><span class="d">Commit .scarcheck/ and everyone gets every lesson.</span></a></li>
         </ul>
       </section>
     </div>

@@ -13,8 +13,8 @@ func TestDoctor(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "web")
 	f.repo(dir, map[string]string{
-		".scarline/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
-		".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+		".scarcheck/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
 	})
 	hs := func(args ...string) (int, string, string) {
 		var out, errb bytes.Buffer
@@ -79,15 +79,15 @@ func TestDoctorFix(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "web")
 	f.repo(dir, map[string]string{
-		".scarline/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
-		".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+		".scarcheck/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
 	})
 	hs := func(args ...string) (int, string, string) {
 		var out, errb bytes.Buffer
 		code := run(append([]string{"-C", dir, "--no-input"}, args...), &out, &errb)
 		return code, out.String(), errb.String()
 	}
-	lesson := readFile(t, filepath.Join(dir, ".scarline/lessons/L-001.md"))
+	lesson := readFile(t, filepath.Join(dir, ".scarcheck/lessons/L-001.md"))
 	settings := filepath.Join(dir, ".claude", "settings.json")
 
 	// No terminal, no --yes: the rules are compiled, the hooks are not installed, only named.
@@ -112,7 +112,7 @@ func TestDoctorFix(t *testing.T) {
 	if code, out, errb = hs("doctor", "--fix", "--yes"); code != 0 || !fileExists(settings) || strings.Contains(out, "no agent or commit hook") {
 		t.Errorf("scar doctor --fix --yes: exit %d, settings written %v\n%s%s", code, fileExists(settings), out, errb)
 	}
-	if readFile(t, filepath.Join(dir, ".scarline/lessons/L-001.md")) != lesson {
+	if readFile(t, filepath.Join(dir, ".scarcheck/lessons/L-001.md")) != lesson {
 		t.Errorf("scar doctor --fix changed a lesson")
 	}
 	if code, _, errb = hs("doctor", "--yes"); code != 2 || !strings.Contains(errb, "SC001") {
@@ -134,7 +134,7 @@ func TestDoctorNoLessons(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "web")
 	f.repo(dir, map[string]string{
-		".scarline/config.toml": "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		".scarcheck/config.toml": "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
 		"CLAUDE.md":             "# Web\n",
 	})
 	hs := func(args ...string) (int, string) {

@@ -359,16 +359,16 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 		}
 	}
 	d, _ := (&Repo{Root: root}).files()
-	if _, err := d.statIn(".scarline/config.toml", noLinks); err == nil {
+	if _, err := d.statIn(".scarcheck/config.toml", noLinks); err == nil {
 		r, herr := openRepo(root)
 		if herr != nil {
 			return nil, herr
 		}
 		files, err := r.lessonFiles()
 		if err != nil {
-			return nil, refusalErr("SC020", ".scarline/lessons", err)
+			return nil, refusalErr("SC020", ".scarcheck/lessons", err)
 		}
-		u.Out("%s Already set up: %s has .scarline/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(files), "lesson", "lessons"))
+		u.Out("%s Already set up: %s has .scarcheck/ with %s", u.sym("✓"), visible(tilde(root)), plural(len(files), "lesson", "lessons"))
 		u.Hint("Missing a hook? scar hooks status")
 		return map[string]any{"created": false}, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -435,7 +435,7 @@ func cmdInit(g *Global, args []string) (any, *HSError) {
 	for i, t := range compiled {
 		quoted[i] = fmt.Sprintf("%q", t)
 	}
-	cfg := fmt.Sprintf(`# Scarline config. Docs: scar config --help
+	cfg := fmt.Sprintf(`# Scarcheck config. Docs: scar config --help
 version = 1
 repo = %q
 
@@ -463,24 +463,24 @@ agent_allow = false
 	if initSeam != nil {
 		initSeam()
 	}
-	if err := d.mkdirIn(".scarline/lessons", 0o755); err != nil {
+	if err := d.mkdirIn(".scarcheck/lessons", 0o755); err != nil {
 		return nil, repoWriteErr(err)
 	}
-	d.writeIn(".scarline/lessons/.gitkeep", nil, 0o644, noLinks)
-	if err := d.writeIn(".scarline/config.toml", []byte(cfg), 0o644, noLinks); err != nil {
+	d.writeIn(".scarcheck/lessons/.gitkeep", nil, 0o644, noLinks)
+	if err := d.writeIn(".scarcheck/config.toml", []byte(cfg), 0o644, noLinks); err != nil {
 		return nil, repoWriteErr(err)
 	}
 	ignore := "state/\ncache/\nconfig.local.toml\n"
 	if local {
-		ignore = "*\n" // all of .scarline/, this file too: nothing in it reaches the team
+		ignore = "*\n" // all of .scarcheck/, this file too: nothing in it reaches the team
 	}
-	if err := d.writeIn(".scarline/.gitignore", []byte(ignore), 0o644, noLinks); err != nil {
+	if err := d.writeIn(".scarcheck/.gitignore", []byte(ignore), 0o644, noLinks); err != nil {
 		return nil, repoWriteErr(err) // without it, prompts and commands in state/ could be committed
 	}
-	if err := ensureDir(&Repo{Root: root}, ".scarline/state"); err != nil {
+	if err := ensureDir(&Repo{Root: root}, ".scarcheck/state"); err != nil {
 		return nil, repoWriteErr(err)
 	}
-	u.Out("%s %-12s .scarline/config.toml, .scarline/lessons/", u.sym("✓"), "Created")
+	u.Out("%s %-12s .scarcheck/config.toml, .scarcheck/lessons/", u.sym("✓"), "Created")
 	r, herr := openRepo(root)
 	if herr != nil {
 		return nil, herr
@@ -585,10 +585,10 @@ agent_allow = false
 	}
 	u.Line("")
 	if local {
-		u.Out("%s Local only: git ignores .scarline/. Its lessons stay on this machine.", u.sym("✓"))
+		u.Out("%s Local only: git ignores .scarcheck/. Its lessons stay on this machine.", u.sym("✓"))
 		return map[string]any{"created": true, "targets": nonNil(compiled), "repo": repoName, "local": true}, nil
 	}
-	u.Hint("Commit .scarline/ so your team gets the same lessons")
+	u.Hint("Commit .scarcheck/ so your team gets the same lessons")
 	return map[string]any{"created": true, "targets": targets, "repo": repoName}, nil
 }
 
@@ -606,14 +606,14 @@ func mainCheckoutOf(root string) string {
 }
 
 // localOnlyChecks are scar init --local's checks, all before anything is written: git tracks no file
-// under .scarline/, and, when the local Claude Code hooks go in, git ignores the file they go in.
+// under .scarcheck/, and, when the local Claude Code hooks go in, git ignores the file they go in.
 func localOnlyChecks(root string, hooks bool) *HSError {
 	tracked, err := trackedHome(root)
 	if herr := gitHSError(err); herr != nil {
 		return herr
 	}
 	if tracked != "" {
-		return &HSError{Code: "SC001", Exit: 2, Message: "This repo shares .scarline/ through git, so it cannot be local only",
+		return &HSError{Code: "SC001", Exit: 2, Message: "This repo shares .scarcheck/ through git, so it cannot be local only",
 			Why: "git tracks " + visible(tracked) + ".", Fix: []string{"Run scar init without --local"}}
 	}
 	if !hooks {
@@ -629,8 +629,8 @@ var initSeam func()
 var initTargets = []struct {
 	rel string
 	dir bool
-}{{".scarline", true}, {".scarline/lessons", true}, {".scarline/lessons/.gitkeep", false}, {".scarline/config.toml", false},
-	{".scarline/.gitignore", false}, {".scarline/state", true}, {".scarline/state/.gitignore", false}}
+}{{".scarcheck", true}, {".scarcheck/lessons", true}, {".scarcheck/lessons/.gitkeep", false}, {".scarcheck/config.toml", false},
+	{".scarcheck/.gitignore", false}, {".scarcheck/state", true}, {".scarcheck/state/.gitignore", false}}
 
 // initTarget: rel, by noLinks, is missing or already the kind scar init makes there.
 func initTarget(d *repoDir, rel string, dir bool) error {
@@ -650,7 +650,7 @@ func initTarget(d *repoDir, rel string, dir bool) error {
 
 type foundRule struct{ rule, where string }
 
-// existingRules finds bullet lines in rules files, outside the Scarline block. Each is read with
+// existingRules finds bullet lines in rules files, outside the Scarcheck block. Each is read with
 // inRepoLinks, up to 1 MB; a folder (.clinerules can be one) is skipped silently, a refused file
 // with a warning.
 // shortcut: bullets only; upgrade to headings and paragraphs if imports miss real rules.
@@ -668,9 +668,9 @@ func existingRules(root string) []foundRule {
 			continue
 		}
 		in := false
-		for i, ln := range strings.Split(string(data), "\n") {
+		for i, ln := range strings.Split(ourMarks(string(data)), "\n") {
 			switch {
-			case strings.HasPrefix(strings.TrimSpace(ln), "<!-- scarline:start"):
+			case strings.HasPrefix(strings.TrimSpace(ln), "<!-- scarcheck:start"):
 				in = true
 				continue
 			case strings.HasPrefix(strings.TrimSpace(ln), endMark):

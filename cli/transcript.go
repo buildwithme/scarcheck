@@ -311,7 +311,7 @@ func isCorrection(text string) bool {
 	return negRe.MatchString(t) && instrRe.MatchString(t)
 }
 
-// --- candidates: .scarline/state/candidates.jsonl, local only ---
+// --- candidates: .scarcheck/state/candidates.jsonl, local only ---
 
 type Candidate struct {
 	ID        string    `json:"id"` // <session id>-<turn>
@@ -363,7 +363,7 @@ func redact(s string) string {
 func (r *Repo) loadCandidates() []*Candidate {
 	byID := map[string]*Candidate{}
 	var order []string
-	readJSONL(r, ".scarline/state/candidates.jsonl", func(c Candidate) {
+	readJSONL(r, ".scarcheck/state/candidates.jsonl", func(c Candidate) {
 		cur, ok := byID[c.ID]
 		if !ok {
 			cc := c
@@ -410,7 +410,7 @@ func (r *Repo) recordCandidates(agent, session, tree string, ch transcriptChunk,
 			continue
 		}
 		known[c.ID] = true
-		appendJSONL(r, ".scarline/state/candidates.jsonl", c)
+		appendJSONL(r, ".scarcheck/state/candidates.jsonl", c)
 		added = append(added, c)
 	}
 	return added

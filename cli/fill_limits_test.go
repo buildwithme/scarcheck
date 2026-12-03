@@ -78,19 +78,19 @@ func TestLimitCountsFoldersAndSubmodules(t *testing.T) {
 	}
 	fillMaxCount = 8
 	_, err := checkLimits(entries, &fillSkips{})
-	limitErr(t, "entries under the cap, entries and folders over it", err, "SC002", "Scarline does not replay this commit: more than 8 files and folders")
+	limitErr(t, "entries under the cap, entries and folders over it", err, "SC002", "Scarcheck does not replay this commit: more than 8 files and folders")
 
 	var subs []fillEntry
 	for i := range 9 {
 		subs = append(subs, fillEntry{mode: "160000", typ: "commit", path: "s" + strconv.Itoa(i), size: -1})
 	}
 	_, err = checkLimits(subs, &fillSkips{})
-	limitErr(t, "9 submodules at a cap of 8", err, "SC002", "Scarline does not replay this commit: more than 8 files and folders")
+	limitErr(t, "9 submodules at a cap of 8", err, "SC002", "Scarcheck does not replay this commit: more than 8 files and folders")
 	for i := range subs {
 		subs[i].path = "s"
 	}
 	_, err = checkLimits(subs, &fillSkips{})
-	limitErr(t, "9 submodules all named s at a cap of 8", err, "SC002", "Scarline does not replay this commit: more than 8 files and folders")
+	limitErr(t, "9 submodules all named s at a cap of 8", err, "SC002", "Scarcheck does not replay this commit: more than 8 files and folders")
 }
 
 // Counting stops at the first count past the cap: entries after it are not looked at.
@@ -100,7 +100,7 @@ func TestLimitCountStopsAtTheCap(t *testing.T) {
 	looked := 0
 	limitSeam(t, &fillLookSeam, func(fillEntry) { looked++ })
 	_, err := checkLimits(limitFiles(1000, 1), &fillSkips{})
-	limitErr(t, "1000 files at a cap of 10", err, "SC002", "Scarline does not replay this commit: more than 10 files and folders")
+	limitErr(t, "1000 files at a cap of 10", err, "SC002", "Scarcheck does not replay this commit: more than 10 files and folders")
 	if looked != 11 {
 		t.Errorf("looked at %d entries, want 11: counting went on past the cap", looked)
 	}
@@ -112,7 +112,7 @@ func TestLimitSizesCountPerEntry(t *testing.T) {
 	limitSeam(t, &fillMaxBytes, 1<<20)
 	es := limitFiles(1025, 1024) // one object id for all
 	_, err := checkLimits(es, &fillSkips{})
-	limitErr(t, "one 1 KB blob named 1025 times", err, "SC002", "Scarline does not replay this commit: more than 1 GB of files")
+	limitErr(t, "one 1 KB blob named 1025 times", err, "SC002", "Scarcheck does not replay this commit: more than 1 GB of files")
 	if kept, err := checkLimits(es[:1024], &fillSkips{}); err != nil || len(kept) != 1024 {
 		t.Errorf("exactly the cap: %d kept, %v", len(kept), err)
 	}
@@ -147,7 +147,7 @@ func TestLimitDepth(t *testing.T) {
 	}
 	deep = strings.Repeat("d/", 64) + "x\ny"
 	_, err := checkLimits([]fillEntry{{mode: "100644", path: deep, size: 1}}, &fillSkips{})
-	limitErr(t, "65 parts", err, "SC002", "Scarline does not replay this commit: a path in this commit is too deep: "+visible(deep))
+	limitErr(t, "65 parts", err, "SC002", "Scarcheck does not replay this commit: a path in this commit is too deep: "+visible(deep))
 }
 
 // Free space: each file's size rounded up to 4096 (skipped files 0), 4096 for each folder,
@@ -351,7 +351,7 @@ func TestLimitPathLength(t *testing.T) {
 		t.Errorf("tmp %q, dir %q, until in %v; want %q, its wt and 60 s", fl.tmp, fl.dir, time.Until(fl.until), real)
 	}
 	err = checkTemp(&fill{tmp: made}, []fillEntry{at, over})
-	limitErr(t, "a path of 1024 bytes", err, "SC002", "Scarline does not replay this commit: a path in this commit is too long: "+visible(over.path))
+	limitErr(t, "a path of 1024 bytes", err, "SC002", "Scarcheck does not replay this commit: a path in this commit is too long: "+visible(over.path))
 }
 
 // The temp folder opens only as a folder and never through a link; a failed open names only the

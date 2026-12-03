@@ -30,9 +30,9 @@ func TestLearnZWJSubject(t *testing.T) {
 	}
 }
 
-// R6-N2/N3: a glob deeper than scarline/ is fine; a hard link to the allow key is the key.
+// R6-N2/N3: a glob deeper than scarcheck/ is fine; a hard link to the allow key is the key.
 func TestKeyGlobAndKeyLink(t *testing.T) {
-	if touchesState("ls /x/Scarline/cli/*.go") || !touchesState("cat ~/.config/scarline/*") {
+	if touchesState("ls /x/Scarcheck/cli/*.go") || !touchesState("cat ~/.config/scarcheck/*") {
 		t.Fatal("keyGlob")
 	}
 	tr := newTestRepo(t)

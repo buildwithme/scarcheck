@@ -8,10 +8,10 @@ export const getStaticPaths: GetStaticPaths = () => Object.keys(ogTitles).map((s
 export const GET: APIRoute = async ({ params }) => {
   const [title, kicker] = ogTitles[params.slug!] ?? ogTitles.default;
   const node = h('div', { width: '100%', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: 72, background: palette.bgDark, color: '#f4f1ea', fontFamily: 'Serif' }, [
-    h('div', { display: 'flex', alignItems: 'center', gap: 18, fontSize: 40 }, [logoImg(56), h('div', {}, 'scarline')]),
+    h('div', { display: 'flex', alignItems: 'center', gap: 18, fontSize: 40 }, [logoImg(56), h('div', {}, 'scarcheck')]),
     h('div', { display: 'flex', flexDirection: 'column', fontSize: 96, lineHeight: 1.02, letterSpacing: -2, maxWidth: 1040 }, [
       h('div', {}, title),
-      ...(kicker !== 'Scarline' ? [h('div', { fontStyle: 'italic', color: palette.accent }, kicker)] : []),
+      ...(kicker !== 'Scarcheck' ? [h('div', { fontStyle: 'italic', color: palette.accent }, kicker)] : []),
     ]),
     h('div', { display: 'flex', justifyContent: 'space-between', fontSize: 30, color: palette.muted }, [h('div', {}, 'Lessons, not memories, for AI coding agents.'), h('div', {}, host)]),
   ]);

@@ -1,4 +1,4 @@
-# Scarline memory test
+# Scarcheck memory test
 
 A repeatable test of one claim: once a mistake is a lesson, `scar` catches it when it comes back. It runs offline with the real CLI and real git, and writes the numbers the root README quotes.
 
@@ -16,7 +16,7 @@ Needs Go 1.25 and git. The runner is stdlib only. It builds `scar` from `../cli`
 
 1. It commits `before/`, then commits `repeat.patch` as the agent's mistake, then commits the fix (the same patch reversed, with the `fix:` message).
 2. `scar init --targets claude-code --no-hooks --yes`, then `scar learn --from-commit HEAD --rule ... --check ... --yes`. The lesson has to verify: the check fails on the mistake and passes on the fix. If it does not, the run stops with an error, so a broken case cannot score.
-3. It commits `.scarline/`, then stages each patch in turn, runs `scar check --staged --format json` and resets:
+3. It commits `.scarcheck/`, then stages each patch in turn, runs `scar check --staged --format json` and resets:
    - `repeat.patch`: the same mistake again. It must be caught.
    - `variant.patch`: the same mistake written another way (another file, other syntax or spacing). A well-written check should catch it.
    - `clean.patch`: a normal change near the same code, often with bait such as the word "moment" in a comment or `@pytest.mark.skipif`. It must not be caught.

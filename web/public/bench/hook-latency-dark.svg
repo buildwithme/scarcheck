@@ -29,7 +29,7 @@
 <text x="705.9" y="370.0" font-size="13" fill="#FBFAF6" text-anchor="middle" font-weight="600" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">1,000</text>
 <text x="705.9" y="388.0" font-size="12" fill="#8F897E" text-anchor="middle" font-weight="400" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">p50 87.2 ms</text>
 <text x="705.9" y="404.0" font-size="12" fill="#8F897E" text-anchor="middle" font-weight="400" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">p95 105.7 ms</text>
-<text x="418.0" y="440.0" font-size="13" fill="#8F897E" text-anchor="middle" font-weight="400" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">lessons in .scarline/lessons (log scale)</text>
+<text x="418.0" y="440.0" font-size="13" fill="#8F897E" text-anchor="middle" font-weight="400" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">lessons in .scarcheck/lessons (log scale)</text>
 <text transform="translate(26 236.0) rotate(-90)" font-size="13" fill="#8F897E" text-anchor="middle" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">ms per hook call</text>
 <polyline points="130.1,314.0 418.0,294.5 705.9,190.2" fill="none" stroke="#FFDB8A" stroke-width="3" stroke-dasharray="6 4" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="130.1" cy="314.0" r="5" fill="#FFDB8A" stroke="#0C0B09" stroke-width="2"/>
@@ -42,5 +42,5 @@
 <circle cx="130.1" cy="318.4" r="5" fill="#FFB224" stroke="#0C0B09" stroke-width="2"/>
 <circle cx="418.0" cy="310.5" r="5" fill="#FFB224" stroke="#0C0B09" stroke-width="2"/>
 <circle cx="705.9" cy="217.8" r="5" fill="#FFB224" stroke="#0C0B09" stroke-width="2"/>
-<text x="32.0" y="461.0" font-size="11" fill="#8F897E" text-anchor="start" font-weight="400" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">scarline 0.1.0-dev · macOS 26.6.2 arm64 · Apple M4 Pro · 14 CPUs · load 7.06</text>
+<text x="32.0" y="461.0" font-size="11" fill="#8F897E" text-anchor="start" font-weight="400" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">scarcheck 0.1.0-dev · macOS 26.6.2 arm64 · Apple M4 Pro · 14 CPUs · load 7.06</text>
 </svg>

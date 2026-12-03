@@ -12,9 +12,9 @@ func TestStatus(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "web")
 	f.repo(dir, map[string]string{
-		".scarline/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
-		".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
-		".scarline/lessons/L-002.md": "---\nid: L-002\nrule: Run the linter before you push.\nscope: repo\nstatus: draft\n---\n",
+		".scarcheck/config.toml":      "version = 1\nrepo = \"acme/web\"\n[compile]\ntargets = [\"claude-code\"]\n",
+		".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+		".scarcheck/lessons/L-002.md": "---\nid: L-002\nrule: Run the linter before you push.\nscope: repo\nstatus: draft\n---\n",
 	})
 	hs := func(args ...string) (int, string, string) {
 		var out, errb bytes.Buffer

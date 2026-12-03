@@ -1,4 +1,4 @@
-// Command scar is the Scarline CLI: lessons, not memories, for AI coding agents.
+// Command scar is the Scarcheck CLI: lessons, not memories, for AI coding agents.
 // Spec: design/cli/cli.md. Everything runs locally; nothing uses the network.
 package main
 
@@ -95,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 		case a == "-vv":
 			u.verbose += 2
 		case a == "-V" || a == "--version":
-			fmt.Fprintf(stdout, "scarline %s\n", version)
+			fmt.Fprintf(stdout, "scarcheck %s\n", version)
 			return 0
 		default:
 			rest = append(rest, a)
@@ -130,7 +130,7 @@ func run(args []string, stdout, stderr io.Writer) (exit int) {
 	}
 	defer func() { typedLine, typedWarn = nil, nil }()
 	if name == "version" {
-		fmt.Fprintf(stdout, "scarline %s\n", version)
+		fmt.Fprintf(stdout, "scarcheck %s\n", version)
 		return 0
 	}
 	if name == "help" {
@@ -228,9 +228,9 @@ func warnOnce(u *UI) func(rel, reason string) {
 	return func(rel, reason string) {
 		if !warned[rel] {
 			warned[rel] = true
-			fix := "Scarline read it as missing. Delete it or make it a regular file inside the repo."
+			fix := "Scarcheck read it as missing. Delete it or make it a regular file inside the repo."
 			if reason == reasonHSLink || reason == reasonLink {
-				fix = "Scarline read it as missing. Delete the link, then run this again."
+				fix = "Scarcheck read it as missing. Delete the link, then run this again."
 			}
 			u.Warn(visible(rel)+" was not read: it "+visible(reason), fix)
 		}
@@ -353,7 +353,7 @@ func crash(where, msg string, stack []byte) *HSError {
 		return memoryErr()
 	}
 	name := "crash-" + time.Now().Format("2006-01-02T150405") + ".txt"
-	report := fmt.Sprintf("scarline %s\ncommand: %s\nerror: %s\n\n%s", version, where, msg, stack)
+	report := fmt.Sprintf("scarcheck %s\ncommand: %s\nerror: %s\n\n%s", version, where, msg, stack)
 	why := visible(msg)
 	if where != "" {
 		why = where + ": " + why

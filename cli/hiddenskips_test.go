@@ -9,8 +9,8 @@ import (
 )
 
 // Check 11 of docs/specs/hands-off-p1e-budgets.md: a grep check counts as skipped a file its
-// paths name and it does not read (a binary file, a file in .scarline, a link into .scarline);
-// a check with no paths counts none of them, and no check counts Scarline's own files.
+// paths name and it does not read (a binary file, a file in .scarcheck, a link into .scarcheck);
+// a check with no paths counts none of them, and no check counts Scarcheck's own files.
 
 const (
 	pathsFix  = "Narrow the paths of the lessons that name them, or allow skips: --allow-skip"
@@ -108,35 +108,35 @@ func TestHiddenSkipsBinaryShared(t *testing.T) {
 	}
 }
 
-// A file in .scarline that is not Scarline's own and a link to it, both staged: a lesson whose
+// A file in .scarcheck that is not Scarcheck's own and a link to it, both staged: a lesson whose
 // paths name them counts each, from the index and the work tree, and neither reads the file nor
 // counts it in the read cap; with no paths both are silent. ok.sh is the positive control.
-func TestHiddenSkipsScarline(t *testing.T) {
+func TestHiddenSkipsScarcheck(t *testing.T) {
 	tr := skipRepo(t, "BAD", "['*.sh']")
-	tr.write(".scarline/run.sh", strings.Repeat("BAD\n", 512))
+	tr.write(".scarcheck/run.sh", strings.Repeat("BAD\n", 512))
 	tr.write("ok.sh", "BAD here\n")
 	os.MkdirAll(filepath.Join(tr.root, "src"), 0o755)
-	symlink(t, "../.scarline/run.sh", filepath.Join(tr.root, "src", "x.sh"))
-	tr.git("add", ".scarline/run.sh", "ok.sh", "src/x.sh")
+	symlink(t, "../.scarcheck/run.sh", filepath.Join(tr.root, "src", "x.sh"))
+	tr.git("add", ".scarcheck/run.sh", "ok.sh", "src/x.sh")
 	if out := tr.git("ls-files", "-s", "src/x.sh"); !strings.HasPrefix(out, "120000 ") {
 		t.Fatalf("positive control: src/x.sh is not staged as a link: %q", out)
 	}
-	hsObj, okObj := tr.git("rev-parse", ":.scarline/run.sh"), tr.git("rev-parse", ":ok.sh")
-	limitSeam(t, &checkReadCap, 1<<10) // .scarline/run.sh is 2 KB: counted, it would stop the check
+	hsObj, okObj := tr.git("rev-parse", ":.scarcheck/run.sh"), tr.git("rev-parse", ":ok.sh")
+	limitSeam(t, &checkReadCap, 1<<10) // .scarcheck/run.sh is 2 KB: counted, it would stop the check
 	reads := countBatchReads(t)
 	opens := map[string]int{}
 	limitSeam(t, &repoFileSeam, func(rel string) { opens[rel]++ })
 
-	line := "2 files skipped (in .scarline, a link into .scarline): .scarline/run.sh, src/x.sh"
-	want := []skippedFile{{".scarline/run.sh", reasonInHS}, {"src/x.sh", reasonHS}}
+	line := "2 files skipped (in .scarcheck, a link into .scarcheck): .scarcheck/run.sh, src/x.sh"
+	want := []skippedFile{{".scarcheck/run.sh", reasonInHS}, {"src/x.sh", reasonHS}}
 	for _, form := range []string{"--staged", "--all"} {
 		c := wantSkipCI(t, tr, form, line, 1, want)
 		if len(c.Data.Repeats) != 1 || c.Data.Repeats[0].File != "ok.sh" {
 			t.Errorf("scar check %s: repeats %+v, want ok.sh only", form, c.Data.Repeats)
 		}
 	}
-	if reads[hsObj] > 0 || opens[".scarline/run.sh"] > 0 || opens["src/x.sh"] > 0 {
-		t.Errorf("read .scarline/run.sh: %d batch reads, %d opens, %d opens through src/x.sh", reads[hsObj], opens[".scarline/run.sh"], opens["src/x.sh"])
+	if reads[hsObj] > 0 || opens[".scarcheck/run.sh"] > 0 || opens["src/x.sh"] > 0 {
+		t.Errorf("read .scarcheck/run.sh: %d batch reads, %d opens, %d opens through src/x.sh", reads[hsObj], opens[".scarcheck/run.sh"], opens["src/x.sh"])
 	}
 	if reads[okObj] == 0 || opens["ok.sh"] == 0 {
 		t.Errorf("positive control: ok.sh read %d times by the batch reader, opened %d times", reads[okObj], opens["ok.sh"])
@@ -149,26 +149,26 @@ func TestHiddenSkipsScarline(t *testing.T) {
 	wantNoSkip(t, tr, "--all", 0)
 	skipLesson(tr, "BAD", "")
 	wantNoSkip(t, tr, "--all", 1, "ok.sh")
-	tr.write(".scarline/run.sh", "BAD\nBAD\n")
-	symlink(t, "../.scarline/run.sh", filepath.Join(tr.root, "src", "y.sh"))
-	tr.git("add", ".scarline/run.sh", "src/y.sh")
+	tr.write(".scarcheck/run.sh", "BAD\nBAD\n")
+	symlink(t, "../.scarcheck/run.sh", filepath.Join(tr.root, "src", "y.sh"))
+	tr.git("add", ".scarcheck/run.sh", "src/y.sh")
 	wantNoSkip(t, tr, "--staged", 0)
 }
 
-// Scarline's own files are never counted: paths ['**/*.md'] name the managed files and the
-// lesson files, which hold a match, and --ci passes. Another .md in .scarline is counted.
+// Scarcheck's own files are never counted: paths ['**/*.md'] name the managed files and the
+// lesson files, which hold a match, and --ci passes. Another .md in .scarcheck is counted.
 func TestHiddenSkipsOwnFiles(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	skipLesson(tr, "NEVER_SAY", "['**/*.md']")
 	tr.write("CLAUDE.md", tr.read("CLAUDE.md")+"NEVER_SAY\n")
 	tr.write("AGENTS.md", "NEVER_SAY\n")
-	tr.write(".scarline/cache/notes.md", "NEVER_SAY\n")
-	tr.write(".scarline/state/notes.md", "NEVER_SAY\n")
+	tr.write(".scarcheck/cache/notes.md", "NEVER_SAY\n")
+	tr.write(".scarcheck/state/notes.md", "NEVER_SAY\n")
 	tr.git("add", "-A")
-	tr.git("add", "-f", ".scarline/cache/notes.md", ".scarline/state/notes.md")
+	tr.git("add", "-f", ".scarcheck/cache/notes.md", ".scarcheck/state/notes.md")
 	tr.git("commit", "-qm", "own files")
-	for _, f := range []string{"CLAUDE.md", "AGENTS.md", ".scarline/lessons/L-001.md", ".scarline/cache/notes.md", ".scarline/state/notes.md"} {
+	for _, f := range []string{"CLAUDE.md", "AGENTS.md", ".scarcheck/lessons/L-001.md", ".scarcheck/cache/notes.md", ".scarcheck/state/notes.md"} {
 		if tr.git("ls-files", f) != f {
 			t.Fatalf("positive control: %s is not tracked", f)
 		}
@@ -177,24 +177,24 @@ func TestHiddenSkipsOwnFiles(t *testing.T) {
 	if code != 0 || strings.Contains(se, "skipped") {
 		t.Errorf("scar check --all --ci: exit %d, want 0 with no skip line:\n%s%s", code, so, se)
 	}
-	tr.write(".scarline/notes.md", "NEVER_SAY\n")
-	tr.git("add", ".scarline/notes.md")
-	wantSkipCI(t, tr, "--all", "1 file skipped (in .scarline): .scarline/notes.md", 0, []skippedFile{{".scarline/notes.md", reasonInHS}})
+	tr.write(".scarcheck/notes.md", "NEVER_SAY\n")
+	tr.git("add", ".scarcheck/notes.md")
+	wantSkipCI(t, tr, "--all", "1 file skipped (in .scarcheck): .scarcheck/notes.md", 0, []skippedFile{{".scarcheck/notes.md", reasonInHS}})
 }
 
 // The own files by name, and paths close to them that are not.
 func TestHiddenSkipsOwnFileNames(t *testing.T) {
-	for _, p := range []string{"CLAUDE.md", "AGENTS.md", ".cursor/rules/scarline.mdc", ".clinerules", ".clinerules/scarline.md",
-		".github/copilot-instructions.md", ".scarline/.gitignore", ".scarline/config.toml", ".scarline/config.local.toml",
-		".scarline/lessons/L-001.md", ".scarline/lessons/L-1.md", ".scarline/lessons/.gitkeep", ".scarline/state/events.jsonl",
-		".scarline/state/sessions/a.md", ".scarline/cache/a/b.md"} {
+	for _, p := range []string{"CLAUDE.md", "AGENTS.md", ".cursor/rules/scarcheck.mdc", ".clinerules", ".clinerules/scarcheck.md",
+		".github/copilot-instructions.md", ".scarcheck/.gitignore", ".scarcheck/config.toml", ".scarcheck/config.local.toml",
+		".scarcheck/lessons/L-001.md", ".scarcheck/lessons/L-1.md", ".scarcheck/lessons/.gitkeep", ".scarcheck/state/events.jsonl",
+		".scarcheck/state/sessions/a.md", ".scarcheck/cache/a/b.md"} {
 		if !ownFile(p) {
 			t.Errorf("ownFile(%q) = false, want true", p)
 		}
 	}
-	for _, p := range []string{"README.md", "docs/CLAUDE.md", "src/.scarline/config.toml", ".scarline/run.sh", ".scarline/notes.md",
-		".scarline/lessons/notes.md", ".scarline/lessons/L-001.md.bak", ".scarline/lessons/sub/L-001.md", ".scarline/config.toml.bak",
-		".scarline/state", ".scarline/cache", ".scarline/statefile"} {
+	for _, p := range []string{"README.md", "docs/CLAUDE.md", "src/.scarcheck/config.toml", ".scarcheck/run.sh", ".scarcheck/notes.md",
+		".scarcheck/lessons/notes.md", ".scarcheck/lessons/L-001.md.bak", ".scarcheck/lessons/sub/L-001.md", ".scarcheck/config.toml.bak",
+		".scarcheck/state", ".scarcheck/cache", ".scarcheck/statefile"} {
 		if ownFile(p) {
 			t.Errorf("ownFile(%q) = true, want false", p)
 		}
@@ -218,15 +218,15 @@ func TestHiddenSkipsFix(t *testing.T) {
 }
 
 // scar lessons verify of a lesson with paths ['*.sh'] whose fix commit holds a binary run.sh and a
-// .scarline/x.sh: each is shown once. The binary was binary before, so it does not block.
-// .scarline/x.sh still holds the bytes the check matched, so the replay is not proof.
+// .scarcheck/x.sh: each is shown once. The binary was binary before, so it does not block.
+// .scarcheck/x.sh still holds the bytes the check matched, so the replay is not proof.
 func TestHiddenSkipsReplay(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	skipLesson(tr, "BAD", "['*.sh']")
 	tr.write("a.sh", "BAD\n")
 	tr.write("run.sh", "BAD\x00\n")
-	tr.write(".scarline/x.sh", "BAD\n")
+	tr.write(".scarcheck/x.sh", "BAD\n")
 	tr.git("add", "-A")
 	tr.git("commit", "-qm", "bad")
 	tr.write("a.sh", "GOOD\n")
@@ -234,14 +234,14 @@ func TestHiddenSkipsReplay(t *testing.T) {
 	so, se := tr.hs(1, "lessons", "verify", "L-001", "--commit", tr.git("rev-parse", "HEAD"))
 	got := so + se
 	for _, w := range []string{
-		"run.sh was not checked: it is a binary file\n  Scarline checks text files only; this one holds a NUL byte, and the lesson's paths name it.\n",
-		".scarline/x.sh was not checked: it is in .scarline\n  Scarline does not check files in .scarline; the lesson's paths name this one.\n",
+		"run.sh was not checked: it is a binary file\n  Scarcheck checks text files only; this one holds a NUL byte, and the lesson's paths name it.\n",
+		".scarcheck/x.sh was not checked: it is in .scarcheck\n  Scarcheck does not check files in .scarcheck; the lesson's paths name this one.\n",
 	} {
 		if strings.Count(se, w) != 1 {
 			t.Errorf("scar lessons verify: want %q once:\n%s", w, se)
 		}
 	}
-	if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, ".scarline/x.sh was not read") {
-		t.Fatalf("the matched bytes stayed in .scarline/x.sh:\n%s", got)
+	if strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, ".scarcheck/x.sh was not read") {
+		t.Fatalf("the matched bytes stayed in .scarcheck/x.sh:\n%s", got)
 	}
 }

@@ -102,7 +102,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("learn:\n%s", out)
 	}
 	parent := strings.TrimSpace(sh("git", "rev-parse", "--short=7", "HEAD^"))
-	if b, _ := os.ReadFile(filepath.Join(repo, ".scarline/lessons/L-002.md")); !strings.Contains(strings.ReplaceAll(string(b), `"`, ""), "before: {commit: "+parent+", result: fail}") { // an all-digit sha is quoted
+	if b, _ := os.ReadFile(filepath.Join(repo, ".scarcheck/lessons/L-002.md")); !strings.Contains(strings.ReplaceAll(string(b), `"`, ""), "before: {commit: "+parent+", result: fail}") { // an all-digit sha is quoted
 		t.Fatalf("proof.before should be the parent %s:\n%s", parent, b)
 	}
 	// A check that never caught the mistake stays a draft (SC010, exit 1).
@@ -169,7 +169,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("learn --from-session verified from HEAD movement:\n%s", out)
 	}
 	// The guard under test is a lesson the person wrote. The hook did not verify one.
-	write(".scarline/lessons/L-004.md", "---\nid: L-004\nrule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [package-lock.json]\n  - block-command: '^npm install\\b'\n    instead: \"pnpm add {args}\"\n---\nUse pnpm.\n")
+	write(".scarcheck/lessons/L-004.md", "---\nid: L-004\nrule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [package-lock.json]\n  - block-command: '^npm install\\b'\n    instead: \"pnpm add {args}\"\n---\nUse pnpm.\n")
 
 	// The guard blocks the bad command (exit 2), lets the good one run, and honors a user allow once.
 	pre := func(session, c string) (int, string) {
@@ -204,7 +204,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// A conflicting lesson is held back from rules files.
-	write(".scarline/lessons/L-005.md", "---\nid: L-005\nrule: Use npm ci for installs.\nscope: repo\nstatus: verified\nchecks:\n  - command: \"true\"\n---\n")
+	write(".scarcheck/lessons/L-005.md", "---\nid: L-005\nrule: Use npm ci for installs.\nscope: repo\nstatus: verified\nchecks:\n  - command: \"true\"\n---\n")
 	out = hs(0, "lessons", "ls")
 	if !strings.Contains(out, "L-005  ⇄ conflict") {
 		t.Fatalf("conflict not listed:\n%s", out)

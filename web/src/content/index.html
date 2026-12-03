@@ -5,11 +5,11 @@
   <div class="container">
     <div class="hero-inner">
       <a class="hero-pill" href="{{repo}}" rel="noopener">
-        <span class="badge badge-solid">Open source</span> Scarline is free and Apache 2.0. Star it on GitHub
+        <span class="badge badge-solid">Open source</span> Scarcheck is free and Apache 2.0. Star it on GitHub
         <svg class="i i-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg>
       </a>
       <h1>Your agent made that mistake once.<br><span class="serif-i">Make it the last time.</span></h1>
-      <p class="lead">Scarline turns a correction into a lesson only when there is evidence. It writes the lesson into every agent's rules file and adds a check that catches the repeat before it lands.</p>
+      <p class="lead">Scarcheck turns a correction into a lesson only when there is evidence. It writes the lesson into every agent's rules file and adds a check that catches the repeat before it lands.</p>
       <div class="hero-cta">
         <div class="cmd-line" role="group" aria-label="Try the whole loop in a throwaway repo">
           <span class="prompt" aria-hidden="true">$</span><span>git clone {{repo}} &amp;&amp; scarline/cli/demo.sh</span>
@@ -26,10 +26,10 @@
         <div class="term" aria-label="Terminal demo" role="img" aria-roledescription="animation">
           <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - claude</span></div>
           <div class="term-body">
-<div class="term-scene" data-scene="1" data-title="~/acme/web - claude" data-caption="Monday: the agent reaches for npm in a pnpm monorepo. You correct it."><span class="ln" data-delay="200"><span class="t-dim">&gt;</span> add zod to the web app</span><span class="ln"><span class="t-amber">●</span> Bash(<span class="t-bold">npm install zod</span>)</span><span class="ln t-dim">  ⎿ added 1 package, created package-lock.json</span><span class="ln" data-delay="700"><span class="t-dim">&gt;</span> <span class="t-red">no. this repo uses pnpm. never npm.</span></span><span class="ln"><span class="t-amber">●</span> Sorry. Removing package-lock.json, running <span class="t-bold">pnpm add zod</span>.</span><span class="ln t-dim">  ⎿ commit a41f9e2  fix: use pnpm, drop package-lock.json</span><span class="ln" data-delay="600"><span class="t-amber">scarline</span> <span class="t-dim">correction detected. Turn it into a lesson?</span> <span class="t-bold">scar learn</span></span></div>
-<div class="term-scene" data-scene="2" hidden data-title="~/acme/web - zsh" data-caption="Scarline keeps it only if the evidence holds: the check must fail before the fix and pass after."><span class="ln" data-delay="200"><span class="t-amber">$</span> scar learn --from-commit a41f9e2</span><span class="ln"><span class="t-spin"></span> Reading the correction and commit a41f9e2</span><span class="ln"><span class="t-green">✓</span> Rule   <span class="t-bold">Use pnpm. Never npm or yarn in this repo.</span></span><span class="ln"><span class="t-green">✓</span> Check  <span class="t-cyan">file-absent</span> package-lock.json, yarn.lock</span><span class="ln"><span class="t-green">✓</span> Guard  <span class="t-cyan">block-command</span> npm install|npm i|yarn add</span><span class="ln" data-delay="600"><span class="t-dim">  verifying against history</span></span><span class="ln">  <span class="t-red">✗</span> a41f9e2^ <span class="t-dim">check fails, as it should</span></span><span class="ln">  <span class="t-green">✓</span> a41f9e2  <span class="t-dim">check passes</span></span><span class="ln" data-delay="500"><span class="t-green t-bold">Lesson L-142 verified.</span> <span class="t-dim">evidence: commit + correction</span></span></div>
-<div class="term-scene" data-scene="3" hidden data-title="~/acme/web - zsh" data-caption="One lesson, written natively into every agent's rules file, inside a fenced block it owns."><span class="ln" data-delay="200"><span class="t-amber">$</span> scar compile</span><span class="ln"><span class="t-green">✓</span> CLAUDE.md                        <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> AGENTS.md                        <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> .cursor/rules/scarline.mdc       <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> .clinerules/scarline.md          <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> .github/copilot-instructions.md  <span class="t-dim">+1 lesson</span></span><span class="ln" data-delay="500"><span class="t-dim">  budget 1,212 / 1,500 tokens · 18 verified lessons</span></span></div>
-<div class="term-scene" data-scene="4" hidden data-title="~/acme/web - codex (laptop-2)" data-caption="Friday, a different agent, a different laptop. The repeat is caught before it runs."><span class="ln"><span class="t-dim">&gt;</span> add dayjs for the date picker</span><span class="ln"><span class="t-amber">●</span> shell(<span class="t-bold">npm install dayjs</span>)</span><span class="ln" data-delay="600"><span class="t-red t-bold">✗ scarline blocked this command</span></span><span class="ln">  <span class="t-red">L-142</span> Use pnpm. Never npm or yarn in this repo.</span><span class="ln">  <span class="t-dim">try:</span> pnpm add dayjs</span><span class="ln" data-delay="600"><span class="t-amber">●</span> shell(<span class="t-bold">pnpm add dayjs</span>)</span><span class="ln t-dim">  ⎿ + dayjs 1.11.13</span><span class="ln"><span class="t-green">✓</span> <span class="t-dim">repeat caught · L-142 hits: 7</span><span class="caret" aria-hidden="true"></span></span></div>
+<div class="term-scene" data-scene="1" data-title="~/acme/web - claude" data-caption="Monday: the agent reaches for npm in a pnpm monorepo. You correct it."><span class="ln" data-delay="200"><span class="t-dim">&gt;</span> add zod to the web app</span><span class="ln"><span class="t-amber">●</span> Bash(<span class="t-bold">npm install zod</span>)</span><span class="ln t-dim">  ⎿ added 1 package, created package-lock.json</span><span class="ln" data-delay="700"><span class="t-dim">&gt;</span> <span class="t-red">no. this repo uses pnpm. never npm.</span></span><span class="ln"><span class="t-amber">●</span> Sorry. Removing package-lock.json, running <span class="t-bold">pnpm add zod</span>.</span><span class="ln t-dim">  ⎿ commit a41f9e2  fix: use pnpm, drop package-lock.json</span><span class="ln" data-delay="600"><span class="t-amber">scarcheck</span> <span class="t-dim">correction detected. Turn it into a lesson?</span> <span class="t-bold">scar learn</span></span></div>
+<div class="term-scene" data-scene="2" hidden data-title="~/acme/web - zsh" data-caption="Scarcheck keeps it only if the evidence holds: the check must fail before the fix and pass after."><span class="ln" data-delay="200"><span class="t-amber">$</span> scar learn --from-commit a41f9e2</span><span class="ln"><span class="t-spin"></span> Reading the correction and commit a41f9e2</span><span class="ln"><span class="t-green">✓</span> Rule   <span class="t-bold">Use pnpm. Never npm or yarn in this repo.</span></span><span class="ln"><span class="t-green">✓</span> Check  <span class="t-cyan">file-absent</span> package-lock.json, yarn.lock</span><span class="ln"><span class="t-green">✓</span> Guard  <span class="t-cyan">block-command</span> npm install|npm i|yarn add</span><span class="ln" data-delay="600"><span class="t-dim">  verifying against history</span></span><span class="ln">  <span class="t-red">✗</span> a41f9e2^ <span class="t-dim">check fails, as it should</span></span><span class="ln">  <span class="t-green">✓</span> a41f9e2  <span class="t-dim">check passes</span></span><span class="ln" data-delay="500"><span class="t-green t-bold">Lesson L-142 verified.</span> <span class="t-dim">evidence: commit + correction</span></span></div>
+<div class="term-scene" data-scene="3" hidden data-title="~/acme/web - zsh" data-caption="One lesson, written natively into every agent's rules file, inside a fenced block it owns."><span class="ln" data-delay="200"><span class="t-amber">$</span> scar compile</span><span class="ln"><span class="t-green">✓</span> CLAUDE.md                        <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> AGENTS.md                        <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> .cursor/rules/scarcheck.mdc       <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> .clinerules/scarcheck.md          <span class="t-dim">+1 lesson</span></span><span class="ln"><span class="t-green">✓</span> .github/copilot-instructions.md  <span class="t-dim">+1 lesson</span></span><span class="ln" data-delay="500"><span class="t-dim">  budget 1,212 / 1,500 tokens · 18 verified lessons</span></span></div>
+<div class="term-scene" data-scene="4" hidden data-title="~/acme/web - codex (laptop-2)" data-caption="Friday, a different agent, a different laptop. The repeat is caught before it runs."><span class="ln"><span class="t-dim">&gt;</span> add dayjs for the date picker</span><span class="ln"><span class="t-amber">●</span> shell(<span class="t-bold">npm install dayjs</span>)</span><span class="ln" data-delay="600"><span class="t-red t-bold">✗ scarcheck blocked this command</span></span><span class="ln">  <span class="t-red">L-142</span> Use pnpm. Never npm or yarn in this repo.</span><span class="ln">  <span class="t-dim">try:</span> pnpm add dayjs</span><span class="ln" data-delay="600"><span class="t-amber">●</span> shell(<span class="t-bold">pnpm add dayjs</span>)</span><span class="ln t-dim">  ⎿ + dayjs 1.11.13</span><span class="ln"><span class="t-green">✓</span> <span class="t-dim">repeat caught · L-142 hits: 7</span><span class="caret" aria-hidden="true"></span></span></div>
           </div>
         </div>
         <div class="hero-side">
@@ -49,8 +49,8 @@
           <div class="fanout" data-on-scene="3">
             <div class="ff" style="--i:0"><span class="agent-ico claude" aria-hidden="true" style="width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:10px;font-weight:700">C</span>CLAUDE.md<svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg></div>
             <div class="ff" style="--i:1"><span class="agent-ico codex" aria-hidden="true" style="width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:10px;font-weight:700">O</span>AGENTS.md<svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg></div>
-            <div class="ff" style="--i:2"><span class="agent-ico cursor" aria-hidden="true" style="width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:10px;font-weight:700">▲</span>.cursor/rules/scarline.mdc<svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg></div>
-            <div class="ff" style="--i:3"><span class="agent-ico cline" aria-hidden="true" style="width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:10px;font-weight:700">⌁</span>.clinerules/scarline.md<svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg></div>
+            <div class="ff" style="--i:2"><span class="agent-ico cursor" aria-hidden="true" style="width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:10px;font-weight:700">▲</span>.cursor/rules/scarcheck.mdc<svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg></div>
+            <div class="ff" style="--i:3"><span class="agent-ico cline" aria-hidden="true" style="width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:10px;font-weight:700">⌁</span>.clinerules/scarcheck.md<svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg></div>
             <div class="ff" style="--i:4"><span class="agent-ico copilot" aria-hidden="true" style="width:18px;height:18px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:10px;font-weight:700">◎</span>.github/copilot-instructions.md<svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg></div>
           </div>
           <div class="catch" data-on-scene="4">
@@ -118,12 +118,12 @@
     <div class="reveal">
       <span class="eyebrow">Lessons, not memories</span>
       <h2 id="lnm-h" style="margin:14px 0 16px">Memory remembers everything. <span class="serif-i">A lesson proves one thing.</span></h2>
-      <p class="lead">Context files that grow forever can make agents worse and cost more. Scarline keeps a short list of rules that each earned their place, and drops the ones that stop paying rent.</p>
+      <p class="lead">Context files that grow forever can make agents worse and cost more. Scarcheck keeps a short list of rules that each earned their place, and drops the ones that stop paying rent.</p>
       <p style="margin-top:20px"><a class="link" href="/how-it-works/">See the lesson lifecycle <svg class="i i-sm" style="display:inline;vertical-align:-2px" aria-hidden="true"><use href="#i-arrow-right"/></svg></a></p>
     </div>
     <div class="card reveal" style="--i:1;overflow:hidden">
       <table class="compare">
-        <thead><tr><th scope="col"></th><th scope="col">Memory tools</th><th scope="col" class="hl">Scarline</th></tr></thead>
+        <thead><tr><th scope="col"></th><th scope="col">Memory tools</th><th scope="col" class="hl">Scarcheck</th></tr></thead>
         <tbody>
           <tr><th scope="row">What gets saved</th><td>Everything the agent saw</td><td class="hl">A rule backed by a diff, test or correction</td></tr>
           <tr><th scope="row">Is it followed?</th><td>Hope it is read</td><td class="hl">A check runs in pre-commit, CI and agent hooks</td></tr>
@@ -166,7 +166,7 @@
     <div class="features reveal">
       <div class="feature" data-spotlight><div class="state-icon success"><svg class="i i-md" aria-hidden="true"><use href="#i-flask"/></svg></div><h3>Evidence or it did not happen</h3><p>Every lesson links to the diff, test run or correction that justifies it. Unproven ideas stay drafts and never reach your rules.</p></div>
       <div class="feature" data-spotlight><div class="state-icon accent"><svg class="i i-md" aria-hidden="true"><use href="#i-shield"/></svg></div><h3>A check per lesson</h3><p>A grep, a file that must not exist, or any shell command. Fast enough for pre-commit, strict enough for CI.</p></div>
-      <div class="feature" data-spotlight><div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-layers"/></svg></div><h3>One source, five rules files</h3><p>Lessons live in <code>.scarline/</code> as plain Markdown. Scarline compiles them to each agent's native format.</p></div>
+      <div class="feature" data-spotlight><div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-layers"/></svg></div><h3>One source, five rules files</h3><p>Lessons live in <code>.scarcheck/</code> as plain Markdown. Scarcheck compiles them to each agent's native format.</p></div>
       <div class="feature" data-spotlight><div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-users"/></svg></div><h3>Shared with provenance</h3><p>Who learned it, from which session, on which commit. Teams review lessons in pull requests like any other change.</p></div>
       <div class="feature" data-spotlight><div class="state-icon conflict"><svg class="i i-md" aria-hidden="true"><use href="#i-conflict"/></svg></div><h3>Stale and conflict alerts</h3><p>Lessons expire unless they keep catching mistakes. Contradictions get flagged before an agent picks one at random.</p></div>
       <div class="feature" data-spotlight><div class="state-icon"><svg class="i i-md" aria-hidden="true"><use href="#i-lock"/></svg></div><h3>Offline, on your machine</h3><p>The CLI works offline and sends nothing. Lessons, transcripts and your repository's files stay where they are.</p></div>
@@ -180,7 +180,7 @@
     <div class="reveal">
       <span class="eyebrow">Plain files, in your repo</span>
       <h2 id="anat-h" style="margin:14px 0 16px">A lesson is a file you can review in a PR.</h2>
-      <p class="lead">Git-native: commit <code>.scarline/</code> and your team has it. No service to run, nothing to sign in to.</p>
+      <p class="lead">Git-native: commit <code>.scarcheck/</code> and your team has it. No service to run, nothing to sign in to.</p>
       <ul class="stack" style="--stack:10px;margin-top:22px;list-style:none;padding:0;font-size:var(--fs-sm);color:var(--text-secondary)">
         <li class="row" style="--gap:10px"><svg class="i" style="color:var(--success)" aria-hidden="true"><use href="#i-check"/></svg>Rule, trigger, scope and expiry in front matter</li>
         <li class="row" style="--gap:10px"><svg class="i" style="color:var(--success)" aria-hidden="true"><use href="#i-check"/></svg>Evidence links you can click</li>
@@ -188,8 +188,8 @@
       </ul>
     </div>
     <div class="code reveal" style="--i:1">
-      <button class="copy-btn copy" type="button" data-copy=".scarline/lessons/L-142.md" aria-label="Copy file path"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
-<pre><span class="t-dim"># .scarline/lessons/L-142.md</span>
+      <button class="copy-btn copy" type="button" data-copy=".scarcheck/lessons/L-142.md" aria-label="Copy file path"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+<pre><span class="t-dim"># .scarcheck/lessons/L-142.md</span>
 <span class="t-dim">---</span>
 <span class="t-blue">id</span>: L-142
 <span class="t-blue">rule</span>: Use pnpm. Never npm or yarn in this repo.
@@ -254,7 +254,7 @@ pnpm ignores, so CI installs different versions.
     <div class="reveal">
       <span class="eyebrow">Short rules win</span>
       <h2 id="budget-h" style="margin:14px 0 16px">Fewer words in context. More mistakes caught.</h2>
-      <p class="lead">A 2026 study found context files did not improve task success on average and raised inference cost by over 20%. Scarline injects only verified lessons, inside a token budget you set.</p>
+      <p class="lead">A 2026 study found context files did not improve task success on average and raised inference cost by over 20%. Scarcheck injects only verified lessons, inside a token budget you set.</p>
       <p style="margin-top:14px" class="small muted">Source: <a class="link" href="https://arxiv.org/abs/2602.11988" rel="noopener">arXiv 2602.11988, "Evaluating AGENTS.md"</a></p>
     </div>
     <div class="card card-pad reveal" style="--i:1">
@@ -278,12 +278,12 @@ pnpm ignores, so CI installs different versions.
     </div>
     <div class="faq reveal" style="--i:1">
       <details open>
-        <summary>Does Scarline upload my code or my agent sessions? <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+        <summary>Does Scarcheck upload my code or my agent sessions? <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary>
         <div><p>No. The CLI reads your agent sessions on your machine to find corrections. Transcripts, diffs, lessons and your repository's files stay on it. The CLI sends nothing anywhere. Details are on the <a class="link" href="/privacy/">privacy page</a>.</p></div>
       </details>
       <details>
         <summary>Why not write the rules files or hooks myself? <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div><p>You can, and many teams do. Scarline does the upkeep: it turns a correction into a lesson only when there is evidence, writes one lesson into every agent's rules file, and adds a check that catches the repeat before it lands. Lessons stay plain files in your repo, so you can stop using Scarline at any time.</p></div>
+        <div><p>You can, and many teams do. Scarcheck does the upkeep: it turns a correction into a lesson only when there is evidence, writes one lesson into every agent's rules file, and adds a check that catches the repeat before it lands. Lessons stay plain files in your repo, so you can stop using Scarcheck at any time.</p></div>
       </details>
       <details>
         <summary>Which agents does it work with? <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary>
@@ -291,7 +291,7 @@ pnpm ignores, so CI installs different versions.
       </details>
       <details>
         <summary>Can I use it today? <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div><p>Yes. Scarline is early (v0.1). Download a release for macOS or Linux (Windows through WSL), or build the <code>scar</code> CLI from the <a class="link" href="{{repo}}" rel="noopener">GitHub repository</a> with Go 1.25+, then follow the <a class="link" href="/docs/quickstart/">quickstart</a>.</p></div>
+        <div><p>Yes. Scarcheck is early (v0.1). Download a release for macOS or Linux (Windows through WSL), or build the <code>scar</code> CLI from the <a class="link" href="{{repo}}" rel="noopener">GitHub repository</a> with Go 1.25+, then follow the <a class="link" href="/docs/quickstart/">quickstart</a>.</p></div>
       </details>
     </div>
   </div>

@@ -88,8 +88,8 @@ func checkedTop(dotGit fs.FileInfo) (fs.FileInfo, bool) {
 // refuseRepo is SC002 with a reason that names a file. The reason can hold names the repo chose,
 // so it is escaped here (visible): callers pass it raw.
 func refuseRepo(reason string) *HSError {
-	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline does not read this repo: " + visible(reason),
-		Why: "Scarline checks a repo's .git before git runs there, so that git reads only that repo\nand writes nothing outside it.",
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarcheck does not read this repo: " + visible(reason),
+		Why: "Scarcheck checks a repo's .git before git runs there, so that git reads only that repo\nand writes nothing outside it.",
 		Fix: []string{"Fix or remove what it names, or run scar in a plain clone of the repo"}}
 }
 

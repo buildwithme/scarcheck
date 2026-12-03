@@ -38,21 +38,21 @@
     <header class="doc-hd">
       <nav class="crumbs" aria-label="Breadcrumb"><a href="/docs/">Docs</a><span class="sep" aria-hidden="true">/</span><a href="/docs/#index-h">Reference</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Lesson file format</span></nav>
       <h1 id="doc-h">Lesson file format</h1>
-      <p class="lead">A lesson is one Markdown file with YAML front matter. This page lists every field, every check kind, and the rules Scarline follows to verify, compile and retire a lesson.</p>
+      <p class="lead">A lesson is one Markdown file with YAML front matter. This page lists every field, every check kind, and the rules Scarcheck follows to verify, compile and retire a lesson.</p>
       {{prerelease}}
       <div class="doc-meta">
         <span><svg class="i" aria-hidden="true"><use href="#i-book"/></svg>Reference</span>
         <span><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg>Updated Oct 25, 2026</span>
-        <span><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarline/lessons/L-NNN.md</span>
+        <span><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarcheck/lessons/L-NNN.md</span>
       </div>
     </header>
 
     <section class="prose" id="format" aria-labelledby="format-h">
       <h2 id="format-h">Anatomy of a lesson<a class="anchor" href="#format" aria-label="Link to Anatomy of a lesson">#</a></h2>
-      <p>Each lesson lives in <code>.scarline/lessons/</code>, one file per lesson, named by its id. You can read, review and edit it in a pull request like any other file. This is L-142 from <code>acme/web</code>:</p>
+      <p>Each lesson lives in <code>.scarcheck/lessons/</code>, one file per lesson, named by its id. You can read, review and edit it in a pull request like any other file. This is L-142 from <code>acme/web</code>:</p>
       <div class="anatomy">
         <div class="cb">
-          <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarline/lessons/L-142.md<button class="copy-btn" type="button" data-copy="---
+          <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarcheck/lessons/L-142.md<button class="copy-btn" type="button" data-copy="---
 id: L-142
 rule: Use pnpm. Never npm or yarn in this repo.
 scope: repo
@@ -121,15 +121,15 @@ pnpm ignores, so CI installs different versions.
             <tr><td><code>rule</code></td><td>string</td><td><span class="req yes">Yes</span></td><td>What the agent must do, in one or two short sentences. This is the text compiled into rules files.</td></tr>
             <tr><td><code>scope</code></td><td><code>repo</code> <code>org</code> <code>personal</code></td><td><span class="req yes">Yes</span></td><td>Where the lesson applies. See <a href="#scope">Scope</a>.</td></tr>
             <tr><td><code>trigger</code></td><td>list</td><td><span class="req">No</span></td><td>File globs and <code>tool:NAME</code> entries. Checks run only when a trigger matches. Empty means always.</td></tr>
-            <tr><td><code>status</code></td><td>state</td><td><span class="req yes">Yes</span></td><td>Set by Scarline, not by hand. Only <code>verified</code> lessons compile. See <a href="#states">Lesson states</a>.</td></tr>
+            <tr><td><code>status</code></td><td>state</td><td><span class="req yes">Yes</span></td><td>Set by Scarcheck, not by hand. Only <code>verified</code> lessons compile. See <a href="#states">Lesson states</a>.</td></tr>
             <tr><td><code>evidence</code></td><td>list</td><td><span class="req">To verify</span></td><td><code>commit</code>, <code>pr</code>, <code>test</code> or <code>correction</code> entries. A correction alone is not enough to verify.</td></tr>
             <tr><td><code>checks</code></td><td>list</td><td><span class="req">To verify</span></td><td>One or more checks. See <a href="#checks">Check kinds</a>.</td></tr>
-            <tr><td><code>proof</code></td><td>map</td><td><span class="req">Set by Scarline</span></td><td>The replay result: <code>before</code> and <code>after</code> commits with <code>fail</code> or <code>pass</code>, and <code>verified_at</code>. Rewritten by every <code>scar lessons verify</code>.</td></tr>
+            <tr><td><code>proof</code></td><td>map</td><td><span class="req">Set by Scarcheck</span></td><td>The replay result: <code>before</code> and <code>after</code> commits with <code>fail</code> or <code>pass</code>, and <code>verified_at</code>. Rewritten by every <code>scar lessons verify</code>.</td></tr>
             <tr><td><code>proposed_checks</code></td><td>list</td><td><span class="req">No</span></td><td>Drafts only: a check that did not pass the replay. It never runs.</td></tr>
             <tr><td><code>learned_by</code></td><td>email</td><td><span class="req">No</span></td><td>Who ran <code>scar learn</code>, from <code>git config user.email</code>; left out when that is not set. Shown in provenance and the audit log.</td></tr>
             <tr><td><code>review_after</code></td><td>date</td><td><span class="req yes">Yes</span></td><td>When the lesson comes up for review. Every repeat caught pushes it 90 days out. See <a href="#expiry">Expiry</a>.</td></tr>
             <tr><td><code>supersedes</code></td><td>id or list</td><td><span class="req">No</span></td><td>Lessons this one replaces. They move to <code>archived</code> when this one verifies.</td></tr>
-            <tr><td><code>aliases</code>{{planned}}</td><td>list</td><td><span class="req">No</span></td><td>Old ids. If two people create the same id on different branches, Scarline will renumber the newer lesson and keep the old id here, so references still resolve.</td></tr>
+            <tr><td><code>aliases</code>{{planned}}</td><td>list</td><td><span class="req">No</span></td><td>Old ids. If two people create the same id on different branches, Scarcheck will renumber the newer lesson and keep the old id here, so references still resolve.</td></tr>
           </tbody>
         </table>
       </div>
@@ -142,9 +142,9 @@ pnpm ignores, so CI installs different versions.
         <table class="table">
           <thead><tr><th scope="col">Scope</th><th scope="col">Applies to</th><th scope="col">Stored in</th></tr></thead>
           <tbody>
-            <tr><td><code>repo</code></td><td>One repo, for everyone who clones it. L-142 in <code>acme/web</code>.</td><td>The repo's <code>.scarline/lessons/</code></td></tr>
+            <tr><td><code>repo</code></td><td>One repo, for everyone who clones it. L-142 in <code>acme/web</code>.</td><td>The repo's <code>.scarcheck/lessons/</code></td></tr>
             <tr><td><code>org</code>{{planned}}</td><td>Every repo in the workspace. L-131 and L-119 at Acme.</td><td>Not built: today an <code>org</code> lesson lives in each repo that commits it</td></tr>
-            <tr><td><code>personal</code></td><td>Only you, in every repo you work in. L-145.</td><td><code>~/.config/scarline/lessons/</code> on this machine</td></tr>
+            <tr><td><code>personal</code></td><td>Only you, in every repo you work in. L-145.</td><td><code>~/.config/scarcheck/lessons/</code> on this machine</td></tr>
           </tbody>
         </table>
       </div>
@@ -153,7 +153,7 @@ pnpm ignores, so CI installs different versions.
 
     <section class="prose" id="checks" aria-labelledby="checks-h">
       <h2 id="checks-h">Check kinds<a class="anchor" href="#checks" aria-label="Link to Check kinds">#</a></h2>
-      <p>A check is how Scarline tells a repeat from correct code. Five kinds look at the code; <code>block-command</code> looks at what an agent is about to run. A lesson can have several.</p>
+      <p>A check is how Scarcheck tells a repeat from correct code. Five kinds look at the code; <code>block-command</code> looks at what an agent is about to run. A lesson can have several.</p>
       <div class="table-wrap kinds-sum">
         <table class="table">
           <thead><tr><th scope="col">Kind</th><th scope="col" class="c">Pre-commit</th><th scope="col" class="c">CI</th><th scope="col" class="c">Agent hook</th></tr></thead>
@@ -215,7 +215,7 @@ pnpm ignores, so CI installs different versions.
 <span class="t-amber">●</span> PreToolUse Bash  npx prisma migrate dev
 <span class="t-red">✗</span> exit 2 · blocked by <span class="t-bold">L-138</span>
   <span class="t-dim">stderr, read by the agent:</span>
-  <span class="t-dim">│</span> Scarline blocked this command. Lesson L-138 (verified, acme/api):
+  <span class="t-dim">│</span> Scarcheck blocked this command. Lesson L-138 (verified, acme/api):
   <span class="t-dim">│</span> Run migrations with make db-migrate. Never prisma migrate dev
   <span class="t-dim">│</span> against the shared database.
   <span class="t-dim">│</span> Blocked: npx prisma migrate dev
@@ -231,10 +231,10 @@ pnpm ignores, so CI installs different versions.
         <li><strong>Real evidence.</strong> A fix commit, a merged pull request, a test that failed and now passes, or a correction recorded by an agent hook together with the commit that fixed it. A correction alone explains the rule; it does not prove it.</li>
         <li><strong>Fail before, pass after.</strong> Every check must fail on the commit before the fix and pass on the fix: <code>a41f9e2^</code> and <code>a41f9e2</code>. For a pull request that is the merge base and the head. Passing on both proves nothing; failing on both means the check would block good code.</li>
         <li><strong>Guards match the mistake only.</strong> A <code>block-command</code> must match the bad command recorded in the session and must not match the command that replaced it.</li>
-        <li><strong>Pass on HEAD.</strong> Or, with your consent, today's violations are written to <code>.scarline/baseline.json</code> so only new ones fail. Otherwise enforcing the lesson would block every commit from now on.</li>
+        <li><strong>Pass on HEAD.</strong> Or, with your consent, today's violations are written to <code>.scarcheck/baseline.json</code> so only new ones fail. Otherwise enforcing the lesson would block every commit from now on.</li>
         <li><strong>Verify again on change.</strong> <code>scar lessons edit</code>{{planned}} replays a lesson whose checks changed. If it no longer verifies, it becomes a draft, after asking. <code>scar lessons verify</code> repeats the replay any time.</li>
       </ol>
-      <p>Your working tree is never touched. <code>file-absent</code>, <code>grep</code>, <code>ast-grep</code> and <code>semgrep</code> read files straight from git history; <code>command</code> checks run in a temporary folder that Scarline fills with the commit's files itself, with no checkout, so no git hook or filter runs; the folder is removed afterwards. With test evidence, both sides of the replay run the test:</p>
+      <p>Your working tree is never touched. <code>file-absent</code>, <code>grep</code>, <code>ast-grep</code> and <code>semgrep</code> read files straight from git history; <code>command</code> checks run in a temporary folder that Scarcheck fills with the commit's files itself, with no checkout, so no git hook or filter runs; the folder is removed afterwards. With test evidence, both sides of the replay run the test:</p>
       <div class="term" role="img" aria-label="Terminal: scar lessons verify L-131 replays an ast-grep check and a test command on commit 5e07c3d and its parent. Both fail before the fix and pass on it, and pass on HEAD, so L-131 is verified.">
         <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
         <div class="term-body"><span class="t-amber">$</span> scar lessons verify L-131
@@ -245,14 +245,14 @@ pnpm ignores, so CI installs different versions.
   <span class="t-red">✗</span> 5e07c3d^  <span class="t-dim">checks fail, as they should · 2 matches · 1 test failed</span>
   <span class="t-green">✓</span> 5e07c3d   <span class="t-dim">checks pass · 0 matches · 12 tests passed</span>
   <span class="t-green">✓</span> HEAD      <span class="t-dim">checks pass · 0 existing violations</span>
-<span class="t-green">✓</span> <span class="t-bold">L-131 verified</span> · .scarline/lessons/L-131.md</div>
+<span class="t-green">✓</span> <span class="t-bold">L-131 verified</span> · .scarcheck/lessons/L-131.md</div>
       </div>
       <p>No pair yet, like an imported lesson or a draft? <code>scar lessons verify L-145 --search-history</code>{{planned}} walks up to 500 commits back for a commit where the check failed and then passed.</p>
     </section>
 
     <section class="prose" id="states" aria-labelledby="states-h">
       <h2 id="states-h">Lesson states<a class="anchor" href="#states" aria-label="Link to Lesson states">#</a></h2>
-      <p>Scarline sets <code>status</code>; you move a lesson along with <code>scar learn</code>, <code>scar lessons</code>, and later <code>scar review</code>{{planned}}. Only verified lessons are in rules files, plus stale ones that have only gone quiet, until their review date.</p>
+      <p>Scarcheck sets <code>status</code>; you move a lesson along with <code>scar learn</code>, <code>scar lessons</code>, and later <code>scar review</code>{{planned}}. Only verified lessons are in rules files, plus stale ones that have only gone quiet, until their review date.</p>
       <div class="flow" role="img" aria-label="State flow: Draft becomes Verified when the replay passes. Verified becomes Stale after 0 hits in 90 days. Stale becomes Expired if not renewed. Expired becomes Archived. A lesson that contradicts a verified one becomes Conflict, and one whose check fails on HEAD becomes Failing. Both go back to Verified or to Archived once resolved.">
         <div class="fl-row">
           <span class="badge badge-pending"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg>Draft</span>
@@ -328,24 +328,24 @@ L-104  <span class="t-green">✓ verified</span>  org            4  Run tests wi
 
     <section class="prose" id="targets" aria-labelledby="targets-h">
       <h2 id="targets-h">Compile targets<a class="anchor" href="#targets" aria-label="Link to Compile targets">#</a></h2>
-      <p><code>scar compile</code> writes the same verified lessons into each agent's native file. <code>scar init</code> turns on a target for every agent it finds; change the list with <code>compile.targets</code> in <code>.scarline/config.toml</code>.</p>
+      <p><code>scar compile</code> writes the same verified lessons into each agent's native file. <code>scar init</code> turns on a target for every agent it finds; change the list with <code>compile.targets</code> in <code>.scarcheck/config.toml</code>.</p>
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th scope="col">Target</th><th scope="col">File</th><th scope="col">Read by</th><th scope="col">Scarline writes</th></tr></thead>
+          <thead><tr><th scope="col">Target</th><th scope="col">File</th><th scope="col">Read by</th><th scope="col">Scarcheck writes</th></tr></thead>
           <tbody>
             <tr><td><code>claude-code</code></td><td><code>CLAUDE.md</code></td><td>Claude Code</td><td>Its fenced block only</td></tr>
             <tr><td><code>codex</code></td><td><code>AGENTS.md</code></td><td>Codex, and other agents that read AGENTS.md</td><td>Its fenced block only</td></tr>
-            <tr><td><code>cursor</code></td><td><code>.cursor/rules/scarline.mdc</code></td><td>Cursor</td><td>The whole file, with <code>alwaysApply: true</code>; scoped lessons get <code>globs</code></td></tr>
-            <tr><td><code>cline</code></td><td><code>.clinerules/scarline.md</code></td><td>Cline</td><td>The whole file</td></tr>
+            <tr><td><code>cursor</code></td><td><code>.cursor/rules/scarcheck.mdc</code></td><td>Cursor</td><td>The whole file, with <code>alwaysApply: true</code>; scoped lessons get <code>globs</code></td></tr>
+            <tr><td><code>cline</code></td><td><code>.clinerules/scarcheck.md</code></td><td>Cline</td><td>The whole file</td></tr>
             <tr><td><code>copilot</code></td><td><code>.github/copilot-instructions.md</code></td><td>GitHub Copilot</td><td>Its fenced block only</td></tr>
           </tbody>
         </table>
       </div>
-      <p>A rules file that is a symlink to another, one file shared by two agents, is written once. Cursor and Cline get a file of their own, so Scarline never shares a file with your rules there. The Cursor file is always applied:</p>
+      <p>A rules file that is a symlink to another, one file shared by two agents, is written once. Cursor and Cline get a file of their own, so Scarcheck never shares a file with your rules there. The Cursor file is always applied:</p>
       <div class="cb">
-        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.cursor/rules/scarline.mdc<span class="tagline">generated, do not edit</span></div>
+        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.cursor/rules/scarcheck.mdc<span class="tagline">generated, do not edit</span></div>
         <pre><span class="t-dim">---</span>
-<span class="t-blue">description</span>: Verified lessons from Scarline. Generated by scar compile.
+<span class="t-blue">description</span>: Verified lessons from Scarcheck. Generated by scar compile.
 <span class="t-blue">alwaysApply</span>: true
 <span class="t-dim">---</span>
 - Use pnpm. Never npm or yarn in this repo. Fix: `pnpm add &lt;pkg&gt; --filter &lt;app&gt;`. (L-142)
@@ -356,38 +356,38 @@ L-104  <span class="t-green">✓ verified</span>  org            4  Run tests wi
 
     <section class="prose" id="fenced-block" aria-labelledby="fenced-block-h">
       <h2 id="fenced-block-h">The fenced block<a class="anchor" href="#fenced-block" aria-label="Link to The fenced block">#</a></h2>
-      <p>In files you share with Scarline, it owns exactly the lines between two HTML comments. Everything above and below is yours, and <code>scar compile</code> never touches it.</p>
+      <p>In files you share with Scarcheck, it owns exactly the lines between two HTML comments. Everything above and below is yours, and <code>scar compile</code> never touches it.</p>
       <div class="cb">
         <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>CLAUDE.md</div>
         <pre><span class="t-dim">## Testing</span>
 <span class="t-dim">Run `pnpm test` from the repo root before you push.</span>
 
-<span class="t-amber">&lt;!-- scarline:start v1 sha=8b41e07 --&gt;</span>
-&lt;!-- 18 lessons, 1,212 tokens. Edit .scarline/lessons, not this block. --&gt;
-## Scarline lessons
+<span class="t-amber">&lt;!-- scarcheck:start v1 sha=8b41e07 --&gt;</span>
+&lt;!-- 18 lessons, 1,212 tokens. Edit .scarcheck/lessons, not this block. --&gt;
+## Scarcheck lessons
 - Use pnpm. Never npm or yarn in this repo. Fix: `pnpm add &lt;pkg&gt; --filter &lt;app&gt;`. (L-142)
 - API dates are UTC ISO strings. Parse with parseISO, never new Date(str). (L-131)
 - Read feature flags through flags.get(). Never import the flag SDK client directly. (L-119)
 <span class="t-dim">...</span>
-<span class="t-amber">&lt;!-- scarline:end --&gt;</span></pre>
+<span class="t-amber">&lt;!-- scarcheck:end --&gt;</span></pre>
       </div>
       <ul>
-        <li>No markers yet? <code>scar compile</code> appends the block at the end of the file. Move it anywhere; Scarline finds the markers.</li>
+        <li>No markers yet? <code>scar compile</code> appends the block at the end of the file. Move it anywhere; Scarcheck finds the markers.</li>
         <li>Each line is the rule, the <code>Fix:</code> line from the body, and the id, so anyone can look it up with <code>scar lessons show L-142</code>.</li>
-        <li><code>sha</code> is a hash of what Scarline wrote. If the block changed since, compile skips that file and says why, so a hand edit is never lost.</li>
+        <li><code>sha</code> is a hash of what Scarcheck wrote. If the block changed since, compile skips that file and says why, so a hand edit is never lost.</li>
         <li><code>v1</code> is the block format version. A newer CLI upgrades the markers in place.</li>
       </ul>
-      <div class="term" role="img" aria-label="Terminal: scar compile writes four rules files but skips CLAUDE.md, because lines 41 to 43 of its Scarline block were edited by hand after the last compile. Error SC020, exit 1.">
+      <div class="term" role="img" aria-label="Terminal: scar compile writes four rules files but skips CLAUDE.md, because lines 41 to 43 of its Scarcheck block were edited by hand after the last compile. Error SC020, exit 1.">
         <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
         <div class="term-body"><span class="t-amber">$</span> scar compile
 <span class="t-green">✓</span> AGENTS.md                        18       ~1        1,212
-<span class="t-green">✓</span> .cursor/rules/scarline.mdc       18       ~1        1,240
-<span class="t-green">✓</span> .clinerules/scarline.md          18       ~1        1,212
+<span class="t-green">✓</span> .cursor/rules/scarcheck.mdc       18       ~1        1,240
+<span class="t-green">✓</span> .clinerules/scarcheck.md          18       ~1        1,212
 <span class="t-green">✓</span> .github/copilot-instructions.md  18       ~1        1,198
-<span class="t-red">✗</span> <span class="t-bold">CLAUDE.md: the Scarline block was edited by hand</span>
+<span class="t-red">✗</span> <span class="t-bold">CLAUDE.md: the Scarcheck block was edited by hand</span>
   Lines 41-43 changed after the last compile on Oct 23. Compiling
   would overwrite that edit, so CLAUDE.md was skipped.
-<span class="t-dim">›</span> Move your text above the scarline:start line, then <span class="t-bold">scar compile</span>
+<span class="t-dim">›</span> Move your text above the scarcheck:start line, then <span class="t-bold">scar compile</span>
 <span class="t-dim">›</span> Make it a lesson: <span class="t-bold">scar learn --rule "..."</span> · drop it: <span class="t-bold">scar compile --force</span>
 <span class="t-dim">  SC020 · exit 1</span></div>
       </div>
@@ -395,7 +395,7 @@ L-104  <span class="t-green">✓ verified</span>  org            4  Run tests wi
 
     <section class="prose" id="budget" aria-labelledby="budget-h">
       <h2 id="budget-h">Token budget<a class="anchor" href="#budget" aria-label="Link to Token budget">#</a></h2>
-      <p>Long rules files cost tokens on every request, and a 2026 study found context files did not improve task success on average. Each file has a budget, 1,500 tokens by default, counted with a BPE tokenizer that stays within 5% across vendors. Change it with <code>scar config set compile.budget 1200</code>{{planned}}. When verified lessons do not fit, Scarline ranks them:</p>
+      <p>Long rules files cost tokens on every request, and a 2026 study found context files did not improve task success on average. Each file has a budget, 1,500 tokens by default, counted with a BPE tokenizer that stays within 5% across vendors. Change it with <code>scar config set compile.budget 1200</code>{{planned}}. When verified lessons do not fit, Scarcheck ranks them:</p>
       <ol>
         <li>Repeats caught in the last 90 days, most first.</li>
         <li>Scope: <code>repo</code>, then <code>org</code>, then <code>personal</code>.</li>

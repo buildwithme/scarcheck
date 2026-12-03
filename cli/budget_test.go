@@ -19,11 +19,11 @@ import (
 // one strike for git. The checks that time scar give it 3 s; on a loaded machine run them alone.
 
 const (
-	timerLine = "Scarline: this hook ran out of time (2.5 s), so it stopped before it was done."
-	blockLine = "Scarline could not check this command in 2.5 s. Ask the user before running it."
+	timerLine = "Scarcheck: this hook ran out of time (2.5 s), so it stopped before it was done."
+	blockLine = "Scarcheck could not check this command in 2.5 s. Ask the user before running it."
 )
 
-// hookRepo is a Scarline repo with one verified lesson, set up by plain git only; fail is its
+// hookRepo is a Scarcheck repo with one verified lesson, set up by plain git only; fail is its
 // guards.fail, "" for the default.
 func hookRepo(t *testing.T, f *fixture, fail string) string {
 	t.Helper()
@@ -32,7 +32,7 @@ func hookRepo(t *testing.T, f *fixture, fail string) string {
 		cfg += "\n[guards]\nfail = \"" + fail + "\"\n"
 	}
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": cfg, ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+	f.repo(dir, map[string]string{".scarcheck/config.toml": cfg, ".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
 		"sub/a.txt": "a\n"})
 	return dir
 }
@@ -102,7 +102,7 @@ func (p *hsProc) wait(limit time.Duration) (code int, took time.Duration, hung b
 // hookEvents reads the events the runs in dir logged, and how many lines hooks.jsonl holds.
 func hookEvents(t *testing.T, dir string) (events []Event, runs int) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, ".scarline", "state", "events.jsonl"))
+	b, err := os.ReadFile(filepath.Join(dir, ".scarcheck", "state", "events.jsonl"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func hookEvents(t *testing.T, dir string) (events []Event, runs int) {
 			events = append(events, e)
 		}
 	}
-	b, err = os.ReadFile(filepath.Join(dir, ".scarline", "state", "hooks.jsonl"))
+	b, err = os.ReadFile(filepath.Join(dir, ".scarcheck", "state", "hooks.jsonl"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestBudgetTimerStopsWrites(t *testing.T) {
 		t.Errorf("stopWrites returned after %s, writeMu free; want it to wait the 100 ms write out and hold writeMu", d)
 	}
 	writeMu.Unlock()
-	if err := appendJSONL(r, ".scarline/state/events.jsonl", Event{Type: "caught"}); !errors.Is(err, errHookOver) {
+	if err := appendJSONL(r, ".scarcheck/state/events.jsonl", Event{Type: "caught"}); !errors.Is(err, errHookOver) {
 		t.Errorf("an append after the stop: %v, want the timer's stop", err)
 	}
 	if events, _ := hookEvents(t, r.Root); len(events) > 0 {
@@ -457,14 +457,14 @@ func TestBudgetOneStrike(t *testing.T) {
 	_, err := runGit(dir, "ls-files", "-z", "--others", "--exclude-standard")
 	var herr *HSError
 	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "git took longer than 0.5 s") ||
-		!strings.HasSuffix(herr.Why, "\nScarline runs no more git in this repo until the command ends.") || len(*pids) != 1 {
+		!strings.HasSuffix(herr.Why, "\nScarcheck runs no more git in this repo until the command ends.") || len(*pids) != 1 {
 		t.Fatalf("the FIFO call: %#v after %d git processes; want SC002 git took longer than 0.5 s, its Why naming the strike, one process", err, len(*pids))
 	}
 	strike := func(what string, err error) {
 		t.Helper()
 		var herr *HSError
-		if !errors.As(err, &herr) || herr.Code != "SC002" || herr.Message != "Scarline stopped git on this repo: an earlier git call ran out of time" ||
-			herr.Why != "Scarline runs no more git in this repo until the command ends." {
+		if !errors.As(err, &herr) || herr.Code != "SC002" || herr.Message != "Scarcheck stopped git on this repo: an earlier git call ran out of time" ||
+			herr.Why != "Scarcheck runs no more git in this repo until the command ends." {
 			t.Errorf("%s after the strike: %#v, want its SC002", what, err)
 		}
 	}

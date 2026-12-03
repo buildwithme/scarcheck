@@ -53,7 +53,7 @@ func (b *bench) speed(counts []int, hookRuns, checkRuns int) (speedResult, error
 	if _, _, err := b.runScar(repo, "init", "--targets", "claude-code", "--no-hooks", "--yes"); err != nil {
 		return sp, err
 	}
-	lessonDir := filepath.Join(repo, ".scarline", "lessons")
+	lessonDir := filepath.Join(repo, ".scarcheck", "lessons")
 	hookIn := func(command string) []byte {
 		in, _ := json.Marshal(map[string]any{
 			"session_id": "bench-session", "transcript_path": "", "cwd": repo,

@@ -1,15 +1,15 @@
-# Scarline website
+# Scarcheck website
 
-Public marketing site and docs for Scarline (lessons for AI coding agents). Plain static files built with Astro from the approved design in [`../design/`](../design/README.md), hosted on GitHub Pages as a project site: https://buildwithme.github.io/scarline/. No analytics, no forms, no accounts, no server code.
+Public marketing site and docs for Scarcheck (lessons for AI coding agents). Plain static files built with Astro from the approved design in [`../design/`](../design/README.md), hosted on GitHub Pages as a project site: https://scarcheck.tech/. No analytics, no forms, no accounts, no server code.
 
 The public credit is one value, `author` in `site.config.mjs` (DSN-017); it feeds the footer, humans.txt, JSON-LD and the author meta. Set it to `null` to drop it everywhere. Every GitHub link derives from `repoUrl` in the same file.
 
 ## Run it
 ```bash
 npm ci
-npm run dev           # http://localhost:4321/scarline/
+npm run dev           # http://localhost:4321/
 npm run build         # static site in dist/
-npm run preview       # serve dist/ at http://localhost:4321/scarline/
+npm run preview       # serve dist/ at http://localhost:4321/
 npm test              # node:test: kit-seo, motion core, the link checker
 npm run check:links   # after a build: every internal link in dist/ resolves under the base path
 ```

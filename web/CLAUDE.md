@@ -1,12 +1,12 @@
-# CLAUDE.md - Scarline website (`web/`)
+# CLAUDE.md - Scarcheck website (`web/`)
 
-This is the Scarline marketing site and docs (`web/` in buildwithme/scarline), static files on GitHub Pages under `/scarline`. File map and commands: [README.md](README.md). Design source: [`../design/`](../design/README.md); deviations go in [`art/ART.md`](art/ART.md).
+This is the Scarcheck marketing site and docs (`web/` in buildwithme/scarline), static files on GitHub Pages at scarcheck.tech. File map and commands: [README.md](README.md). Design source: [`../design/`](../design/README.md); deviations go in [`art/ART.md`](art/ART.md).
 
 ## Rules
 - Node >= 22.12 (`package.json` engines).
 - Static Astro output only. No server code, forms, analytics or third-party scripts: the privacy page says the site collects nothing, keep that true.
 - Only claim what the CLI does today. The list lives in one place, the `prerelease` alert in `src/lib/site.ts`; mark anything else with `{{planned}}`. Every link and button must do what it says.
-- Scarline is free and open source (Apache 2.0). No prices, plans, sign-up or waitlist copy.
+- Scarcheck is free and open source (Apache 2.0). No prices, plans, sign-up or waitlist copy.
 - Credit and repository: `author` and `repoUrl` in `site.config.mjs` are the only sources. Do not hard-code names or GitHub URLs (use `{{repo}}` in content HTML).
 - Every internal link carries the base path: root-relative links in `src/content/*.html` get it from `fill()`, Astro code uses `url()` / `abs()` from `src/lib/site.ts`.
 - Keep the reduced-motion branch in `src/styles/motion.css`.

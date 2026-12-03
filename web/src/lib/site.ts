@@ -2,7 +2,7 @@ import config from '../../site.config.mjs';
 export const site = config;
 export const origin = new URL(config.url).origin;
 export const host = new URL(config.url).host;
-/** A site path with the GitHub Pages base in front: url('/docs/') is '/scarline/docs/'. */
+/** A site path with the GitHub Pages base in front: url('/docs/') is '/docs/'. */
 export const url = (path: string) => config.base + path;
 export const abs = (path: string) => origin + url(path);
 // One honest status line for every page that describes the CLI (review S6). Keep in step with cli/ as commands land.

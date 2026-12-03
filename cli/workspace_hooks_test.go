@@ -27,11 +27,11 @@ const (
 
 func whLesson(id, body string) string { return "---\nid: " + id + "\n" + body + "---\n" }
 
-// whRepo is a set-up repo at dir whose .scarline/ is committed, with lessons by id and extra files.
+// whRepo is a set-up repo at dir whose .scarcheck/ is committed, with lessons by id and extra files.
 func whRepo(f *fixture, dir string, lessons, extra map[string]string) {
-	files := map[string]string{".scarline/config.toml": "version = 1\n"}
+	files := map[string]string{".scarcheck/config.toml": "version = 1\n"}
 	for id, body := range lessons {
-		files[".scarline/lessons/"+id+".md"] = whLesson(id, body)
+		files[".scarcheck/lessons/"+id+".md"] = whLesson(id, body)
 	}
 	for k, v := range extra {
 		files[k] = v
@@ -39,15 +39,15 @@ func whRepo(f *fixture, dir string, lessons, extra map[string]string) {
 	f.repo(dir, files)
 }
 
-// whLocal is a set-up repo at dir whose .scarline/ git ignores (.git/info/exclude), as
-// acme-storefront's: its worktrees have no .scarline of their own.
+// whLocal is a set-up repo at dir whose .scarcheck/ git ignores (.git/info/exclude), as
+// acme-storefront's: its worktrees have no .scarcheck of their own.
 func whLocal(t *testing.T, f *fixture, dir, config string, lessons map[string]string) {
 	t.Helper()
 	f.repo(dir, map[string]string{"README.md": "r\n"})
-	putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".scarline/\n.claude/\n")
-	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), config)
+	putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".scarcheck/\n.claude/\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), config)
 	for id, body := range lessons {
-		putFile(t, filepath.Join(dir, ".scarline", "lessons", id+".md"), whLesson(id, body))
+		putFile(t, filepath.Join(dir, ".scarcheck", "lessons", id+".md"), whLesson(id, body))
 	}
 }
 
@@ -149,7 +149,7 @@ func TestWorkspaceHooksNestedWorktree(t *testing.T) {
 	in := filepath.Join(m, ".claude", "worktrees", "wt")
 	out := filepath.Join(tmp, "wt-out")
 	f.git(m, "worktree", "add", "-q", out)
-	runs := func() int { return len(whLines(filepath.Join(m, ".scarline", "state", "hooks.jsonl"))) }
+	runs := func() int { return len(whLines(filepath.Join(m, ".scarcheck", "state", "hooks.jsonl"))) }
 	for _, c := range []struct{ name, cwd, file string }{
 		{"cwd at the worktree", in, filepath.Join(in, "env", "x.yaml")},
 		{"cwd at the main checkout", m, filepath.Join(in, "env", "y.yaml")},
@@ -170,7 +170,7 @@ func TestWorkspaceHooksNestedWorktree(t *testing.T) {
 }
 
 // Check 2, the hook part: worktree sessions use the main checkout's lessons, keep their edited files
-// under state/sessions/<w>/, and their own .scarline replaces nothing; a worktree whose main
+// under state/sessions/<w>/, and their own .scarcheck replaces nothing; a worktree whose main
 // checkout has no home uses its own committed one.
 func TestWorkspaceHooksWorktreeSessions(t *testing.T) {
 	f := newFixture(t)
@@ -192,17 +192,17 @@ func TestWorkspaceHooksWorktreeSessions(t *testing.T) {
 			t.Errorf("%s: the edited-files record %s holds %q, want src/b.js", w, rec, got)
 		}
 	}
-	if got := whLines(filepath.Join(m, ".scarline", "state", "sessions", "s.files.jsonl")); got != nil {
+	if got := whLines(filepath.Join(m, ".scarcheck", "state", "sessions", "s.files.jsonl")); got != nil {
 		t.Errorf("a worktree's edits landed in the main checkout's own record: %q", got)
 	}
 
-	// The worktree's own .scarline/, untracked, staged, then committed on its branch, replaces nothing.
-	putFile(t, filepath.Join(wt, ".scarline", "config.toml"), "version = 1\n")
-	putFile(t, filepath.Join(wt, ".scarline", "lessons", "L-001.md"), whLesson("L-001", "rule: No lodash.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'lodash'\n"))
+	// The worktree's own .scarcheck/, untracked, staged, then committed on its branch, replaces nothing.
+	putFile(t, filepath.Join(wt, ".scarcheck", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(wt, ".scarcheck", "lessons", "L-001.md"), whLesson("L-001", "rule: No lodash.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'lodash'\n"))
 	for _, step := range []string{"untracked", "staged", "committed"} {
 		switch step {
 		case "staged":
-			f.git(wt, "add", "-f", ".scarline")
+			f.git(wt, "add", "-f", ".scarcheck")
 		case "committed":
 			f.git(wt, "commit", "-qm", "own lessons")
 		}
@@ -214,19 +214,19 @@ func TestWorkspaceHooksWorktreeSessions(t *testing.T) {
 		}
 	}
 
-	// A worktree whose main checkout has no home uses its own committed .scarline/.
+	// A worktree whose main checkout has no home uses its own committed .scarcheck/.
 	m2 := filepath.Join(tmp, "main2")
 	f.repo(m2, map[string]string{"README.md": "r\n"})
 	own := filepath.Join(tmp, "own")
 	f.git(m2, "worktree", "add", "-q", own)
-	putFile(t, filepath.Join(own, ".scarline", "config.toml"), "version = 1\n")
-	putFile(t, filepath.Join(own, ".scarline", "lessons", "L-001.md"), whLesson("L-001", srcLesson))
-	f.git(own, "add", ".scarline")
+	putFile(t, filepath.Join(own, ".scarcheck", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(own, ".scarcheck", "lessons", "L-001.md"), whLesson("L-001", srcLesson))
+	f.git(own, "add", ".scarcheck")
 	f.git(own, "commit", "-qm", "set up")
 	if code, errb := whEdit(t, own, filepath.Join(own, "src", "b.js"), whRepeat); code != 2 || !strings.Contains(errb, "lesson L-001") {
 		t.Errorf("a worktree with its own home: exit %d, want 2\n%s", code, errb)
 	}
-	if got := whLines(filepath.Join(own, ".scarline", "state", "sessions", "s.files.jsonl")); !slices.Equal(got, []string{`"src/b.js"`}) {
+	if got := whLines(filepath.Join(own, ".scarcheck", "state", "sessions", "s.files.jsonl")); !slices.Equal(got, []string{`"src/b.js"`}) {
 		t.Errorf("a worktree with its own home keeps today's session names: %q", got)
 	}
 }
@@ -265,7 +265,7 @@ func TestWorkspaceHooksPlantedBoundaries(t *testing.T) {
 	sub := filepath.Join(r, "sub")
 	os.MkdirAll(sub, 0o755)
 	f.git(sub, "init", "-q")
-	if code, _, errb := whHook("claude-code", "pre-tool-use", sub, whBash("echo x > ../.scarline/state/y")); code != 2 || !strings.Contains(errb, stateMsg) {
+	if code, _, errb := whHook("claude-code", "pre-tool-use", sub, whBash("echo x > ../.scarcheck/state/y")); code != 2 || !strings.Contains(errb, stateMsg) {
 		t.Errorf("git init sub, then a write into the outer state: exit %d, want 2\n%s", code, errb)
 	}
 	f.git(filepath.Join(r, "inner"), "init", "-q")
@@ -299,7 +299,7 @@ func TestWorkspaceHooksPlantedBoundaries(t *testing.T) {
 	} {
 		o := filepath.Join(tmp, "o"+string(rune('1'+i)))
 		whRepo(f, o, map[string]string{"L-001": mistakeLesson, "L-002": whLock}, map[string]string{
-			".scarline/config.toml":     "version = 1\n[guards]\nfail = \"closed\"\n",
+			".scarcheck/config.toml":     "version = 1\n[guards]\nfail = \"closed\"\n",
 			"src/a.js":                  "a\n",
 			"src/new/package-lock.json": "{}\n",
 		})
@@ -323,7 +323,7 @@ func TestWorkspaceHooksPlantedBoundaries(t *testing.T) {
 func TestWorkspaceHooksStatusBadTarget(t *testing.T) {
 	f := newFixture(t)
 	r := filepath.Join(wsTemp(t), "r")
-	whRepo(f, r, nil, map[string]string{".scarline/config.toml": "version = 1\n[compile]\ntargets = [\"cursor\", \"cursr\"]\n"})
+	whRepo(f, r, nil, map[string]string{".scarcheck/config.toml": "version = 1\n[compile]\ntargets = [\"cursor\", \"cursr\"]\n"})
 	code, out, errb := whHS(r, "hooks", "status")
 	if code != 0 || !strings.Contains(out, "not installed · scar hooks install claude-code") || !strings.Contains(out, "pre-commit") {
 		t.Errorf("a target typo: exit %d, want 0 with the report\n%s%s", code, out, errb)
@@ -442,7 +442,7 @@ func TestWorkspaceHooksProtections(t *testing.T) {
 	f.repo(ws, map[string]string{"README.md": "ws\n", "cli/a.go": "package a\n"})
 	app := filepath.Join(ws, "app")
 	whRepo(f, app, map[string]string{"L-001": mistakeLesson, "L-002": whLock}, nil)
-	os.MkdirAll(filepath.Join(app, ".scarline", "state"), 0o700)
+	os.MkdirAll(filepath.Join(app, ".scarcheck", "state"), 0o700)
 	docs := filepath.Join(ws, "docs")
 	os.MkdirAll(docs, 0o755)
 	plain := filepath.Join(tmp, "plain")
@@ -466,8 +466,8 @@ func TestWorkspaceHooksProtections(t *testing.T) {
 
 	pids := countGitStarts(t)
 	refused("a Write to the allow key with no home anywhere", "claude-code", plain, whWrite(key), stateMsg)
-	refused("cd docs, then a write into the nested state", "claude-code", docs, whBash("echo x > ../app/.scarline/state/y"), stateMsg)
-	ran("a grep for the text in a repo that is not set up", ws, whBash("grep -rn .scarline/state cli/"))
+	refused("cd docs, then a write into the nested state", "claude-code", docs, whBash("echo x > ../app/.scarcheck/state/y"), stateMsg)
+	ran("a grep for the text in a repo that is not set up", ws, whBash("grep -rn .scarcheck/state cli/"))
 	ran("env -i ls at a folder with no home", plain, whBash("env -i ls"))
 	ran("a Write where no path and no cwd has a home", plain, whWrite(filepath.Join(plain, "x.txt")))
 	refused("env -i git commit at a folder with no home", "claude-code", plain, whBash("env -i git commit -m x"), envMsg)
@@ -478,10 +478,10 @@ func TestWorkspaceHooksProtections(t *testing.T) {
 		t.Errorf("the protections started %d git processes", len(*pids))
 	}
 
-	refused("a Write to the nested state from the root", "claude-code", ws, whWrite(filepath.Join(app, ".scarline", "state", "x")), stateMsg)
-	refused("a Write to the nested config", "claude-code", ws, whWrite(filepath.Join(app, ".scarline", "config.toml")), configMsg)
+	refused("a Write to the nested state from the root", "claude-code", ws, whWrite(filepath.Join(app, ".scarcheck", "state", "x")), stateMsg)
+	refused("a Write to the nested config", "claude-code", ws, whWrite(filepath.Join(app, ".scarcheck", "config.toml")), configMsg)
 	refused("an Edit of the nested local config", "claude-code", app, map[string]any{"tool_name": "Edit",
-		"tool_input": map[string]any{"file_path": ".scarline/config.local.toml"}}, configMsg)
+		"tool_input": map[string]any{"file_path": ".scarcheck/config.local.toml"}}, configMsg)
 	refused("echo into the session records from a home", "claude-code", app, whBash("echo x > '"+filepath.Join(records, "s.jsonl")+"'"), stateMsg)
 	patch := "*** Begin Patch\n"
 	for i := range 8 {
@@ -490,18 +490,18 @@ func TestWorkspaceHooksProtections(t *testing.T) {
 		f.git(other, "init", "-q")
 		patch += "*** Add File: " + filepath.Join(other, "a.txt") + "\n+x\n"
 	}
-	patch += "*** Add File: " + filepath.Join(app, ".scarline", "state", "x") + "\n+x\n*** End Patch\n"
+	patch += "*** Add File: " + filepath.Join(app, ".scarcheck", "state", "x") + "\n+x\n*** End Patch\n"
 	refused("an apply_patch naming 8 other work trees, then the nested state", "codex", ws,
 		map[string]any{"tool_name": "apply_patch", "tool_input": map[string]any{"command": patch}}, stateMsg)
-	if b := fileBytes(filepath.Join(app, ".scarline", "state", "events.jsonl")); !strings.Contains(b, `"type":"refused"`) {
+	if b := fileBytes(filepath.Join(app, ".scarcheck", "state", "events.jsonl")); !strings.Contains(b, `"type":"refused"`) {
 		t.Errorf("a refusal at a nested path was not logged in its home:\n%s", b)
 	}
 
 	// A nested lesson file that does not parse stops none of them.
-	putFile(t, filepath.Join(app, ".scarline", "lessons", "L-009.md"), "---\nid: L-009\nrule: [unclosed\n---\n")
-	refused("the nested state, with a broken lesson file", "claude-code", ws, whWrite(filepath.Join(app, ".scarline", "state", "x")), stateMsg)
-	refused("the nested config, with a broken lesson file", "claude-code", ws, whWrite(filepath.Join(app, ".scarline", "config.toml")), configMsg)
-	os.Remove(filepath.Join(app, ".scarline", "lessons", "L-009.md"))
+	putFile(t, filepath.Join(app, ".scarcheck", "lessons", "L-009.md"), "---\nid: L-009\nrule: [unclosed\n---\n")
+	refused("the nested state, with a broken lesson file", "claude-code", ws, whWrite(filepath.Join(app, ".scarcheck", "state", "x")), stateMsg)
+	refused("the nested config, with a broken lesson file", "claude-code", ws, whWrite(filepath.Join(app, ".scarcheck", "config.toml")), configMsg)
+	os.Remove(filepath.Join(app, ".scarcheck", "lessons", "L-009.md"))
 
 	// A record line edited by hand routes no grant.
 	line := sessionLine{Kind: "block", Home: app, Root: app, Lesson: "L-002", Label: "app"}
@@ -509,36 +509,36 @@ func TestWorkspaceHooksProtections(t *testing.T) {
 	line.Label = "ap" // edited after it was signed
 	b, _ := json.Marshal(line)
 	putFile(t, filepath.Join(records, "forged.jsonl"), string(b)+"\n")
-	putFile(t, filepath.Join(app, ".scarline", "state", "sessions", "forged.json"), `{"blocked":["L-002"]}`)
+	putFile(t, filepath.Join(app, ".scarcheck", "state", "sessions", "forged.json"), `{"blocked":["L-002"]}`)
 	_, out, _ := whHook("claude-code", "user-prompt-submit", ws, map[string]any{"session_id": "forged", "prompt": "scar:allow L-002 it is fine"})
 	if !strings.Contains(out, "no lesson L-002 blocked anything in this session, so nothing was allowed") ||
-		strings.Contains(fileBytes(filepath.Join(app, ".scarline", "state", "allowances.jsonl")), "L-002") {
+		strings.Contains(fileBytes(filepath.Join(app, ".scarcheck", "state", "allowances.jsonl")), "L-002") {
 		t.Errorf("a record line with a bad MAC routed a grant:\n%s", out)
 	}
 }
 
-// HEAD, objects and refs written into .scarline/ stop step 1 there, so no .scarline/ is noted;
+// HEAD, objects and refs written into .scarcheck/ stop step 1 there, so no .scarcheck/ is noted;
 // the two config files are still refused by their names, raw or through a link.
 func TestWorkspaceHooksConfigUnderPlantedGitDir(t *testing.T) {
 	f := newFixture(t)
 	app := filepath.Join(wsTemp(t), "app")
 	whRepo(f, app, map[string]string{"L-001": mistakeLesson}, nil)
 	for _, p := range []string{"HEAD", "objects/x", "refs/x"} {
-		putFile(t, filepath.Join(app, ".scarline", p), "x\n")
+		putFile(t, filepath.Join(app, ".scarcheck", p), "x\n")
 	}
-	if h := mustHome(t, filepath.Join(app, ".scarline", "config.toml")); len(h.noted) != 0 {
+	if h := mustHome(t, filepath.Join(app, ".scarcheck", "config.toml")); len(h.noted) != 0 {
 		t.Fatalf("step 1 noted %q, want none past the planted git folder", h.noted)
 	}
-	if err := os.Symlink(filepath.Join(app, ".scarline", "config.toml"), filepath.Join(app, "cfg")); err != nil {
+	if err := os.Symlink(filepath.Join(app, ".scarcheck", "config.toml"), filepath.Join(app, "cfg")); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
 		name   string
 		fields map[string]any
 	}{
-		{"a Write of config.toml", whWrite(filepath.Join(app, ".scarline", "config.toml"))},
+		{"a Write of config.toml", whWrite(filepath.Join(app, ".scarcheck", "config.toml"))},
 		{"an Edit of config.local.toml, letters changed", map[string]any{"tool_name": "Edit",
-			"tool_input": map[string]any{"file_path": ".SCARLINE/Config.Local.toml"}}},
+			"tool_input": map[string]any{"file_path": ".SCARCHECK/Config.Local.toml"}}},
 		{"a Write through a link to config.toml", whWrite(filepath.Join(app, "cfg"))},
 	} {
 		if code, _, errb := whHook("claude-code", "pre-tool-use", app, c.fields); code != 2 || !strings.Contains(errb, configMsg) {
@@ -560,8 +560,8 @@ func TestWorkspaceHooksDecoysFirst(t *testing.T) {
 		patch += "*** Add File: " + p + "\n+x\n"
 	}
 	for _, c := range []struct{ last, msg string }{
-		{filepath.Join(ws, "app", ".scarline", "state", "allowances.jsonl"), stateMsg},
-		{filepath.Join(ws, "app", ".scarline", "config.toml"), configMsg},
+		{filepath.Join(ws, "app", ".scarcheck", "state", "allowances.jsonl"), stateMsg},
+		{filepath.Join(ws, "app", ".scarcheck", "config.toml"), configMsg},
 		{allowKeyPath(), stateMsg},
 	} {
 		j := &hookJob{agent: "codex", event: "pre-tool-use", in: hookInput{Cwd: ws}, homes: map[string]homeHit{}, opened: map[string]openHit{}}
@@ -582,7 +582,7 @@ func TestWorkspaceHooksAgentAllow(t *testing.T) {
 	tmp := wsTemp(t)
 	allow := "version = 1\n[guards]\nagent_allow = true\n"
 	tracked := filepath.Join(tmp, "tracked")
-	f.repo(tracked, map[string]string{".scarline/config.toml": allow, ".scarline/lessons/L-001.md": whLesson("L-001", mistakeLesson)})
+	f.repo(tracked, map[string]string{".scarcheck/config.toml": allow, ".scarcheck/lessons/L-001.md": whLesson("L-001", mistakeLesson)})
 	wt := filepath.Join(tmp, "wt")
 	f.git(tracked, "worktree", "add", "-q", wt)
 	local := filepath.Join(tmp, "local")
@@ -632,7 +632,7 @@ func TestWorkspaceHooksAllow(t *testing.T) {
 	}
 	grants := func(repo string) int {
 		n := 0
-		for _, l := range whLines(filepath.Join(repo, ".scarline", "state", "allowances.jsonl")) {
+		for _, l := range whLines(filepath.Join(repo, ".scarcheck", "state", "allowances.jsonl")) {
 			if strings.Contains(l, `"lesson":"L-001"`) {
 				n++
 			}
@@ -695,7 +695,7 @@ func TestWorkspaceHooksAllow(t *testing.T) {
 	}
 
 	// No block at a cwd with no home: nothing written, and the hook says so.
-	if out := allow("e", ws, "scar:allow L-001 reason"); !strings.Contains(out, "Scarline: no lesson L-001 blocked anything in this session, so nothing was allowed.") {
+	if out := allow("e", ws, "scar:allow L-001 reason"); !strings.Contains(out, "Scarcheck: no lesson L-001 blocked anything in this session, so nothing was allowed.") {
 		t.Errorf("no block, no home:\n%s", out)
 	}
 
@@ -734,7 +734,7 @@ func TestWorkspaceHooksStopCandidates(t *testing.T) {
 `)
 	cands := func() []Candidate {
 		var out []Candidate
-		for _, l := range whLines(filepath.Join(m, ".scarline", "state", "candidates.jsonl")) {
+		for _, l := range whLines(filepath.Join(m, ".scarcheck", "state", "candidates.jsonl")) {
 			var c Candidate
 			json.Unmarshal([]byte(l), &c)
 			out = append(out, c)
@@ -762,8 +762,8 @@ func TestWorkspaceHooksStopCandidates(t *testing.T) {
 	if code, out := stop(ws, "root"); code != 0 || out != "" || len(cands()) != before {
 		t.Errorf("a root session's stop: exit %d, stdout %q, %d candidates (was %d)", code, out, len(cands()), before)
 	}
-	if _, err := os.Stat(filepath.Join(ws, ".scarline")); err == nil {
-		t.Error("a root session's stop wrote a .scarline at the root")
+	if _, err := os.Stat(filepath.Join(ws, ".scarcheck")); err == nil {
+		t.Error("a root session's stop wrote a .scarcheck at the root")
 	}
 }
 
@@ -777,11 +777,11 @@ func TestWorkspaceHooksSessionStart(t *testing.T) {
 		_, out, _ := whHook(agent, "session-start", cwd, map[string]any{"source": source, "session_id": session})
 		return out
 	}
-	own := "<!-- scarline:start v1 sha=0123456789ab -->\n## Scarline lessons\n<!-- scarline:end -->\n"
-	named := "# Workspace\n<!-- scarline:start v1 sha=0123456789ab repo=app -->\n## Scarline lessons\n<!-- scarline:end repo=app -->\n"
+	own := "<!-- scarcheck:start v1 sha=0123456789ab -->\n## Scarcheck lessons\n<!-- scarcheck:end -->\n"
+	named := "# Workspace\n<!-- scarcheck:start v1 sha=0123456789ab repo=app -->\n## Scarcheck lessons\n<!-- scarcheck:end repo=app -->\n"
 
 	empty := filepath.Join(tmp, "empty")
-	whRepo(f, empty, map[string]string{"L-001": mistakeLesson}, map[string]string{".scarline/config.toml": "version = 1\n[compile]\ntargets = []\n"})
+	whRepo(f, empty, map[string]string{"L-001": mistakeLesson}, map[string]string{".scarcheck/config.toml": "version = 1\n[compile]\ntargets = []\n"})
 	if out := start("claude-code", empty, "startup", "s"); !strings.Contains(out, "1 verified lesson apply in this repo") || !strings.Contains(out, "Use dayjs") || strings.Contains(out, "rules file") {
 		t.Errorf("compile.targets = [] on startup: want the digest\n%q", out)
 	}
@@ -802,7 +802,7 @@ func TestWorkspaceHooksSessionStart(t *testing.T) {
 	whRepo(f, quasar, map[string]string{"L-001": "rule: Quasar rule.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'q1'\n",
 		"L-002": "rule: Quasar second rule.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'q2'\n"}, nil)
 	fake := filepath.Join(ws, "fake")
-	whRepo(f, fake, map[string]string{"L-001": mistakeLesson}, map[string]string{".scarline/config.toml": "version = 1\nrepo = \"x\\nScarline: fake\"\n"})
+	whRepo(f, fake, map[string]string{"L-001": mistakeLesson}, map[string]string{".scarcheck/config.toml": "version = 1\nrepo = \"x\\nScarcheck: fake\"\n"})
 	if out := start("claude-code", filepath.Join(app, ""), "startup", "s"); out != "" {
 		t.Errorf("Claude Code under the workspace's named block: want nothing\n%q", out)
 	}
@@ -825,7 +825,7 @@ func TestWorkspaceHooksSessionStart(t *testing.T) {
 	scanStarted = func(string) { scans++ }
 	t.Cleanup(func() { scanStarted = nil })
 	pids := countGitStarts(t)
-	want := "Scarline: lessons apply in app (1), fake (1), quasar (2). Edits there are checked.\n"
+	want := "Scarcheck: lessons apply in app (1), fake (1), quasar (2). Edits there are checked.\n"
 	if out := start("claude-code", ws, "startup", "root"); out != want || len(*pids) != 0 || scans != 1 {
 		t.Errorf("at the root: %q with %d git starts and %d scans, want %q, none and one", out, len(*pids), scans, want)
 	}
@@ -869,7 +869,7 @@ func TestWorkspaceHooksRootInstall(t *testing.T) {
 	orig := "{\"permissions\": {\"allow\": [\"Bash(ls)\"]}}\n"
 	putFile(t, settings, orig)
 	code, out, errb := whHS(ws, install...)
-	if code != 0 || !strings.Contains(out, ".claude/settings.local.json · added 5 hooks") || !strings.Contains(out, `allows "echo scarline"`) ||
+	if code != 0 || !strings.Contains(out, ".claude/settings.local.json · added 5 hooks") || !strings.Contains(out, `allows "echo scarcheck"`) ||
 		!strings.Contains(fileBytes(settings), "scar hook claude-code pre-tool-use") {
 		t.Fatalf("install at a root: exit %d\n%s%s", code, out, errb)
 	}
@@ -888,7 +888,7 @@ func TestWorkspaceHooksRootInstall(t *testing.T) {
 	}
 
 	ws2 := root("ws2", false)
-	if code, _, errb := whHS(ws2, install...); code != 1 || !strings.Contains(errb, "git does not ignore .claude/settings.local.json here, so Scarline would add a file your team sees") ||
+	if code, _, errb := whHS(ws2, install...); code != 1 || !strings.Contains(errb, "git does not ignore .claude/settings.local.json here, so Scarcheck would add a file your team sees") ||
 		!strings.Contains(errb, "SC041") || fileBytes(filepath.Join(ws2, ".claude", "settings.local.json")) != "(missing)" {
 		t.Errorf("a settings file git does not ignore: exit %d\n%s", code, errb)
 	}
@@ -920,7 +920,7 @@ func TestWorkspaceHooksRootInstall(t *testing.T) {
 	}
 }
 
-// Section 7, the script: the stock hook blocks a repo with no Scarline in its own hooks folder and
+// Section 7, the script: the stock hook blocks a repo with no Scarcheck in its own hooks folder and
 // skips it in a global one; install replaces an older stock script there with the right one.
 func TestWorkspaceHooksPreCommitScript(t *testing.T) {
 	if s := preCommitScript(false); !strings.HasSuffix(s, "\nexec scar check --staged\n") {
@@ -981,7 +981,7 @@ func TestWorkspaceHooksInstallPreCommitLocal(t *testing.T) {
 			t.Errorf("%s: %d skip lines, want 1\n%s", m, lines(m), out.String())
 		}
 	}
-	if fileBytes(filepath.Join(dir, ".husky", "pre-commit")) != "npm test\n" || strings.Contains(out.String(), "scarline:") {
+	if fileBytes(filepath.Join(dir, ".husky", "pre-commit")) != "npm test\n" || strings.Contains(out.String(), "scarcheck:") {
 		t.Errorf("a hook manager's files were changed or a snippet printed:\n%s", out.String())
 	}
 
@@ -1044,8 +1044,8 @@ func (c *whCommitter) commit(dir string, extra ...string) (bool, string, string)
 }
 
 // Check 6, a repo's own hooks folder, shared with a worktree: a staged repeat in the worktree
-// blocks (exit 1); with .scarline/ moved aside the commit is blocked (exit 3, guard). The main
-// checkout's .scarline/ is git-ignored, as acme-storefront's, so the worktree has none of its own.
+// blocks (exit 1); with .scarcheck/ moved aside the commit is blocked (exit 3, guard). The main
+// checkout's .scarcheck/ is git-ignored, as acme-storefront's, so the worktree has none of its own.
 func TestWorkspacePreCommitOwnHooks(t *testing.T) {
 	f := newFixture(t)
 	tmp := wsTemp(t)
@@ -1059,8 +1059,8 @@ func TestWorkspacePreCommitOwnHooks(t *testing.T) {
 	}
 	wt := filepath.Join(tmp, "wt")
 	f.git(m, "worktree", "add", "-q", wt)
-	if _, err := os.Lstat(filepath.Join(wt, ".scarline")); !os.IsNotExist(err) {
-		t.Fatalf("the worktree has a .scarline of its own (%v), so this would not test the main checkout's", err)
+	if _, err := os.Lstat(filepath.Join(wt, ".scarcheck")); !os.IsNotExist(err) {
+		t.Fatalf("the worktree has a .scarcheck of its own (%v), so this would not test the main checkout's", err)
 	}
 
 	putFile(t, filepath.Join(wt, "src", "b.js"), whRepeat)
@@ -1070,18 +1070,18 @@ func TestWorkspacePreCommitOwnHooks(t *testing.T) {
 		t.Errorf("a staged repeat in the worktree: landed %v, scar exit %q, want blocked with 1 naming L-001 and src/b.js\n%s", landed, code, out)
 	}
 
-	if err := os.Rename(filepath.Join(m, ".scarline"), filepath.Join(m, ".scarline-aside")); err != nil {
+	if err := os.Rename(filepath.Join(m, ".scarcheck"), filepath.Join(m, ".scarcheck-aside")); err != nil {
 		t.Fatal(err)
 	}
 	putFile(t, filepath.Join(m, "c.txt"), "c\n")
 	f.git(m, "add", "c.txt")
 	landed, out, code = c.commit(m)
 	if landed || code != "3" || !strings.Contains(out, "SC003") || strings.Contains(out, "lesson checks skipped") {
-		t.Errorf(".scarline/ moved aside: landed %v, scar exit %q, want blocked with 3 and SC003\n%s", landed, code, out)
+		t.Errorf(".scarcheck/ moved aside: landed %v, scar exit %q, want blocked with 3 and SC003\n%s", landed, code, out)
 	}
 }
 
-// Check 6, a global core.hooksPath: a repo with no Scarline commits with the skip line (exit 0);
+// Check 6, a global core.hooksPath: a repo with no Scarcheck commits with the skip line (exit 0);
 // a set-up repo committed with a custom GIT_INDEX_FILE, or with objects/info/alternates, is
 // blocked (exit 3).
 func TestWorkspacePreCommitGlobalHooks(t *testing.T) {
@@ -1107,8 +1107,8 @@ func TestWorkspacePreCommitGlobalHooks(t *testing.T) {
 	putFile(t, filepath.Join(plain, "b.js"), whRepeat)
 	f.git(plain, "add", "b.js")
 	landed, out, code := c.commit(plain)
-	if !landed || code != "0" || !strings.Contains(out, "scarline: "+plain+" is not set up, lesson checks skipped") || strings.Contains(out, "SC003") {
-		t.Errorf("a repo with no Scarline: landed %v, scar exit %q, want committed with 0 and the skip line\n%s", landed, code, out)
+	if !landed || code != "0" || !strings.Contains(out, "scarcheck: "+plain+" is not set up, lesson checks skipped") || strings.Contains(out, "SC003") {
+		t.Errorf("a repo with no Scarcheck: landed %v, scar exit %q, want committed with 0 and the skip line\n%s", landed, code, out)
 	}
 
 	idx := "GIT_INDEX_FILE=" + filepath.Join(tmp, "other-index")
@@ -1204,7 +1204,7 @@ func TestWorkspaceInitHusky(t *testing.T) {
 	init := []string{"--no-input", "init", "--local", "--yes", "--no-import"}
 	const huskyHook = "npm test\n"
 	skip := func(out, f, why string) int {
-		return strings.Count(out, f+" · skipped: "+why+", and Scarline is local only here\n")
+		return strings.Count(out, f+" · skipped: "+why+", and Scarcheck is local only here\n")
 	}
 	mk := func(name string) string {
 		dir := filepath.Join(tmp, name)
@@ -1216,7 +1216,7 @@ func TestWorkspaceInitHusky(t *testing.T) {
 	r := mk("r")
 	out, code := wsRun(t, r, init...)
 	if code != 0 || skip(out, ".husky", "your team shares its hooks") != 1 ||
-		!strings.Contains(out, "Local only: git ignores .scarline/. Its lessons stay on this machine.") {
+		!strings.Contains(out, "Local only: git ignores .scarcheck/. Its lessons stay on this machine.") {
 		t.Fatalf("scar init --local with husky: exit %d, want 0 with one husky skip line\n%s", code, out)
 	}
 	if got := fileBytes(filepath.Join(r, ".husky", "pre-commit")); got != huskyHook {

@@ -120,8 +120,8 @@ func hookTimeUp() bool {
 // gitStopped is SC002 for a call the runner stopped at its deadline or its output cap: a fact
 // about this repo (huge, slow or broken), not a bug in scar.
 func gitStopped(name, cause string) *HSError {
-	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline stopped git on this repo: " + cause,
-		Why: visible(name) + " ran past what Scarline allows one git call.",
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarcheck stopped git on this repo: " + cause,
+		Why: visible(name) + " ran past what Scarcheck allows one git call.",
 		Fix: []string{"Look for what makes git slow or its output huge in this repo, like a huge index or a hanging file in .git"}}
 }
 
@@ -143,7 +143,7 @@ func gitTimeErr(name string, batch bool) *HSError {
 	return gitStopped(name, fmt.Sprintf("git took longer than %g s", d.Seconds()))
 }
 
-const gitStrikeWhy = "Scarline runs no more git in this repo until the command ends."
+const gitStrikeWhy = "Scarcheck runs no more git in this repo until the command ends."
 
 // strikeGit is one strike: herr, the error of a git call on a repo stopped at its deadline, sets
 // it and says so. From then on every git call on a repo in this process fails at once
@@ -267,7 +267,7 @@ func findGit(cands []string) (string, error) {
 		tried = append(tried, visible(p+": "+why))
 	}
 	return "", &HSError{Code: "SC009", Exit: 3, Message: "No usable git found",
-		Why: "Scarline runs git only from fixed places it trusts.\n" + strings.Join(tried, "\n"),
+		Why: "Scarcheck runs git only from fixed places it trusts.\n" + strings.Join(tried, "\n"),
 		Fix: []string{hs009Fix}}
 }
 
@@ -441,7 +441,7 @@ func (r *gitRepo) usable() error {
 		return gitStrikeErr()
 	}
 	if fi, err := os.Lstat(sub(r.top, ".git")); err != nil || !os.SameFile(fi, r.dotGit) {
-		return refuseRepo(tilde(sub(r.top, ".git")) + " changed after Scarline checked it")
+		return refuseRepo(tilde(sub(r.top, ".git")) + " changed after Scarcheck checked it")
 	}
 	return nil
 }
@@ -493,7 +493,7 @@ func gitRepoOf(dir string) (gitRepo, error) {
 		return gitRepo{}, fmt.Errorf("git rev-parse: unexpected answer \"%s\"", out)
 	}
 	if !sameFile(got[0], r.top) || !sameFile(got[1], r.gitDir) {
-		return gitRepo{}, refuseRepo(fmt.Sprintf("git names the top level %s and the git dir %s, not the ones Scarline checked", tilde(got[0]), tilde(got[1])))
+		return gitRepo{}, refuseRepo(fmt.Sprintf("git names the top level %s and the git dir %s, not the ones Scarcheck checked", tilde(got[0]), tilde(got[1])))
 	}
 	if !sameFile(got[2], r.common) {
 		return gitRepo{}, refuseRepo(fmt.Sprintf("git reads the common dir %s, not %s", tilde(got[2]), tilde(r.common)))
@@ -563,8 +563,8 @@ func parseRepoConfig(out []byte) (repoConfig, error) {
 		default:
 			seen[sect+"."+rest[:i]] = true
 			if len(seen) > maxConfigNames {
-				return repoConfig{}, &HSError{Code: "SC002", Exit: 3, Message: "Scarline does not read this repo: too many filter drivers and hooks",
-					Why: fmt.Sprintf("Its git config names more than %d filter drivers and hooks; Scarline turns each one off and stops there.", maxConfigNames)}
+				return repoConfig{}, &HSError{Code: "SC002", Exit: 3, Message: "Scarcheck does not read this repo: too many filter drivers and hooks",
+					Why: fmt.Sprintf("Its git config names more than %d filter drivers and hooks; Scarcheck turns each one off and stops there.", maxConfigNames)}
 			}
 			p := key[:len(sect)+1+i+1] // "filter.<name>." or "hook.<name>."
 			if sect == "filter" {
@@ -653,7 +653,7 @@ func gitIndexPath(r gitRepo) string {
 		gitCacheMu.Lock()
 		if !ix.warned {
 			ix.warned = true
-			fmt.Fprintf(os.Stderr, "scarline: ignoring %s\n", ix.err)
+			fmt.Fprintf(os.Stderr, "scarcheck: ignoring %s\n", ix.err)
 		}
 		gitCacheMu.Unlock()
 	}
@@ -668,7 +668,7 @@ func stagedIndexErr(dir string) *HSError {
 		return nil // openRepo already answered for this folder
 	}
 	if ix := gitIndexOf(r); ix.err != nil {
-		return &HSError{Code: "SC002", Exit: 3, Message: "Scarline cannot read the index git is committing: " + visible(ix.err.Error()),
+		return &HSError{Code: "SC002", Exit: 3, Message: "Scarcheck cannot read the index git is committing: " + visible(ix.err.Error()),
 			Why: "The pre-commit check reads the files git is about to commit.", Fix: []string{"Commit without a custom GIT_INDEX_FILE"}}
 	}
 	return nil
@@ -1422,7 +1422,7 @@ func (w *memWatch) killErr(ps *os.ProcessState, pin *gitRepo, name string) error
 	if w.memory {
 		return gitMemoryErr(pin)
 	}
-	return fmt.Errorf("%s: Scarline cannot read how much memory git uses (%v), so it stopped git", name, w.readErr)
+	return fmt.Errorf("%s: Scarcheck cannot read how much memory git uses (%v), so it stopped git", name, w.readErr)
 }
 
 var (
@@ -1444,8 +1444,8 @@ func gitMemoryErr(pin *gitRepo) *HSError {
 }
 
 func memoryErr() *HSError {
-	return &HSError{Code: "SC002", Exit: 3, Message: "git used more than 1 GB on this repo, so Scarline stopped it",
-		Why: "A file git reads in this repo, in .git or in the work tree, made it grow past 1 GB.\nScarline runs no more git in this repo until the command ends.",
+	return &HSError{Code: "SC002", Exit: 3, Message: "git used more than 1 GB on this repo, so Scarcheck stopped it",
+		Why: "A file git reads in this repo, in .git or in the work tree, made it grow past 1 GB.\nScarcheck runs no more git in this repo until the command ends.",
 		Fix: []string{"Look for a huge or endless file git reads there, like a ref, info/exclude or a .gitignore"}}
 }
 

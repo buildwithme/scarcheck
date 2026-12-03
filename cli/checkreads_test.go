@@ -76,11 +76,11 @@ func (tr *testRepo) paths(names ...string) []string {
 	return out
 }
 
-// countOpens counts the opens of repo files outside .scarline, by path, until the test ends.
+// countOpens counts the opens of repo files outside .scarcheck, by path, until the test ends.
 func countOpens(t *testing.T) map[string]int {
 	opens := map[string]int{}
 	limitSeam(t, &repoFileSeam, func(rel string) {
-		if !strings.HasPrefix(rel, ".scarline") {
+		if !strings.HasPrefix(rel, ".scarcheck") {
 			opens[rel]++
 		}
 	})
@@ -275,7 +275,7 @@ func TestCheckReadsReadCap(t *testing.T) {
 	reads := countBatchReads(t)
 	for _, form := range forms {
 		c := readsCheck(t, tr, 3, form...)
-		if c.Error == nil || c.Error.Code != "SC002" || c.Error.Message != "Scarline stopped this check: it would read more than 1 MB" || len(c.Data.Repeats) > 0 {
+		if c.Error == nil || c.Error.Code != "SC002" || c.Error.Message != "Scarcheck stopped this check: it would read more than 1 MB" || len(c.Data.Repeats) > 0 {
 			t.Errorf("scar check %v past the cap: %+v, want the cap's SC002 and no findings", form, c)
 		}
 		if form[0] == "--staged" && len(reads) > 0 {
@@ -283,7 +283,7 @@ func TestCheckReadsReadCap(t *testing.T) {
 		}
 	}
 	_, se := tr.hs(3, append([]string{"check"}, tr.paths("a.js", "b.js")...)...)
-	if !strings.Contains(se, "Scarline reads at most 1 MB of files in one check, so a repo cannot make it read without end.") ||
+	if !strings.Contains(se, "Scarcheck reads at most 1 MB of files in one check, so a repo cannot make it read without end.") ||
 		!strings.Contains(se, "Check fewer files: name them (scar check <paths>) or use --base <ref>") {
 		t.Errorf("the cap's Why and Fix:\n%s", se)
 	}
@@ -325,7 +325,7 @@ func TestCheckReadsFindingsCap(t *testing.T) {
 		t.Errorf("11 findings: %d kept, %d not shown; want 10 and 1", len(c.Data.Repeats), c.Data.NotShown)
 	}
 	out, _ := tr.hs(1, "check", tr.paths("a.js")[0])
-	if !strings.Contains(out, "\n1 more repeats not shown: Scarline keeps at most 10 repeats and 1 KB of their lines per check\n") ||
+	if !strings.Contains(out, "\n1 more repeats not shown: Scarcheck keeps at most 10 repeats and 1 KB of their lines per check\n") ||
 		!strings.Contains(out, "11 repeats in 1 file") || strings.Count(out, "a.js:") != 10 {
 		t.Errorf("text output of 11 findings:\n%s", out)
 	}

@@ -220,7 +220,7 @@ func settingsRefusedAs(name string, err error) *HSError {
 }
 
 // readSettings reads settings path p; a missing or empty file is an empty object. A file the layer
-// refuses comes back with data nil: it may hold Scarline's hooks.
+// refuses comes back with data nil: it may hold Scarcheck's hooks.
 func readSettings(r *Repo, p string) (*node, []byte, *HSError) {
 	return readSettingsAt(settingsAt(r, p), p, displayPath(r.Root, p))
 }
@@ -250,7 +250,7 @@ func settingsNode(p string, data []byte) (*node, *HSError) {
 	return n, nil
 }
 
-// removeOurs drops Scarline entries for agent and returns how many user hook entries remain.
+// removeOurs drops Scarcheck entries for agent and returns how many user hook entries remain.
 func removeOurs(root *node, agent string) (removed, kept int) {
 	hooks := root.get("hooks")
 	if hooks == nil || !hooks.isObj() {
@@ -325,18 +325,18 @@ const preCommitMark = "Installed by scar hooks install pre-commit"
 
 // preCommitScript is the stock pre-commit hook. global: it goes into a trusted global
 // core.hooksPath, one folder for many repos (section 7 of docs/specs/workspace.md), where a repo
-// with no Scarline commits with one skip line; in a repo's own folder a missing .scarline/ blocks.
+// with no Scarcheck commits with one skip line; in a repo's own folder a missing .scarcheck/ blocks.
 func preCommitScript(global bool) string {
 	check := "exec scar check --staged"
 	if global {
 		check += " --" + skipUnsetFlag
 	}
 	return `#!/bin/sh
-# Scarline: catch lesson repeats before they are committed.
+# Scarcheck: catch lesson repeats before they are committed.
 # Installed by scar hooks install pre-commit. Remove with scar hooks uninstall pre-commit.
 local_hook="$(git rev-parse --git-path hooks)/pre-commit.local"
 [ -x "$local_hook" ] && { "$local_hook" "$@" || exit $?; }
-command -v scar >/dev/null 2>&1 || { echo "scarline: scar not found, lesson checks skipped" >&2; exit 0; }
+command -v scar >/dev/null 2>&1 || { echo "scarcheck: scar not found, lesson checks skipped" >&2; exit 0; }
 ` + check + "\n"
 }
 
@@ -475,7 +475,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	}
 	there := func(rel string) bool { _, err := d.statIn(rel, inRepoLinks); return !errors.Is(err, fs.ErrNotExist) }
 	skipped := func(f, why string) {
-		u.Out("%s %s · skipped: %s, and Scarline is local only here", u.sym("-"), f, why)
+		u.Out("%s %s · skipped: %s, and Scarcheck is local only here", u.sym("-"), f, why)
 	}
 	if localOnly {
 		// A hook manager's files are the team's: a local-only repo changes none of them.
@@ -496,7 +496,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		}
 		// Open quote, heredoc, or control flow this scan does not prove: a new last line is not a check.
 		if len(old) > 0 && (!appendOK || unproven) {
-			u.Warn(".husky/pre-commit was not changed: Scarline cannot prove a line added at the end would run",
+			u.Warn(".husky/pre-commit was not changed: Scarcheck cannot prove a line added at the end would run",
 				"Add `scar check --staged` where it always runs, then run scar hooks install pre-commit again")
 			return nil
 		}
@@ -518,11 +518,11 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 	for _, f := range []string{"lefthook.yml", "lefthook.yaml", ".pre-commit-config.yaml"} {
 		if !localOnly && there(f) {
 			// shortcut: print the snippet for lefthook and pre-commit; write it in place when users ask.
-			u.Warn(f+" is in use, so Scarline did not edit it", "Add this hook to it:")
+			u.Warn(f+" is in use, so Scarcheck did not edit it", "Add this hook to it:")
 			if strings.HasPrefix(f, "lefthook") {
-				u.Line("  pre-commit:\n    commands:\n      scarline:\n        run: scar check --staged")
+				u.Line("  pre-commit:\n    commands:\n      scarcheck:\n        run: scar check --staged")
 			} else {
-				u.Line("  - repo: local\n    hooks:\n      - id: scarline\n        name: scarline\n        entry: scar check --staged\n        language: system\n        pass_filenames: false")
+				u.Line("  - repo: local\n    hooks:\n      - id: scarcheck\n        name: scarcheck\n        entry: scar check --staged\n        language: system\n        pass_filenames: false")
 			}
 			return nil
 		}
@@ -579,7 +579,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		// if/while/for/case/{/(, eval, a shell, or a quoted command: a later check is not proven.
 		// Moving that script aside would report the check on when the old hook can exit first.
 		if unproven && !tooBig {
-			u.Warn(rel+" was not changed: Scarline cannot prove scar check --staged would run after it",
+			u.Warn(rel+" was not changed: Scarcheck cannot prove scar check --staged would run after it",
 				"Add `scar check --staged` where it always runs, then run scar hooks install pre-commit again")
 			return nil
 		}
@@ -592,7 +592,7 @@ func installPreCommit(g *Global, r *Repo, dry, localOnly bool) *HSError {
 		}
 		if !errors.Is(lerr, fs.ErrNotExist) {
 			return &HSError{Code: "SC043", Exit: 1, Message: "Both " + rel + " and " + rel + ".local exist",
-				Why: "Scarline moves your hook to pre-commit.local, and that name is taken.",
+				Why: "Scarcheck moves your hook to pre-commit.local, and that name is taken.",
 				Fix: []string{"Merge them into one hook, then run scar hooks install pre-commit again"}}
 		}
 		note = " · kept your hook as pre-commit.local"
@@ -1577,7 +1577,7 @@ func uninstallPreCommit(g *Global, r *Repo) (bool, *HSError) {
 }
 
 // hookBackup is a settings file as it was before the first install, so uninstall can put it
-// back byte for byte when nobody changed it since. Kept in .scarline/state/hook-backups/.
+// back byte for byte when nobody changed it since. Kept in .scarcheck/state/hook-backups/.
 // It is signed with this user's allow key: a backup committed to git or planted by someone
 // else restores nothing, so it cannot write their bytes into ~/.claude or ~/.codex.
 type hookBackup struct {
@@ -1602,7 +1602,7 @@ func sha256hex(b []byte) string {
 
 // backupRel is where install keeps settings path p's backup, below the home.
 func backupRel(p string) string {
-	return ".scarline/state/hook-backups/" + sha256hex([]byte(p))[:16] + ".json"
+	return ".scarcheck/state/hook-backups/" + sha256hex([]byte(p))[:16] + ".json"
 }
 
 func backupPath(r *Repo, p string) string {
@@ -1610,7 +1610,7 @@ func backupPath(r *Repo, p string) string {
 }
 
 // backupAt is where install keeps a settings file's backup: below a repo's home, or (r nil) in the
-// config home folder, for a workspace root, which has no .scarline/state (section 3 of
+// config home folder, for a workspace root, which has no .scarcheck/state (section 3 of
 // docs/specs/workspace.md).
 type backupAt struct {
 	r   *Repo
@@ -1650,7 +1650,7 @@ func (b backupAt) remove() {
 // maxStateFile: hooks read a session or a backup of at most 4 MB.
 const maxStateFile = 4 << 20
 
-// readHookState reads a .scarline/state file; one the layer refuses, or a folder there, reads as
+// readHookState reads a .scarcheck/state file; one the layer refuses, or a folder there, reads as
 // missing, with one warning in a typed command.
 func readHookState(r *Repo, rel string) []byte {
 	d, err := r.homeFiles()
@@ -1720,7 +1720,7 @@ func saveBackupAt(at backupAt, s settingsFile, p string, orig []byte, hadOurs bo
 }
 
 // restoreSettings puts settings path p back as it was before install if nothing changed it
-// since; otherwise it writes structured, the file with only Scarline's entries removed.
+// since; otherwise it writes structured, the file with only Scarcheck's entries removed.
 func restoreSettings(r *Repo, p string, current, structured []byte) (string, error) {
 	return restoreAt(repoBackup(r, p), settingsAt(r, p), p, current, structured)
 }
@@ -1811,7 +1811,7 @@ func cmdHooks(g *Global, args []string) (any, *HSError) {
 					if data == nil || strings.Contains(string(data), " hook "+t+" ") {
 						failed = herr // it may hold our hooks
 					} else {
-						g.ui.Warn(herr.Message, "It has no Scarline hooks, so it was skipped.")
+						g.ui.Warn(herr.Message, "It has no Scarcheck hooks, so it was skipped.")
 					}
 					continue
 				}
@@ -1906,7 +1906,7 @@ func installTo(g *Global, r *Repo, agent, scope, p, name string, s settingsFile,
 				continue
 			}
 			if oroot, _, herr := readSettings(r, op); herr == nil && countOurs(oroot, "codex") > 0 {
-				g.ui.Warn(visible(displayPath(r.Root, op))+" has Scarline hooks too, so Codex runs each one twice",
+				g.ui.Warn(visible(displayPath(r.Root, op))+" has Scarcheck hooks too, so Codex runs each one twice",
 					"Remove one: scar hooks uninstall codex, then install a single scope")
 			}
 		}
@@ -1963,7 +1963,7 @@ func checkIgnored(top string) *HSError {
 	case err == nil:
 		return nil
 	case exitCode(err) == 1:
-		return &HSError{Code: "SC041", Exit: 1, Message: "git does not ignore .claude/settings.local.json here, so Scarline would add a file your team sees",
+		return &HSError{Code: "SC041", Exit: 1, Message: "git does not ignore .claude/settings.local.json here, so Scarcheck would add a file your team sees",
 			Fix: []string{"Add .claude/settings.local.json to .git/info/exclude, then run this again"}}
 	}
 	return gitHSError(err)
@@ -2130,12 +2130,12 @@ func selfTest(u *UI, cwd string, block bool, agent string) string {
 			parts = append(parts, fmt.Sprintf("did not block %q (exit %d)", bad, code))
 		}
 	}
-	code, d := call("echo scarline")
+	code, d := call("echo scarcheck")
 	if code == 0 {
-		parts = append(parts, fmt.Sprintf("allows \"echo scarline\" in %s", ms(d)))
+		parts = append(parts, fmt.Sprintf("allows \"echo scarcheck\" in %s", ms(d)))
 	} else {
 		ok = false
-		parts = append(parts, fmt.Sprintf("blocked \"echo scarline\" (exit %d)", code))
+		parts = append(parts, fmt.Sprintf("blocked \"echo scarcheck\" (exit %d)", code))
 	}
 	sym := u.sym("✓")
 	if !ok {
@@ -2410,7 +2410,7 @@ type sessionState struct {
 	Blocked   []string `json:"blocked,omitempty"`
 }
 
-// allowance is one line of .scarline/state/allowances.jsonl: either a grant from the human's
+// allowance is one line of .scarcheck/state/allowances.jsonl: either a grant from the human's
 // prompt, signed with a per-user key, or a record that the grant with that MAC was used.
 type allowance struct {
 	Lesson  string    `json:"lesson,omitempty"`
@@ -2462,7 +2462,7 @@ func (a allowance) sign(key []byte) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-const allowanceLog = ".scarline/state/allowances.jsonl"
+const allowanceLog = ".scarcheck/state/allowances.jsonl"
 
 // withAllowances runs fn with the allowance log locked (withLog), so a grant is recorded whole
 // while another hook reads the log. A lock it cannot take within 1 s is an error: nothing is
@@ -2491,11 +2491,11 @@ func addAllowance(add func([]byte) error, a allowance) error {
 func cmdHook(g *Global, args []string) (any, *HSError) {
 	// Exit 2 means "block" to an agent, so a bad hook command line must never return it.
 	if len(args) != 2 {
-		fmt.Fprintln(g.ui.err, "scarline: scar hook needs an agent and an event, like scar hook claude-code pre-tool-use; allowing")
+		fmt.Fprintln(g.ui.err, "scarcheck: scar hook needs an agent and an event, like scar hook claude-code pre-tool-use; allowing")
 		return nil, nil
 	}
 	if _, ok := agentEvents[args[0]]; !ok {
-		fmt.Fprintf(g.ui.err, "scarline: unknown agent %s in the hook command; allowing\n", visible(args[0]))
+		fmt.Fprintf(g.ui.err, "scarcheck: unknown agent %s in the hook command; allowing\n", visible(args[0]))
 		return nil, nil
 	}
 	var out, errb bytes.Buffer // the run's output, held until it ends: dropped when the timer ends it
@@ -2558,7 +2558,7 @@ func (t *hookTimer) fire(agent, event string, stderr io.Writer) {
 	t.mu.Lock()
 	r := t.repo
 	t.mu.Unlock()
-	code, line := 0, "Scarline: this hook ran out of time (2.5 s), so it stopped before it was done."
+	code, line := 0, "Scarcheck: this hook ran out of time (2.5 s), so it stopped before it was done."
 	end := time.Now().Add(200 * time.Millisecond)
 	if r != nil {
 		// Before stopWrites, which would refuse it too. A stuck disk holds it up until end at most.
@@ -2572,7 +2572,7 @@ func (t *hookTimer) fire(agent, event string, stderr io.Writer) {
 		case <-time.After(time.Until(end)):
 		}
 		if event == "pre-tool-use" && r.Cfg.Guards.Fail == "closed" {
-			code, line = 2, "Scarline could not check this command in 2.5 s. Ask the user before running it."
+			code, line = 2, "Scarcheck could not check this command in 2.5 s. Ask the user before running it."
 		}
 	}
 	stopWrites(end)
@@ -2603,7 +2603,7 @@ func hookStall(r *Repo, stderr io.Writer) {
 
 // hookFailLine is what a pre-tool-use run says when a repo that sets guards.fail = "closed" could
 // not be checked.
-const hookFailLine = "Scarline could not check this command (SC099). Ask the user before running it."
+const hookFailLine = "Scarcheck could not check this command (SC099). Ask the user before running it."
 
 // maxHookTrees: at most this many work trees per hook call, counted by identity, get step 2 and
 // lessons (section 2 of docs/specs/workspace.md); the protections run on every path.
@@ -2646,7 +2646,7 @@ func runHook(agent, event string, stdin io.Reader, stdout, stderr io.Writer, rec
 				}
 			}
 			for _, r := range j.judged {
-				appendJSONL(r, ".scarline/state/hooks.jsonl", hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
+				appendJSONL(r, ".scarcheck/state/hooks.jsonl", hookRun{At: time.Now().UTC(), Agent: agent, Event: name,
 					MS: float64(time.Since(start).Microseconds()) / 1000})
 			}
 		}
@@ -2804,11 +2804,11 @@ func (j *hookJob) openOuter(h pathHome, rps []string) {
 func hookOpenErr(stderr io.Writer, herr *HSError) {
 	switch {
 	case herr.Message == refuseRepo(repoCheckSlow).Message || herr.Code == "SC009" && hookTimeUp():
-		fmt.Fprintln(stderr, "Scarline: the repo check took too long, so this hook checked nothing.")
+		fmt.Fprintln(stderr, "Scarcheck: the repo check took too long, so this hook checked nothing.")
 	case herr.Code == "SC009":
-		fmt.Fprintln(stderr, "Scarline: no usable git found (SC009), so this hook checked nothing. Run scar check to see why.")
+		fmt.Fprintln(stderr, "Scarcheck: no usable git found (SC009), so this hook checked nothing. Run scar check to see why.")
 	case herr.Code == "SC030":
-		fmt.Fprintf(stderr, "Scarline: %s (SC030), so this hook checked nothing.\n", herr.Message)
+		fmt.Fprintf(stderr, "Scarcheck: %s (SC030), so this hook checked nothing.\n", herr.Message)
 	}
 }
 
@@ -2993,15 +2993,15 @@ func (h *hookCtx) sessionFile() string {
 }
 
 // sessionsDir is the folder, relative to Home, of a work tree's session files: today's
-// .scarline/state/sessions for the main checkout (worktree ""), and for a worktree that borrows,
+// .scarcheck/state/sessions for the main checkout (worktree ""), and for a worktree that borrows,
 // a folder below it named by the first 12 hex of sha256 of its worktree id, which does not change
 // with the spelling of its path (section 1 of docs/specs/workspace.md).
 func sessionsDir(worktree string) string {
 	if worktree == "" {
-		return ".scarline/state/sessions"
+		return ".scarcheck/state/sessions"
 	}
 	sum := sha256.Sum256([]byte(worktree))
-	return ".scarline/state/sessions/" + hex.EncodeToString(sum[:])[:12]
+	return ".scarcheck/state/sessions/" + hex.EncodeToString(sum[:])[:12]
 }
 
 // sessionLine is one line of a session's record, sessions/<session name>.jsonl in the config home
@@ -3010,7 +3010,7 @@ func sessionsDir(worktree string) string {
 // on read, and nothing in a line is a grant.
 type sessionLine struct {
 	Kind     string    `json:"kind"`               // "touch" or "block"
-	Home     string    `json:"home"`               // the folder that holds .scarline/
+	Home     string    `json:"home"`               // the folder that holds .scarcheck/
 	Root     string    `json:"root"`               // the work tree
 	Worktree string    `json:"worktree,omitempty"` // touch: the worktree id; "" for the main checkout
 	Lesson   string    `json:"lesson,omitempty"`   // block: the lesson that blocked
@@ -3084,7 +3084,7 @@ func pruneRecords() {
 
 // namedBlockRe is a workspace block's start, named by the repo's home relative to the workspace.
 // holdsBlock takes the name as compile spells it; this finds the home under any spelling.
-var namedBlockRe = regexp.MustCompile(`(?m)^<!-- scarline:start v1 sha=[0-9a-f]{12} repo=([A-Za-z0-9._/-]+) -->\r?$`)
+var namedBlockRe = regexp.MustCompile(`(?m)^<!-- scarcheck:start v1 sha=[0-9a-f]{12} repo=([A-Za-z0-9._/-]+) -->\r?$`)
 
 // rulesHoldBlock: a rules file the agent loads for a session at cwd holds r's compiled block, so
 // session start need not print the digest (section 2 of docs/specs/workspace.md). Claude Code loads
@@ -3371,14 +3371,14 @@ func (h *hookCtx) block(l *Lesson, what, blocked, instead string) int {
 		if instead != "" {
 			tail = "Use " + visibleSource(instead) + "."
 		}
-		fmt.Fprintf(h.stderr, "Scarline blocked this again: %s. %s\n", name, tail)
+		fmt.Fprintf(h.stderr, "Scarcheck blocked this again: %s. %s\n", name, tail)
 		return 2
 	}
 	s.Blocked = append(s.Blocked, l.ID)
 	h.saveSession(s)
 	addRecord(h.in.SessionID, sessionLine{Kind: "block", Home: h.r.home(), Root: h.r.Root, Worktree: h.tree, Lesson: l.ID,
 		At: time.Now().UTC(), Label: h.label})
-	fmt.Fprintf(h.stderr, "Scarline blocked this %s. Lesson %s (%s):\n", what, l.ID, label)
+	fmt.Fprintf(h.stderr, "Scarcheck blocked this %s. Lesson %s (%s):\n", what, l.ID, label)
 	fmt.Fprintln(h.stderr, visibleSource(l.Rule))
 	fmt.Fprintf(h.stderr, "Blocked: %s\n", blocked)
 	if instead != "" {
@@ -3446,16 +3446,16 @@ func matchSeg(re *regexp.Regexp, cmd string, unwrap bool) (string, []int) {
 	return "", nil
 }
 
-// touchesState is true for a command that reaches Scarline's local record or the allow key.
-// Each word is cleaned first, so .scarline//state and ./.scarline/./state count, and
-// "cd .scarline && cat state/x" or a glob like ~/.config/scarline/*.key does too.
+// touchesState is true for a command that reaches Scarcheck's local record or the allow key.
+// Each word is cleaned first, so .scarcheck//state and ./.scarcheck/./state count, and
+// "cd .scarcheck && cat state/x" or a glob like ~/.config/scarcheck/*.key does too.
 // shortcut: catches the obvious spellings, not every path a shell can build; the key's
 // MAC (not this check) is what makes a grant unforgeable.
 func touchesState(s string) bool { return touchesStateAt(s, "", true) }
 
 // touchesStateAt is touchesState for a command run at cwd. home: the cwd has a home, and a word
-// that names .scarline/state counts as touchesState judges it. At a cwd with no home such a word
-// counts only when, resolved from cwd, it lands under an existing .scarline/state folder, so a
+// that names .scarcheck/state counts as touchesState judges it. At a cwd with no home such a word
+// counts only when, resolved from cwd, it lands under an existing .scarcheck/state folder, so a
 // grep for the text in a repo that is not set up runs.
 func touchesStateAt(s, cwd string, home bool) bool {
 	if cfgGlob.MatchString(foldKey(s)) {
@@ -3464,15 +3464,15 @@ func touchesStateAt(s, cwd string, home bool) bool {
 	var inDir []string
 	stateWord := false
 	for _, raw := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>`'\"=", r) }) {
-		w := foldKey(path.Clean(raw)) // macOS volumes fold names: .Scarline/State and .ſcarline/ﬆate are .scarline/state
-		if strings.Contains(w, "scarline/allow") || strings.Contains(w, "scarline/sessions") ||
+		w := foldKey(path.Clean(raw)) // macOS volumes fold names: .Scarcheck/State and .ſcarcheck/ﬆate are .scarcheck/state
+		if strings.Contains(w, "scarcheck/allow") || strings.Contains(w, "scarcheck/sessions") ||
 			keyGlob.MatchString(w) || globInConfig(w) {
 			return true
 		}
-		if strings.Contains(w, ".scarline/state") && (home || stateFolderAt(cwd, raw, false)) {
+		if strings.Contains(w, ".scarcheck/state") && (home || stateFolderAt(cwd, raw, false)) {
 			return true
 		}
-		if w == ".scarline" || strings.HasSuffix(w, "/.scarline") {
+		if w == ".scarcheck" || strings.HasSuffix(w, "/.scarcheck") {
 			inDir = append(inDir, raw)
 		}
 		stateWord = stateWord || w == "state" || strings.HasPrefix(w, "state/")
@@ -3480,7 +3480,7 @@ func touchesStateAt(s, cwd string, home bool) bool {
 	return stateWord && slices.ContainsFunc(inDir, func(w string) bool { return home || stateFolderAt(cwd, w, true) })
 }
 
-// stateFolderAt: the .scarline/state folder the word w names (dir: w names the .scarline folder
+// stateFolderAt: the .scarcheck/state folder the word w names (dir: w names the .scarcheck folder
 // itself), resolved from cwd, exists, as an Lstat walk from / shows it; one that is refused counts.
 func stateFolderAt(cwd, w string, dir bool) bool {
 	if rest, ok := strings.CutPrefix(w, "~/"); ok && homeDir() != "" {
@@ -3488,7 +3488,7 @@ func stateFolderAt(cwd, w string, dir bool) bool {
 	}
 	parts := strings.Split(path.Clean(w), "/")
 	for i, p := range parts {
-		if foldKey(p) != ".scarline" {
+		if foldKey(p) != ".scarcheck" {
 			continue
 		}
 		var at string
@@ -3522,9 +3522,9 @@ func recordsDir() string {
 }
 
 // lockedFile: a path an edit tool may not write: the allow key, the session
-// records, or .scarline/state.
-// Compared without letter case: on a default macOS volume .../Scarline/Allow.key is the same
-// file as .../scarline/allow.key (on Linux this only refuses a few more odd names).
+// records, or .scarcheck/state.
+// Compared without letter case: on a default macOS volume .../Scarcheck/Allow.key is the same
+// file as .../scarcheck/allow.key (on Linux this only refuses a few more odd names).
 // An existing file is also compared by inode: another Unicode form of the name (APFS ignores
 // it), or a link to the key, is the same file.
 func lockedFile(p string) bool {
@@ -3540,32 +3540,32 @@ func lockedFile(p string) bool {
 }
 
 // lockedText is what the protections say of the path p by its text alone, cleaned and folded as
-// lockedFile compares it, with no file system call: stateMsg for the allow key, the session records and .scarline/state; configMsg for the two config files of any
-// .scarline/, set up or not, so a folder planted to stop step 1 inside .scarline/ (HEAD,
+// lockedFile compares it, with no file system call: stateMsg for the allow key, the session records and .scarcheck/state; configMsg for the two config files of any
+// .scarcheck/, set up or not, so a folder planted to stop step 1 inside .scarcheck/ (HEAD,
 // objects, refs) does not let a write to them through; "" otherwise.
 func lockedText(p string) string {
 	fold := func(p string) string { return foldKey(path.Clean(filepath.ToSlash(p))) } // text only: path, not filepath
 	s := fold(p)
 	switch d := recordsDir(); {
-	case s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.scarline/state/"),
+	case s == fold(allowKeyPath()) || strings.Contains(s+"/", "/.scarcheck/state/"),
 		d != "" && strings.HasPrefix(s+"/", fold(d)+"/"):
 		return stateMsg
-	case strings.HasSuffix(s, "/.scarline/config.toml") || strings.HasSuffix(s, "/.scarline/config.local.toml"):
+	case strings.HasSuffix(s, "/.scarcheck/config.toml") || strings.HasSuffix(s, "/.scarcheck/config.local.toml"):
 		return configMsg
 	}
 	return ""
 }
 
-// keyGlob is a glob in .scarline/ or the config folder itself (~/.config/scarline/*), next
-// to the allow key; a glob in a Scarline checkout (Scarline/*.md) is fine.
+// keyGlob is a glob in .scarcheck/ or the config folder itself (~/.config/scarcheck/*), next
+// to the allow key; a glob in a Scarcheck checkout (Scarcheck/*.md) is fine.
 // "support/": macOS Application Support, split at the space. globInConfig covers $XDG_CONFIG_HOME.
-var keyGlob = regexp.MustCompile(`(^|/)(\.scarline|\.config/scarline|support/scarline)/[^/]*[*?[]`)
+var keyGlob = regexp.MustCompile(`(^|/)(\.scar(?:line|check)|\.config/scar(?:line|check)|support/scar(?:line|check))/[^/]*[*?[]`)
 
 // cfgGlob runs on the whole command before it is split into words, so a quoted or $VAR
-// config path ("$XDG_CONFIG_HOME"/scarline/*, ~/Library/"Application Support"/scarline/*)
-// still counts. shortcut: "cd ~/.config && cat scarline/*" passes; the allow key's MAC is
+// config path ("$XDG_CONFIG_HOME"/scarcheck/*, ~/Library/"Application Support"/scarcheck/*)
+// still counts. shortcut: "cd ~/.config && cat scarcheck/*" passes; the allow key's MAC is
 // what stops a forged grant.
-var cfgGlob = regexp.MustCompile(`(\.config|application support|xdg_config_home\}?)["']?/scarline/[^/\s"']*[*?[]`)
+var cfgGlob = regexp.MustCompile(`(\.config|application support|xdg_config_home\}?)["']?/scar(?:line|check)/[^/\s"']*[*?[]`)
 
 func globInConfig(w string) bool {
 	if allowKeyPath() == "" {
@@ -3578,7 +3578,7 @@ func globInConfig(w string) bool {
 
 // foldKey is s as a disk that ignores letter case compares names, for substring tests: foldName,
 // then each letter as one of the letters strings.EqualFold takes as it, in lower case, so
-// .SCARLINE, .ſcarline (long s) and ﬆate (a ligature) read .scarline and state.
+// .SCARCHECK, .ſcarcheck (long s) and ﬆate (a ligature) read .scarcheck and state.
 func foldKey(s string) string {
 	return strings.Map(func(r rune) rune {
 		m := r
@@ -3644,10 +3644,10 @@ func firstLine(s string) string {
 
 // What the protections say.
 const (
-	hsAllowMsg = "Scarline: agents cannot set SCAR_ALLOW. Ask the user; they can reply: scar:allow <id> <reason>"
-	envMsg     = "Scarline: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this."
-	stateMsg   = "Scarline: .scarline/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
-	configMsg  = "Scarline: .scarline/config.toml and .scarline/config.local.toml are Scarline's config. Agents cannot change them. Ask the user to make this change."
+	hsAllowMsg = "Scarcheck: agents cannot set SCAR_ALLOW. Ask the user; they can reply: scar:allow <id> <reason>"
+	envMsg     = "Scarcheck: agents cannot change CLAUDE_CODE_CHILD_SESSION or CODEX_THREAD_ID or clear the environment (env -i, env -u). Ask the user to run this."
+	stateMsg   = "Scarcheck: .scarcheck/state is the user's local record of allowances and corrections. Agents cannot read or change it. Ask the user if this is needed."
+	configMsg  = "Scarcheck: .scarcheck/config.toml and .scarcheck/config.local.toml are Scarcheck's config. Agents cannot change them. Ask the user to make this change."
 )
 
 func (j *hookJob) isShell() bool {
@@ -3720,8 +3720,8 @@ func (j *hookJob) agentAllow(home bool) bool {
 // protectFiles is the protections for the paths a file tool names, every one of them, before any
 // lookup and with no git process: first the text of every path (lockedText), so paths that are
 // slow to resolve cannot run the hook out of time before a protected one is reached; then each
-// path resolved: the locked files, the config names, then .scarline/state and the config files
-// under each .scarline/ that step 1 noted on the way up. at is the refused path.
+// path resolved: the locked files, the config names, then .scarcheck/state and the config files
+// under each .scarcheck/ that step 1 noted on the way up. at is the refused path.
 func (j *hookJob) protectFiles(paths []string) (msg, at string) {
 	abs := make([]string, len(paths))
 	for i, p := range paths {
@@ -3747,9 +3747,9 @@ func (j *hookJob) protectFiles(paths []string) (msg, at string) {
 		h, _ := j.home(filepath.Dir(rp))
 		for _, n := range h.noted {
 			switch rel := foldKey(filepath.ToSlash(relTo(n, rp))); {
-			case rel == ".scarline/state" || strings.HasPrefix(rel, ".scarline/state/"):
+			case rel == ".scarcheck/state" || strings.HasPrefix(rel, ".scarcheck/state/"):
 				return stateMsg, p
-			case rel == ".scarline/config.toml" || rel == ".scarline/config.local.toml":
+			case rel == ".scarcheck/config.toml" || rel == ".scarcheck/config.local.toml":
 				return configMsg, p
 			}
 		}
@@ -3765,7 +3765,7 @@ var (
 	assignRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 )
 
-// runsHsOrGit: a simple command of cmd, split as matchSegment splits them, runs scar, scarline or
+// runsHsOrGit: a simple command of cmd, split as matchSegment splits them, runs scar, scarcheck or
 // git: its program's last path part, once assignments and the env, sudo and nohup prefixes with
 // their options are dropped. unwrap: the bodies of sh -c, bash -c and eval are judged too.
 func runsHsOrGit(cmd string, unwrap bool) bool {
@@ -3792,7 +3792,7 @@ func runsHsOrGit(cmd string, unwrap bool) bool {
 			continue
 		}
 		switch prog := path.Base(w[0]); {
-		case prog == "scar" || prog == "scarline" || prog == "git":
+		case prog == "scar" || prog == "scarcheck" || prog == "scarline" || prog == "git":
 			return true
 		case unwrap && prog == "eval" && len(w) > 1:
 			if runsHsOrGit(strings.Trim(strings.Join(w[1:], " "), `"' `), false) {
@@ -3877,7 +3877,7 @@ func (h *hookCtx) recordEdits() {
 	}
 	n := 0
 	for _, f := range h.editedFiles(false) {
-		if !strings.HasPrefix(f, ".scarline/") {
+		if !strings.HasPrefix(f, ".scarcheck/") {
 			appendJSONL(h.r, sessionsDir(h.tree)+"/"+sessionName(h.in.SessionID)+".files.jsonl", f)
 			n++
 		}
@@ -3927,7 +3927,7 @@ func (h *hookCtx) grepEdits() int {
 				}
 				fd := fs[0]
 				h.r.logEvent(Event{Type: "caught", Lesson: l.ID, Source: h.agent, Session: h.in.SessionID, Detail: fmt.Sprintf("%s:%d", f, fd.Line)})
-				fmt.Fprintf(h.stderr, "Scarline: this edit repeats lesson %s (%s).\n", l.ID, label(l))
+				fmt.Fprintf(h.stderr, "Scarcheck: this edit repeats lesson %s (%s).\n", l.ID, label(l))
 				fmt.Fprintf(h.stderr, "Rule: %s\n", visibleSource(l.Rule))
 				if fd.Match != "" {
 					src := fd.frame[1]
@@ -3949,11 +3949,11 @@ func (h *hookCtx) grepEdits() int {
 	return 0
 }
 
-// skippedEdit: post-tool-use checks no file in .scarline/ and no managed rules file, their names
-// folded as a disk that ignores letter case folds them (.SCARLINE/lessons/L-1.md, claude.md).
+// skippedEdit: post-tool-use checks no file in .scarcheck/ and no managed rules file, their names
+// folded as a disk that ignores letter case folds them (.SCARCHECK/lessons/L-1.md, claude.md).
 func skippedEdit(f string) bool {
 	k := foldKey(f)
-	if strings.HasPrefix(k, ".scarline/") {
+	if strings.HasPrefix(k, ".scarcheck/") {
 		return true
 	}
 	for m := range managedFiles {
@@ -3982,16 +3982,16 @@ func (j *hookJob) userPromptSubmit() int {
 	qual, id, reason := m[1], strings.ToUpper(m[2]), strings.TrimSpace(m[3])
 	out := j.stdout
 	if reason == "" {
-		fmt.Fprintf(out, "Scarline: scar:allow %s needs a reason, so nothing was allowed.\n", id)
+		fmt.Fprintf(out, "Scarcheck: scar:allow %s needs a reason, so nothing was allowed.\n", id)
 		return 0
 	}
 	key := allowKey()
 	switch {
 	case key == nil && allowKeyPath() == "":
-		fmt.Fprintf(out, "Scarline: could not record scar:allow %s (the home folder is not known, so there is no allow key), so nothing was allowed.\n", id)
+		fmt.Fprintf(out, "Scarcheck: could not record scar:allow %s (the home folder is not known, so there is no allow key), so nothing was allowed.\n", id)
 		return 0
 	case key == nil:
-		fmt.Fprintf(out, "Scarline: could not record scar:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
+		fmt.Fprintf(out, "Scarcheck: could not record scar:allow %s (no allow key; the user can delete %s to make a new one), so nothing was allowed.\n", id, tilde(allowKeyPath()))
 		return 0
 	}
 	homes := j.blockedHomes(id)
@@ -3999,13 +3999,13 @@ func (j *hookJob) userPromptSubmit() int {
 		match := matchHomes(homes, qual)
 		switch len(match) {
 		case 0:
-			fmt.Fprintf(out, "Scarline: scar:allow %s/%s names no repo where %s blocked in this session, so nothing was allowed. Name the repo as the block message did.\n",
+			fmt.Fprintf(out, "Scarcheck: scar:allow %s/%s names no repo where %s blocked in this session, so nothing was allowed. Name the repo as the block message did.\n",
 				visible(qual), id, id)
 			return 0
 		case 1:
 			return j.grant(match[0].r, id, reason, key)
 		}
-		fmt.Fprintf(out, "Scarline: %s/%s names %d repos here, so nothing was allowed. Allow one: %s\n", visible(qual), id, len(match), allowForms(homes, match, id))
+		fmt.Fprintf(out, "Scarcheck: %s/%s names %d repos here, so nothing was allowed. Allow one: %s\n", visible(qual), id, len(match), allowForms(homes, match, id))
 		return 0
 	}
 	switch len(homes) {
@@ -4014,13 +4014,13 @@ func (j *hookJob) userPromptSubmit() int {
 		case c != nil:
 			return j.grant(c.r, id, reason, key) // an allowance given before the block, as in one repo
 		case !j.cwdHome:
-			fmt.Fprintf(out, "Scarline: no lesson %s blocked anything in this session, so nothing was allowed.\n", id)
+			fmt.Fprintf(out, "Scarcheck: no lesson %s blocked anything in this session, so nothing was allowed.\n", id)
 		}
 		return 0
 	case 1:
 		return j.grant(homes[0].r, id, reason, key)
 	}
-	fmt.Fprintf(out, "Scarline: %s blocked in %d repos here. Allow one: %s\n", id, len(homes), allowForms(homes, homes, id))
+	fmt.Fprintf(out, "Scarcheck: %s blocked in %d repos here. Allow one: %s\n", id, len(homes), allowForms(homes, homes, id))
 	return 0
 }
 
@@ -4115,10 +4115,10 @@ func (j *hookJob) grant(r *Repo, id, reason string, key []byte) int {
 	a := allowance{Lesson: id, Session: j.in.SessionID, At: time.Now().UTC(), Reason: reason}
 	a.MAC = a.sign(key)
 	if err := r.withAllowances(func(add func(allowance)) { add(a) }); err != nil {
-		fmt.Fprintf(j.stdout, "Scarline: could not record scar:allow %s (%v), so nothing was allowed.\n", name, err)
+		fmt.Fprintf(j.stdout, "Scarcheck: could not record scar:allow %s (%v), so nothing was allowed.\n", name, err)
 		return 0
 	}
-	fmt.Fprintf(j.stdout, "Scarline: the user allowed %s once, for the next matching command in this session. Reason: %s\n", name, reason)
+	fmt.Fprintf(j.stdout, "Scarcheck: the user allowed %s once, for the next matching command in this session. Reason: %s\n", name, reason)
 	return 0
 }
 
@@ -4129,7 +4129,7 @@ func (h *hookCtx) correction() int {
 		_, forbid := ruleTerms(l)
 		for t := range forbid {
 			if regexp.MustCompile(`\b` + regexp.QuoteMeta(t) + `\b`).MatchString(low) {
-				fmt.Fprintf(h.stdout, "Scarline: this correction matches lesson %s (%s): %s It is enforced here. Follow it for the rest of the session.\n", l.ID, l.State, visibleSource(l.Rule))
+				fmt.Fprintf(h.stdout, "Scarcheck: this correction matches lesson %s (%s): %s It is enforced here. Follow it for the rest of the session.\n", l.ID, l.State, visibleSource(l.Rule))
 				return 0
 			}
 		}
@@ -4179,7 +4179,7 @@ func digest(r *Repo, lessons []*Lesson, where string, held bool, prior string) s
 	ranked := append([]*Lesson(nil), lessons...)
 	rank(r, ranked)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Scarline: %s apply in %s. Guards block repeats. Follow these:\n", plural(len(ranked), "verified lesson", "verified lessons"), where)
+	fmt.Fprintf(&b, "Scarcheck: %s apply in %s. Guards block repeats. Follow these:\n", plural(len(ranked), "verified lesson", "verified lessons"), where)
 	n := 0
 	for _, l := range ranked {
 		line := strings.TrimRight(lessonLine(l), "\n") + "\n"
@@ -4193,7 +4193,7 @@ func digest(r *Repo, lessons []*Lesson, where string, held bool, prior string) s
 		return ""
 	}
 	if rest := len(ranked) - n; rest > 0 && held {
-		fmt.Fprintf(&b, "%d more are in the rules file under \"Scarline lessons\".\n", rest)
+		fmt.Fprintf(&b, "%d more are in the rules file under \"Scarcheck lessons\".\n", rest)
 	}
 	return b.String()
 }
@@ -4243,7 +4243,7 @@ func (j *hookJob) rootLine() int {
 		}
 	}
 	if len(parts) > 0 {
-		fmt.Fprintf(j.stdout, "Scarline: lessons apply in %s. Edits there are checked.\n", strings.Join(parts, ", "))
+		fmt.Fprintf(j.stdout, "Scarcheck: lessons apply in %s. Edits there are checked.\n", strings.Join(parts, ", "))
 	}
 	return 0
 }
@@ -4276,7 +4276,7 @@ func (h *hookCtx) stop() int {
 		}
 		for _, call := range ch.calls {
 			if call.AfterTurn >= c.Turn {
-				appendJSONL(h.r, ".scarline/state/candidates.jsonl", Candidate{ID: c.ID, Good: redact(call.Command)})
+				appendJSONL(h.r, ".scarcheck/state/candidates.jsonl", Candidate{ID: c.ID, Good: redact(call.Command)})
 				break
 			}
 		}
@@ -4316,7 +4316,7 @@ func (h *hookCtx) stop() int {
 	s.Warned = true
 	// Naming the sha is not a claim that this session made it. A terminal commit and
 	// another session's commit move HEAD the same way, so neither is verified from here.
-	msg := fmt.Sprintf("Scarline: %s. At turn %d you said %q. Commit %s is on this branch after the correction, and this session did not record making it. Moving HEAD is not this session's fix. Scarline will not mark a lesson verified from it. If that commit is the one you mean, run scar learn --from-commit %s.",
+	msg := fmt.Sprintf("Scarcheck: %s. At turn %d you said %q. Commit %s is on this branch after the correction, and this session did not record making it. Moving HEAD is not this session's fix. Scarcheck will not mark a lesson verified from it. If that commit is the one you mean, run scar learn --from-commit %s.",
 		plural(len(open), "lesson candidate", "lesson candidates"), c.Turn, quote, sha, sha)
 	b, _ := json.Marshal(map[string]any{"systemMessage": msg, "suppressOutput": true})
 	fmt.Fprintln(h.stdout, string(b))

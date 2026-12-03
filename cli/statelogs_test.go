@@ -23,7 +23,7 @@ import (
 // errors of 7 days.
 
 func stateFile(tr *testRepo, name string) string {
-	return filepath.Join(tr.root, ".scarline", "state", name)
+	return filepath.Join(tr.root, ".scarcheck", "state", name)
 }
 
 func readState(t *testing.T, tr *testRepo, name string) []byte {

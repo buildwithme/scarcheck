@@ -59,12 +59,12 @@
 
     <section class="prose" id="install" aria-labelledby="install-h">
       <h2 id="install-h"><span class="step-n">1</span>Install the CLI<a class="anchor" href="#install" aria-label="Link to Install the CLI">#</a></h2>
-      <p>The binary is <code>scarline</code>, with the short alias <code>scar</code>. Releases are built for macOS and Linux on x86_64 and arm64, starting with v0.1.0. On Windows, install inside WSL, in the same environment your agent runs in: hooks for an agent in WSL need <code>scar</code> inside WSL.</p>
+      <p>The binary is <code>scarcheck</code>, with the short alias <code>scar</code>. Releases are built for macOS and Linux on x86_64 and arm64, starting with v0.1.0. On Windows, install inside WSL, in the same environment your agent runs in: hooks for an agent in WSL need <code>scar</code> inside WSL.</p>
       <div class="cb">
-        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>From a release<button class="copy-btn" type="button" data-copy="os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed &#x27;s/x86_64/amd64/;s/aarch64/arm64/&#x27;)&#10;curl -fsSL &quot;{{repo}}/releases/latest/download/scarline_${os}_${arch}.tar.gz&quot; | tar xz&#10;sudo mv &quot;scarline_${os}_${arch}/scarline&quot; /usr/local/bin/ &amp;&amp; sudo ln -sf scarline /usr/local/bin/scar" aria-label="Copy release install commands"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>From a release<button class="copy-btn" type="button" data-copy="os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed &#x27;s/x86_64/amd64/;s/aarch64/arm64/&#x27;)&#10;curl -fsSL &quot;{{repo}}/releases/latest/download/scarcheck_${os}_${arch}.tar.gz&quot; | tar xz&#10;sudo mv &quot;scarcheck_${os}_${arch}/scarcheck&quot; /usr/local/bin/ &amp;&amp; sudo ln -sf scarcheck /usr/local/bin/scar" aria-label="Copy release install commands"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
         <pre>os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed <span class="t-green">'s/x86_64/amd64/;s/aarch64/arm64/'</span>)
-curl -fsSL <span class="t-green">"{{repo}}/releases/latest/download/scarline_${os}_${arch}.tar.gz"</span> | tar xz
-sudo mv <span class="t-green">"scarline_${os}_${arch}/scarline"</span> /usr/local/bin/ &amp;&amp; sudo ln -sf scarline /usr/local/bin/scar</pre>
+curl -fsSL <span class="t-green">"{{repo}}/releases/latest/download/scarcheck_${os}_${arch}.tar.gz"</span> | tar xz
+sudo mv <span class="t-green">"scarcheck_${os}_${arch}/scarcheck"</span> /usr/local/bin/ &amp;&amp; sudo ln -sf scarcheck /usr/local/bin/scar</pre>
       </div>
       <div class="cb">
         <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>Or from source, Go 1.25+<button class="copy-btn" type="button" data-copy="git clone {{repo}} &amp;&amp; cd scarline/cli &amp;&amp; go build -o ~/.local/bin/scar ." aria-label="Copy build from source command"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
@@ -72,34 +72,34 @@ sudo mv <span class="t-green">"scarline_${os}_${arch}/scarline"</span> /usr/loca
       </div>
       <p>To see the whole loop first, run <code>bash cli/demo.sh</code> from a clone. It builds <code>scar</code> (Go needed), learns a lesson in a throwaway repo, catches the repeat and writes <code>CLAUDE.md</code>, then deletes the repo. It installs no hooks.</p>
       <p>Check that it worked:</p>
-      <div class="term" role="img" aria-label="Terminal: scar --version prints scarline 0.1.0.">
+      <div class="term" role="img" aria-label="Terminal: scar --version prints scarcheck 0.1.0.">
         <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~ - zsh</span></div>
         <div class="term-body"><span class="t-amber">$</span> scar --version
-scarline 0.1.0</div>
+scarcheck 0.1.0</div>
       </div>
       <p>Shell completion for zsh, bash, fish and PowerShell: <code>scar completion zsh</code>{{planned}}.</p>
     </section>
 
     <section class="prose" id="init" aria-labelledby="init-h">
       <h2 id="init-h"><span class="step-n">2</span>Set up a repo<a class="anchor" href="#init" aria-label="Link to Set up a repo">#</a></h2>
-      <p>Run <code>scar init</code> anywhere inside the repo. It finds the agents you already use, creates <code>.scarline/</code>, offers to import the rules you already wrote as drafts, and installs hooks. It writes nothing to your rules files until you compile.</p>
+      <p>Run <code>scar init</code> anywhere inside the repo. It finds the agents you already use, creates <code>.scarcheck/</code>, offers to import the rules you already wrote as drafts, and installs hooks. It writes nothing to your rules files until you compile.</p>
       <div class="term" role="img" aria-label="Terminal output of scar init in acme/web: finds Claude Code, Codex and Cursor, creates the config and lessons folder, imports 11 existing rules as drafts and installs hooks for Claude Code, Codex and pre-commit.">
         <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
         <div class="term-body"><span class="t-amber">$</span> cd ~/acme/web &amp;&amp; scar init
 <span class="t-green">✓</span> Git repo     <span class="t-dim">~/acme/web · main</span>
 <span class="t-green">✓</span> Agents       Claude Code, Codex, Cursor
-<span class="t-green">✓</span> Created      .scarline/config.toml, .scarline/lessons/
+<span class="t-green">✓</span> Created      .scarcheck/config.toml, .scarcheck/lessons/
 <span class="t-bold">?</span> Import 11 rules from CLAUDE.md and AGENTS.md as drafts? <span class="t-dim">[Y/n]</span> y
 <span class="t-green">✓</span> Imported     11 drafts <span class="t-dim">· they stay out of rules files until verified</span>
 <span class="t-bold">?</span> Install hooks for Claude Code, Codex and pre-commit? <span class="t-dim">[Y/n]</span> y
 <span class="t-green">✓</span> Hooks        .claude/settings.json · ~/.codex/config.toml · .husky/pre-commit
 
 <span class="t-dim">›</span> <span class="t-bold">scar compile</span> <span class="t-dim">writes verified lessons into CLAUDE.md, AGENTS.md and Cursor</span>
-<span class="t-dim">›</span> <span class="t-dim">Commit .scarline/ and .claude/settings.json so your team gets them</span></div>
+<span class="t-dim">›</span> <span class="t-dim">Commit .scarcheck/ and .claude/settings.json so your team gets them</span></div>
       </div>
       <p>The config is plain TOML. This is the file <code>scar init</code> wrote:</p>
       <div class="cb">
-        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarline/config.toml</div>
+        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarcheck/config.toml</div>
         <pre><span class="t-blue">version</span> = 1
 <span class="t-blue">repo</span> = <span class="t-green">"acme/web"</span>
 <span class="t-blue">workspace</span> = <span class="t-green">"acme"</span>
@@ -120,7 +120,7 @@ scarline 0.1.0</div>
 <span class="t-blue">fail</span> = <span class="t-green">"open"</span>
 <span class="t-blue">agent_allow</span> = false</pre>
       </div>
-      <p>Change a setting with <code>scar config set compile.budget 1200</code>{{planned}}, or keep it to yourself with <code>--scope local</code>, which writes the git-ignored <code>.scarline/config.local.toml</code>. Commit <code>.scarline/</code>. Targets and the budget are explained in <a href="/docs/lessons/#targets">Compile targets</a> and <a href="/docs/lessons/#budget">Token budget</a>.</p>
+      <p>Change a setting with <code>scar config set compile.budget 1200</code>{{planned}}, or keep it to yourself with <code>--scope local</code>, which writes the git-ignored <code>.scarcheck/config.local.toml</code>. Commit <code>.scarcheck/</code>. Targets and the budget are explained in <a href="/docs/lessons/#targets">Compile targets</a> and <a href="/docs/lessons/#budget">Token budget</a>.</p>
     </section>
 
     <section class="prose" id="first-lesson" aria-labelledby="first-lesson-h">
@@ -137,10 +137,10 @@ scarline 0.1.0</div>
   <span class="t-red">✗</span> a41f9e2^  <span class="t-dim">check fails, as it should · package-lock.json exists</span>
   <span class="t-green">✓</span> a41f9e2   <span class="t-dim">check passes</span>
   <span class="t-green">✓</span> HEAD      <span class="t-dim">check passes · 0 existing violations</span>
-<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> · .scarline/lessons/L-142.md
+<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> · .scarcheck/lessons/L-142.md
 <span class="t-dim">›</span> <span class="t-bold">scar compile</span> <span class="t-dim">to write it into 5 rules files</span></div>
       </div>
-      <p>Leave off <code>--rule</code> and Scarline drafts the rule from the commit subject. A guard is not this replay: <code>scar learn --from-session --guard '&lt;regex&gt;'</code> matches the command the hook recorded and does not claim a commit.</p>
+      <p>Leave off <code>--rule</code> and Scarcheck drafts the rule from the commit subject. A guard is not this replay: <code>scar learn --from-session --guard '&lt;regex&gt;'</code> matches the command the hook recorded and does not claim a commit.</p>
       <div class="cmd-line"><span class="prompt" aria-hidden="true">$</span><span>scar learn --from-commit a41f9e2</span><button class="copy-btn" type="button" data-copy="scar learn --from-commit a41f9e2" aria-label="Copy scar learn command"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
       <p>A merged pull request works too (<code>--from-pr 812</code>{{planned}}), and so does a test that failed before the fix and passes now (<code>--test "pnpm vitest tz.spec.ts"</code>). Pass <code>--rule "..."</code> to word the rule yourself.</p>
       <div class="alert alert-info">
@@ -158,21 +158,21 @@ scarline 0.1.0</div>
 <span class="t-dim">  target                           lessons  change  tokens</span>
 <span class="t-green">✓</span> CLAUDE.md                        18       <span class="t-green">+1</span>       1,212
 <span class="t-green">✓</span> AGENTS.md                        18       <span class="t-green">+1</span>       1,212
-<span class="t-green">✓</span> .cursor/rules/scarline.mdc       18       <span class="t-green">+1</span>       1,240
-<span class="t-green">✓</span> .clinerules/scarline.md          18       <span class="t-green">+1</span>       1,212
+<span class="t-green">✓</span> .cursor/rules/scarcheck.mdc       18       <span class="t-green">+1</span>       1,240
+<span class="t-green">✓</span> .clinerules/scarcheck.md          18       <span class="t-green">+1</span>       1,212
 <span class="t-green">✓</span> .github/copilot-instructions.md  18       <span class="t-green">+1</span>       1,198
 5 files written · budget 1,212 / 1,500 · guard index rebuilt · 38ms</div>
       </div>
-      <p>Inside <code>CLAUDE.md</code>, the new line lands between Scarline's markers:</p>
+      <p>Inside <code>CLAUDE.md</code>, the new line lands between Scarcheck's markers:</p>
       <div class="cb">
         <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>CLAUDE.md</div>
-        <pre><span class="t-dim">&lt;!-- scarline:start v1 sha=8b41e07 --&gt;</span>
-<span class="t-dim">&lt;!-- 18 lessons, 1,212 tokens. Edit .scarline/lessons, not this block. --&gt;</span>
-## Scarline lessons
+        <pre><span class="t-dim">&lt;!-- scarcheck:start v1 sha=8b41e07 --&gt;</span>
+<span class="t-dim">&lt;!-- 18 lessons, 1,212 tokens. Edit .scarcheck/lessons, not this block. --&gt;</span>
+## Scarcheck lessons
 <span class="t-green">- Use pnpm. Never npm or yarn in this repo. Fix: `pnpm add &lt;pkg&gt; --filter &lt;app&gt;`. (L-142)</span>
 - API dates are UTC ISO strings. Parse with parseISO, never new Date(str). (L-131)
 <span class="t-dim">...</span>
-<span class="t-dim">&lt;!-- scarline:end --&gt;</span></pre>
+<span class="t-dim">&lt;!-- scarcheck:end --&gt;</span></pre>
       </div>
       <p>Read how the block is ranked and what happens to hand edits in <a href="/docs/lessons/#fenced-block">The fenced block</a> and <a href="/docs/lessons/#budget">Token budget</a>.</p>
     </section>
@@ -196,8 +196,8 @@ scarline 0.1.0</div>
           <thead><tr><th scope="col">Manager</th><th scope="col">File</th><th scope="col">Entry</th></tr></thead>
           <tbody>
             <tr><td>husky</td><td><code>.husky/pre-commit</code></td><td><code>scar check --staged</code></td></tr>
-            <tr><td>lefthook</td><td><code>lefthook.yml</code></td><td><code>pre-commit.commands.scarline.run</code></td></tr>
-            <tr><td>pre-commit</td><td><code>.pre-commit-config.yaml</code></td><td>hook <code>scarline-check</code></td></tr>
+            <tr><td>lefthook</td><td><code>lefthook.yml</code></td><td><code>pre-commit.commands.scarcheck.run</code></td></tr>
+            <tr><td>pre-commit</td><td><code>.pre-commit-config.yaml</code></td><td>hook <code>scarcheck-check</code></td></tr>
             <tr><td>none</td><td><code>.git/hooks/pre-commit</code></td><td>a script that runs any hook you had first</td></tr>
           </tbody>
         </table>
@@ -209,8 +209,8 @@ scarline 0.1.0</div>
       <h2 id="ci-h"><span class="step-n">6</span>Check in CI{{planned}}<a class="anchor" href="#ci" aria-label="Link to Check in CI">#</a></h2>
       <p>CI catches what was committed with <code>--no-verify</code> or from a machine without the hook. <code>scar hooks install ci</code> writes this workflow:</p>
       <div class="cb">
-        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-github"/></svg>.github/workflows/scarline.yml</div>
-        <pre><span class="t-blue">name</span>: Scarline
+        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-github"/></svg>.github/workflows/scarcheck.yml</div>
+        <pre><span class="t-blue">name</span>: Scarcheck
 <span class="t-blue">on</span>:
   <span class="t-blue">pull_request</span>:
   <span class="t-blue">push</span>:
@@ -225,7 +225,7 @@ scarline 0.1.0</div>
       - <span class="t-blue">uses</span>: actions/checkout@v4
         <span class="t-blue">with</span>:
           <span class="t-blue">fetch-depth</span>: 0   <span class="t-dim"># scar check --base needs the merge base</span>
-      - <span class="t-blue">uses</span>: buildwithme/setup-scarline@v1
+      - <span class="t-blue">uses</span>: buildwithme/setup-scarcheck@v1
         <span class="t-blue">with</span>:
           <span class="t-blue">version</span>: 0.1.0
       - <span class="t-blue">run</span>: scar compile --check
@@ -237,12 +237,12 @@ scarline 0.1.0</div>
         <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>Any other CI, GitLab variables shown</div>
         <pre><span class="t-dim"># scar 0.1.0 into $HOME/.local/bin</span>
 mkdir -p <span class="t-green">"$HOME/.local/bin"</span>
-curl -fsSL <span class="t-green">"{{repo}}/releases/download/v0.1.0/scarline_linux_amd64.tar.gz"</span> | tar xz
-mv scarline_linux_amd64/scarline <span class="t-green">"$HOME/.local/bin/scar"</span>
+curl -fsSL <span class="t-green">"{{repo}}/releases/download/v0.1.0/scarcheck_linux_amd64.tar.gz"</span> | tar xz
+mv scarcheck_linux_amd64/scarcheck <span class="t-green">"$HOME/.local/bin/scar"</span>
 export PATH=<span class="t-green">"$HOME/.local/bin:$PATH"</span>
 git fetch --no-tags origin <span class="t-green">"$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"</span>
 scar compile --check
-scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"</span> --format junit &gt; scarline.xml</pre>
+scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"</span> --format junit &gt; scarcheck.xml</pre>
       </div>
     </section>
 
@@ -256,7 +256,7 @@ scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BR
         <div class="term-body"><span class="t-amber">$</span> scar hooks install claude-code
 <span class="t-green">✓</span> .claude/settings.json · added 5 hooks, kept your 2
   <span class="t-dim">SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop</span>
-<span class="t-green">✓</span> Self-test · blocks "SCAR_ALLOW=L-000 git commit" · allows "echo scarline"
+<span class="t-green">✓</span> Self-test · blocks "SCAR_ALLOW=L-000 git commit" · allows "echo scarcheck"
 <span class="t-amber">!</span> Open Claude Code sessions load hooks at start. Restart them, or run /hooks.
 <span class="t-dim">›</span> <span class="t-dim">Commit .claude/settings.json so your team gets the same hooks</span></div>
       </div>
@@ -288,7 +288,7 @@ scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BR
       </div>
 
       <h3 id="hooks-codex">Codex<a class="anchor" href="#hooks-codex" aria-label="Link to Codex">#</a></h3>
-      <p><code>scar hooks install codex</code> writes <code>~/.codex/config.toml</code>. It is user level, because Codex reads one config per user, and the hook does nothing outside Scarline repos. A <code>notify</code> program you already had is kept and called after Scarline's.</p>
+      <p><code>scar hooks install codex</code> writes <code>~/.codex/config.toml</code>. It is user level, because Codex reads one config per user, and the hook does nothing outside Scarcheck repos. A <code>notify</code> program you already had is kept and called after Scarcheck's.</p>
       <div class="cb">
         <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>~/.codex/config.toml</div>
         <pre><span class="t-dim"># Added by scar hooks install codex. Remove with: scar hooks uninstall codex</span>
@@ -316,7 +316,7 @@ scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BR
 <span class="t-amber">●</span> PreToolUse Bash  npm install dayjs
 <span class="t-red">✗</span> exit 2 · blocked by <span class="t-bold">L-142</span>
   <span class="t-dim">stderr, read by the agent:</span>
-  <span class="t-dim">│</span> Scarline blocked this command. Lesson L-142 (verified, acme/web):
+  <span class="t-dim">│</span> Scarcheck blocked this command. Lesson L-142 (verified, acme/web):
   <span class="t-dim">│</span> Use pnpm. Never npm or yarn in this repo.
   <span class="t-dim">│</span> Blocked: npm install dayjs
   <span class="t-dim">│</span> Instead: pnpm add dayjs
@@ -334,7 +334,7 @@ scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BR
 
 <span class="t-amber">●</span> Bash(<span class="t-bold">npm install dayjs</span>)
 <span class="t-dim">  ⎿  PreToolUse:Bash hook blocked this call</span>
-     Scarline blocked this command. Lesson <span class="t-red">L-142</span> (verified, acme/web):
+     Scarcheck blocked this command. Lesson <span class="t-red">L-142</span> (verified, acme/web):
      Use pnpm. Never npm or yarn in this repo.
      Blocked: npm install dayjs
      Instead: <span class="t-green">pnpm add dayjs</span>
@@ -356,7 +356,7 @@ scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BR
 
     <section class="prose" id="share" aria-labelledby="share-h">
       <h2 id="share-h"><span class="step-n">8</span>Share with your team<a class="anchor" href="#share" aria-label="Link to Share with your team">#</a></h2>
-      <p>Lessons are files. Commit <code>.scarline/</code>, the rules files and <code>.claude/settings.json</code>, and everyone who pulls gets the lessons, the checks and the hooks. Review a new lesson in the pull request like any other change.</p>
+      <p>Lessons are files. Commit <code>.scarcheck/</code>, the rules files and <code>.claude/settings.json</code>, and everyone who pulls gets the lessons, the checks and the hooks. Review a new lesson in the pull request like any other change.</p>
     </section>
 
     <section class="prose" id="troubleshoot" aria-labelledby="troubleshoot-h">
@@ -365,7 +365,7 @@ scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BR
       <div class="term" role="img" aria-label="Terminal output of scar doctor: Codex cannot find scar on its PATH, and AGENTS.md is one lesson behind. Two safe fixes are listed for scar doctor --fix.">
         <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
         <div class="term-body"><span class="t-amber">$</span> scar doctor
-<span class="t-dim">scarline 0.1.0 · macOS 15.1 arm64 · ~/acme/web</span>
+<span class="t-dim">scarcheck 0.1.0 · macOS 15.1 arm64 · ~/acme/web</span>
 <span class="t-red">✗</span> codex      Codex cannot find scar: its PATH has no /opt/homebrew/bin
              <span class="t-dim">Codex hooks fail open, so nothing is blocked there.</span>
 <span class="t-amber">!</span> rules      AGENTS.md is 1 lesson behind the last compile
@@ -378,7 +378,7 @@ scar check --ci --base <span class="t-green">"origin/$CI_MERGE_REQUEST_TARGET_BR
       <h3 id="trouble-hook">The agent hook never fires<a class="anchor" href="#trouble-hook" aria-label="Link to The agent hook never fires">#</a></h3>
       <p>Agents started from a GUI app get a short PATH. If <code>scar</code> is in a folder only your shell knows about, the hook cannot find it and lets everything through. Run <code>scar hooks install</code> for that agent again with <code>--absolute-path</code> to pin the full path, then check with <code>scar hooks status</code>.</p>
       <h3 id="trouble-edited">Compile says the block was edited by hand<a class="anchor" href="#trouble-edited" aria-label="Link to Compile says the block was edited by hand">#</a></h3>
-      <p>Someone changed a line between the markers, so <code>scar compile</code> skipped that file rather than overwrite the edit (SC020). Move the text above the <code>scarline:start</code> line and compile again, turn it into a lesson with <code>scar learn</code>, or discard it with <code>scar compile --force</code>. Details in <a href="/docs/lessons/#fenced-block">The fenced block</a>.</p>
+      <p>Someone changed a line between the markers, so <code>scar compile</code> skipped that file rather than overwrite the edit (SC020). Move the text above the <code>scarcheck:start</code> line and compile again, turn it into a lesson with <code>scar learn</code>, or discard it with <code>scar compile --force</code>. Details in <a href="/docs/lessons/#fenced-block">The fenced block</a>.</p>
     </section>
 
     <section class="prose" id="next-steps" aria-labelledby="next-steps-h">

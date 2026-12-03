@@ -1,4 +1,4 @@
-/* Scarline design tokens.
+/* Scarcheck design tokens.
    Single source for color, type, space, radii, shadow and motion.
    Theme: follows prefers-color-scheme; [data-theme] on <html> overrides it.
    Contrast ratios: run `node design/tools/contrast.mjs` (WCAG 2.2); tables in

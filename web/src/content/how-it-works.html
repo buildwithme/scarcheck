@@ -43,10 +43,10 @@
         <div class="step-hd reveal">
           <span class="num"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>01 / Correct</span>
           <h2 id="correct-h">You fix it once, the way you already do.</h2>
-          <p>Nothing changes in how you work. Scarline's hooks for Claude Code and Codex watch the session for a correction: a turn that rejects what the agent just did, followed by a commit that fixes it.</p>
+          <p>Nothing changes in how you work. Scarcheck's hooks for Claude Code and Codex watch the session for a correction: a turn that rejects what the agent just did, followed by a commit that fixes it.</p>
         </div>
         <div class="viz">
-          <div class="term reveal" role="img" aria-label="Claude Code session: the agent runs npm install zod, you correct it to use pnpm, it commits a41f9e2, and at the end of the turn Scarline offers one lesson candidate from turn 12.">
+          <div class="term reveal" role="img" aria-label="Claude Code session: the agent runs npm install zod, you correct it to use pnpm, it commits a41f9e2, and at the end of the turn Scarcheck offers one lesson candidate from turn 12.">
             <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - claude</span></div>
             <div class="term-body"><span class="t-dim">&gt;</span> add zod to the web app
 <span class="t-amber">●</span> Bash(<span class="t-bold">npm install zod</span>)
@@ -56,7 +56,7 @@
   Committed as a41f9e2 "fix: use pnpm, drop
   package-lock.json".
 
-  <span class="t-amber">Scarline:</span> 1 lesson candidate. At turn 12 you said
+  <span class="t-amber">Scarcheck:</span> 1 lesson candidate. At turn 12 you said
   "no. this repo uses pnpm. never npm." Commit a41f9e2 is on this branch
   after the correction, and this session did not record making it.
   Moving HEAD is not this session's fix. If that commit is the one you
@@ -67,10 +67,10 @@
             <div class="card-bd">
               <ul class="sig" role="list">
                 <li><span class="state-icon danger"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></span><div><strong>A rejection</strong><p>"no", "never", "don't" right after a tool call. Session <code>7f3c</code>, turn 12.</p></div></li>
-                <li><span class="state-icon success"><svg class="i" aria-hidden="true"><use href="#i-commit"/></svg></span><div><strong>A fix that lands</strong><p>A commit after the correction. Scarline does not treat it as this session's, because HEAD moving does not show who committed. You name it with <code>scar learn --from-commit</code>.</p></div></li>
+                <li><span class="state-icon success"><svg class="i" aria-hidden="true"><use href="#i-commit"/></svg></span><div><strong>A fix that lands</strong><p>A commit after the correction. Scarcheck does not treat it as this session's, because HEAD moving does not show who committed. You name it with <code>scar learn --from-commit</code>.</p></div></li>
                 <li><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg></span><div><strong>Or you say so</strong><p><code>scar learn --from-commit a41f9e2</code> works any time, with or without a session.</p></div></li>
               </ul>
-              <p class="note"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg><span>Scarline suggests <code>scar learn</code> when a session ends. Auto-capture, planned, will draft the lesson for you. Either way, nothing is saved until the evidence holds.</span></p>
+              <p class="note"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg><span>Scarcheck suggests <code>scar learn</code> when a session ends. Auto-capture, planned, will draft the lesson for you. Either way, nothing is saved until the evidence holds.</span></p>
             </div>
           </div>
         </div>
@@ -96,7 +96,7 @@
               <span class="t-dim">package-lock.json exists</span>
   <span class="t-green">✓</span> a41f9e2   <span class="t-dim">check passes</span>
   <span class="t-green">✓</span> HEAD      <span class="t-dim">check passes · 0 existing violations</span>
-<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> · .scarline/lessons/L-142.md
+<span class="t-green">✓</span> <span class="t-bold">L-142 verified</span> · .scarcheck/lessons/L-142.md
 <span class="t-dim">›</span> <span class="t-dim"><span class="t-bold">scar compile</span> to write it into 5 rules files</span></div>
           </div>
           <div class="card panel reveal" style="--i:1">
@@ -113,7 +113,7 @@
         </div>
         <div class="viz rev">
           <div class="card panel reveal">
-            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>Evidence Scarline accepts</span></div>
+            <div class="card-hd"><span class="card-title"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>Evidence Scarcheck accepts</span></div>
             <div class="card-bd">
               <ul class="sig" role="list">
                 <li><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-commit"/></svg></span><div><strong>A fix commit</strong><p>The check fails on its parent and passes on it. L-142, <code>a41f9e2</code>.</p></div></li>
@@ -137,7 +137,7 @@
             </div>
           </div>
           <div class="code-file reveal" style="--i:1">
-            <div class="code-file-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarline/lessons/L-142.md<button class="copy-btn" type="button" data-copy=".scarline/lessons/L-142.md" aria-label="Copy file path"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+            <div class="code-file-hd"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>.scarcheck/lessons/L-142.md<button class="copy-btn" type="button" data-copy=".scarcheck/lessons/L-142.md" aria-label="Copy file path"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
             <div class="code"><pre><span class="t-dim">---</span>
 <span class="t-blue">id</span>: L-142
 <span class="t-blue">rule</span>: Use pnpm. Never npm or yarn in this repo.
@@ -179,8 +179,8 @@ pnpm ignores, so CI installs different versions.
 <span class="t-dim">  target                           lessons  change  tokens</span>
 <span class="t-green">✓</span> CLAUDE.md                        18       <span class="t-green">+1</span>       1,212
 <span class="t-green">✓</span> AGENTS.md                        18       <span class="t-green">+1</span>       1,212
-<span class="t-green">✓</span> .cursor/rules/scarline.mdc       18       <span class="t-green">+1</span>       1,240
-<span class="t-green">✓</span> .clinerules/scarline.md          18       <span class="t-green">+1</span>       1,212
+<span class="t-green">✓</span> .cursor/rules/scarcheck.mdc       18       <span class="t-green">+1</span>       1,240
+<span class="t-green">✓</span> .clinerules/scarcheck.md          18       <span class="t-green">+1</span>       1,212
 <span class="t-green">✓</span> .github/copilot-instructions.md  18       <span class="t-green">+1</span>       1,198
 5 files written · budget 1,212 / 1,500 ·
 guard index rebuilt · 38ms</div>
@@ -196,17 +196,17 @@ guard index rebuilt · 38ms</div>
           </div>
         </div>
         <div class="full reveal">
-          <div class="diff" role="img" aria-label="Diff of CLAUDE.md: inside the Scarline block, the start marker gets the SHA of the new text, the summary line changes from 17 to 18 lessons and one line is added for L-142. Lines outside the block are unchanged.">
-            <div class="diff-hd"><svg class="i i-sm" aria-hidden="true"><use href="#i-file"/></svg><span class="mono">CLAUDE.md</span><span class="stat-add">+3</span><span class="stat-del">-2</span><span class="push muted xs">only lines 15 to 24 belong to Scarline</span></div>
-            <pre><span class="l ctx" data-n="12"><span class="sg"> </span>## Testing</span><span class="l ctx" data-n="13"><span class="sg"> </span>Run `pnpm test` from the repo root before you push.</span><span class="l ctx" data-n="14"><span class="sg"> </span></span><span class="l del" data-n="15"><span class="sg">-</span>&lt;!-- scarline:start v1 sha=3f9a1c2 --&gt;</span><span class="l add" data-n="15"><span class="sg">+</span>&lt;!-- scarline:start v1 sha=8b41e07 --&gt;</span><span class="l del" data-n="16"><span class="sg">-</span>&lt;!-- 17 lessons, 1,184 tokens. Edit .scarline/lessons, not this block. --&gt;</span><span class="l add" data-n="16"><span class="sg">+</span>&lt;!-- 18 lessons, 1,212 tokens. Edit .scarline/lessons, not this block. --&gt;</span><span class="l ctx" data-n="17"><span class="sg"> </span>## Scarline lessons</span><span class="l add" data-n="18"><span class="sg">+</span>- Use pnpm. Never npm or yarn in this repo. Fix: `pnpm add &lt;pkg&gt; --filter &lt;app&gt;`. (L-142)</span><span class="l ctx" data-n="19"><span class="sg"> </span>- API dates are UTC ISO strings. Parse with parseISO, never new Date(str). (L-131)</span><span class="l ctx" data-n="20"><span class="sg"> </span>- Read feature flags through flags.get(). Never import the flag SDK client directly. (L-119)</span><span class="l ctx" data-n="21"><span class="sg"> </span>- Run tests with TZ=UTC. (L-104)</span><span class="l gap" data-n="22"><span class="sg"> </span>  14 more lessons</span><span class="l ctx" data-n="24"><span class="sg"> </span>&lt;!-- scarline:end --&gt;</span></pre>
+          <div class="diff" role="img" aria-label="Diff of CLAUDE.md: inside the Scarcheck block, the start marker gets the SHA of the new text, the summary line changes from 17 to 18 lessons and one line is added for L-142. Lines outside the block are unchanged.">
+            <div class="diff-hd"><svg class="i i-sm" aria-hidden="true"><use href="#i-file"/></svg><span class="mono">CLAUDE.md</span><span class="stat-add">+3</span><span class="stat-del">-2</span><span class="push muted xs">only lines 15 to 24 belong to Scarcheck</span></div>
+            <pre><span class="l ctx" data-n="12"><span class="sg"> </span>## Testing</span><span class="l ctx" data-n="13"><span class="sg"> </span>Run `pnpm test` from the repo root before you push.</span><span class="l ctx" data-n="14"><span class="sg"> </span></span><span class="l del" data-n="15"><span class="sg">-</span>&lt;!-- scarcheck:start v1 sha=3f9a1c2 --&gt;</span><span class="l add" data-n="15"><span class="sg">+</span>&lt;!-- scarcheck:start v1 sha=8b41e07 --&gt;</span><span class="l del" data-n="16"><span class="sg">-</span>&lt;!-- 17 lessons, 1,184 tokens. Edit .scarcheck/lessons, not this block. --&gt;</span><span class="l add" data-n="16"><span class="sg">+</span>&lt;!-- 18 lessons, 1,212 tokens. Edit .scarcheck/lessons, not this block. --&gt;</span><span class="l ctx" data-n="17"><span class="sg"> </span>## Scarcheck lessons</span><span class="l add" data-n="18"><span class="sg">+</span>- Use pnpm. Never npm or yarn in this repo. Fix: `pnpm add &lt;pkg&gt; --filter &lt;app&gt;`. (L-142)</span><span class="l ctx" data-n="19"><span class="sg"> </span>- API dates are UTC ISO strings. Parse with parseISO, never new Date(str). (L-131)</span><span class="l ctx" data-n="20"><span class="sg"> </span>- Read feature flags through flags.get(). Never import the flag SDK client directly. (L-119)</span><span class="l ctx" data-n="21"><span class="sg"> </span>- Run tests with TZ=UTC. (L-104)</span><span class="l gap" data-n="22"><span class="sg"> </span>  14 more lessons</span><span class="l ctx" data-n="24"><span class="sg"> </span>&lt;!-- scarcheck:end --&gt;</span></pre>
           </div>
         </div>
         <div class="full targets reveal" style="margin-top:18px">
           <span class="targets-lbl">Same lesson, native format:</span>
           <span class="agent-chip"><span class="agent-ico claude">C</span>CLAUDE.md</span>
           <span class="agent-chip"><span class="agent-ico codex">O</span>AGENTS.md</span>
-          <span class="agent-chip"><span class="agent-ico cursor">▲</span>.cursor/rules/scarline.mdc</span>
-          <span class="agent-chip"><span class="agent-ico cline">⌁</span>.clinerules/scarline.md</span>
+          <span class="agent-chip"><span class="agent-ico cursor">▲</span>.cursor/rules/scarcheck.mdc</span>
+          <span class="agent-chip"><span class="agent-ico cline">⌁</span>.clinerules/scarcheck.md</span>
           <span class="agent-chip"><span class="agent-ico copilot">◎</span>.github/copilot-instructions.md</span>
         </div>
       </section>
@@ -224,11 +224,11 @@ guard index rebuilt · 38ms</div>
           <div class="card reveal" style="--i:2"><div class="w-top"><span class="state-icon"><svg class="i" aria-hidden="true"><use href="#i-pr"/></svg></span><span class="when">Before the merge</span></div><h3>CI</h3><p>Every pull request, with an annotation on the exact line. Catches what was committed with <code>--no-verify</code>.</p></div>
         </div>
         <div class="viz stretch">
-          <div class="term reveal" role="img" aria-label="Codex on laptop-2 tries npm install dayjs. Scarline blocks it with lesson L-142 and suggests pnpm add dayjs, which Codex then runs.">
+          <div class="term reveal" role="img" aria-label="Codex on laptop-2 tries npm install dayjs. Scarcheck blocks it with lesson L-142 and suggests pnpm add dayjs, which Codex then runs.">
             <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - codex (laptop-2)</span></div>
             <div class="term-body"><span class="t-dim">&gt;</span> add dayjs for the date picker
 <span class="t-amber">●</span> shell(<span class="t-bold">npm install dayjs</span>)
-<span class="t-red">✗</span> <span class="t-bold">scarline blocked this command</span>
+<span class="t-red">✗</span> <span class="t-bold">scarcheck blocked this command</span>
   <span class="t-red">L-142</span>  Use pnpm. Never npm or yarn in this repo.
   <span class="t-dim">instead:</span> pnpm add dayjs
 <span class="t-amber">●</span> shell(<span class="t-bold">pnpm add dayjs</span>)
@@ -251,7 +251,7 @@ guard index rebuilt · 38ms</div>
           </div>
         </div>
         <div class="viz rev stretch">
-          <div class="term reveal" role="img" aria-label="git commit is stopped by the Scarline pre-commit hook: package-lock.json is staged, which L-142 forbids. The fix is to unstage it and run pnpm install.">
+          <div class="term reveal" role="img" aria-label="git commit is stopped by the Scarcheck pre-commit hook: package-lock.json is staged, which L-142 forbids. The fix is to unstage it and run pnpm install.">
             <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="title">~/acme/web - zsh</span></div>
             <div class="term-body"><span class="t-amber">$</span> git commit -m "feat: date picker"
 <span class="t-red">✗</span> <span class="t-bold">L-142</span>  Use pnpm. Never npm or yarn
@@ -265,11 +265,11 @@ guard index rebuilt · 38ms</div>
 <span class="t-dim">4 staged files · 48ms</span>
 <span class="t-dim">›</span> Fix it and commit again</div>
           </div>
-          <div class="ci reveal" style="--i:1" role="img" aria-label="GitHub Actions log for pull request 418: the Scarline lessons job fails because L-131 finds new Date on an API date in apps/web/src/lib/orders.ts line 48, and the line is annotated on the pull request.">
-            <div class="ci-hd"><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><strong>Scarline / lessons</strong><span class="meta">pull_request #418 · acme/web</span><span class="dur">14s</span></div>
+          <div class="ci reveal" style="--i:1" role="img" aria-label="GitHub Actions log for pull request 418: the Scarcheck lessons job fails because L-131 finds new Date on an API date in apps/web/src/lib/orders.ts line 48, and the line is annotated on the pull request.">
+            <div class="ci-hd"><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg><strong>Scarcheck / lessons</strong><span class="meta">pull_request #418 · acme/web</span><span class="dur">14s</span></div>
             <ol class="ci-steps" role="list">
               <li class="ci-step ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>Run actions/checkout@v4<span class="t">2s</span></li>
-              <li class="ci-step ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>Run buildwithme/setup-scarline@v1<span class="t">3s</span></li>
+              <li class="ci-step ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>Run buildwithme/setup-scarcheck@v1<span class="t">3s</span></li>
               <li class="ci-step ok"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>Run scar compile --check<span class="t">1s</span></li>
               <li class="ci-step fail"><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg>Run scar check --ci --base origin/main<span class="t">4s</span></li>
             </ol>
@@ -339,7 +339,7 @@ guard index rebuilt · 38ms</div>
           </div>
           <div class="alert alert-conflict conflict-note">
             <svg class="i" aria-hidden="true"><use href="#i-info"/></svg>
-            <div><p class="alert-title">Why Scarline flagged it</p><p class="alert-body">L-140's check needs a yarn.lock, and L-142's check fails if one exists. Both cannot pass on the same commit, so an agent reading both would pick one at random. Until someone decides, only L-142 is compiled. The options:</p>
+            <div><p class="alert-title">Why Scarcheck flagged it</p><p class="alert-body">L-140's check needs a yarn.lock, and L-142's check fails if one exists. Both cannot pass on the same commit, so an agent reading both would pick one at random. Until someone decides, only L-142 is compiled. The options:</p>
               <ul class="alert-body small"><li>Keep one: L-142 stays, L-140 is archived with your reason, and Taylor is notified.</li><li>Scope both: narrow each by path so they no longer overlap. Both verify again.</li><li>Merge: one lesson with both sets of evidence. It stays a draft until it verifies again.</li></ul>
             </div>
           </div>
@@ -371,7 +371,7 @@ Until you decide, L-142 stays in force and L-140 is held back.
         <div class="step-hd reveal">
           <span class="num"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg>06 / Share</span>
           <h2 id="share-h">Shared through git, with provenance.</h2>
-          <p>Lessons are files, so committing <code>.scarline/</code> shares them with everyone who clones the repo. Each lesson records who learned it, from where, and the commit that proves it. Review a new lesson in the pull request like any other change.</p>
+          <p>Lessons are files, so committing <code>.scarcheck/</code> shares them with everyone who clones the repo. Each lesson records who learned it, from where, and the commit that proves it. Review a new lesson in the pull request like any other change.</p>
         </div>
         <div class="viz">
           <div class="card panel reveal">
@@ -395,13 +395,13 @@ Until you decide, L-142 stays in force and L-140 is held back.
 <section class="section" aria-labelledby="mem-h">
   <div class="container">
     <div class="section-hd reveal">
-      <span class="eyebrow">Scarline and memory tools</span>
-      <h2 id="mem-h">Memory for context. Scarline for proof.</h2>
-      <p>Memory tools and Scarline do different jobs. Use both.</p>
+      <span class="eyebrow">Scarcheck and memory tools</span>
+      <h2 id="mem-h">Memory for context. Scarcheck for proof.</h2>
+      <p>Memory tools and Scarcheck do different jobs. Use both.</p>
     </div>
     <div class="card mem-compare reveal" style="--i:1">
       <table class="compare">
-        <thead><tr><th scope="col"></th><th scope="col" class="hl">Scarline</th><th scope="col">Claude Code auto memory</th><th scope="col">claude-mem</th><th scope="col">Vectorize Hindsight</th><th scope="col">Mem0</th></tr></thead>
+        <thead><tr><th scope="col"></th><th scope="col" class="hl">Scarcheck</th><th scope="col">Claude Code auto memory</th><th scope="col">claude-mem</th><th scope="col">Vectorize Hindsight</th><th scope="col">Mem0</th></tr></thead>
         <tbody>
           <tr><th scope="row">Catches a repeat with a check at commit and in CI</th><td class="hl yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td></tr>
           <tr><th scope="row">Needs no AI model to save or recall</th><td class="hl yes"><span aria-hidden="true">✓</span><span class="sr-only">Yes</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td><td class="no"><span aria-hidden="true">—</span><span class="sr-only">No</span></td></tr>
@@ -420,14 +420,14 @@ Until you decide, L-142 stays in force and L-140 is held back.
   <div class="container">
     <div class="section-hd reveal">
       <span class="eyebrow">Boundaries</span>
-      <h2 id="not-h">What Scarline does not do.</h2>
+      <h2 id="not-h">What Scarcheck does not do.</h2>
       <p>Saying no is most of the design. These are the things we left out on purpose, and will keep out.</p>
     </div>
     <div class="nots">
       <div class="not reveal" style="--i:0"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-upload"/></svg></div><h3>No repository upload</h3><p>Checks run on your machine and on your CI runner. The CLI is offline: it sends nothing anywhere.</p></div>
       <div class="not reveal" style="--i:1"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-inbox"/></svg></div><h3>No generic memory</h3><p>It does not record everything the agent saw or said. It keeps a short list of rules, each tied to one mistake and one check.</p></div>
       <div class="not reveal" style="--i:2"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-flask"/></svg></div><h3>No rules without evidence</h3><p>Nothing is written into a rules file until a check fails before the fix and passes after. Unproven ideas wait as drafts.</p></div>
-      <div class="not reveal" style="--i:3"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-edit"/></svg></div><h3>No edits outside its block</h3><p>Your CLAUDE.md and AGENTS.md stay yours. Scarline touches only the lines between its own markers.</p></div>
+      <div class="not reveal" style="--i:3"><div class="state-icon danger"><svg class="i i-md" aria-hidden="true"><use href="#i-edit"/></svg></div><h3>No edits outside its block</h3><p>Your CLAUDE.md and AGENTS.md stay yours. Scarcheck touches only the lines between its own markers.</p></div>
     </div>
   </div>
 </section>

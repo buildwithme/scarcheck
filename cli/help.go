@@ -3,13 +3,13 @@ package main
 // Help texts, verbatim from design/cli/cli.md section 6.
 
 var helpTexts = map[string]string{
-	"root": `scarline %VERSION% - lessons, not memories, for AI coding agents
+	"root": `scarcheck %VERSION% - lessons, not memories, for AI coding agents
 
 Usage
   scar <command> [flags]
 
 Start
-  init        Set up Scarline in this repo
+  init        Set up Scarcheck in this repo
   learn       Turn a correction or a fix into a verified lesson
   check       Catch repeats of your lessons in code
   compile     Write lessons into every agent's rules file
@@ -34,14 +34,14 @@ Global flags
   -h, --help        Help for any command
   -V, --version     Print the version
 
-Docs: buildwithme.github.io/scarline/docs/ · Bug report: scar doctor --report
+Docs: scarcheck.tech/docs/ · Bug report: scar doctor --report
 `,
-	"init": `scar init - set up Scarline in this repo
+	"init": `scar init - set up Scarcheck in this repo
 
 Usage
   scar init [flags]
 
-Creates .scarline/ with a config and an empty lessons folder,
+Creates .scarcheck/ with a config and an empty lessons folder,
 offers to import the rules you already wrote as drafts, and
 installs agent and pre-commit hooks. Writes nothing to your
 rules files until you compile.
@@ -53,7 +53,7 @@ Flags
                      and pre-commit)
   --no-hooks         Install no hooks
   --local            No file your team sees: git ignores
-                     .scarline/, hooks are local only; in a
+                     .scarcheck/, hooks are local only; in a
                      workspace, lessons compile into its files
   --import           Import existing rules as drafts, no prompt
   --no-import        Skip the import question
@@ -71,7 +71,7 @@ Exit codes: 0 ok · 2 usage · 3 not a git repository
 Usage
   scar learn [evidence] [flags]
 
-A lesson needs evidence and a check. Scarline drafts both,
+A lesson needs evidence and a check. Scarcheck drafts both,
 then replays history: the check must fail on the commit before
 the fix and pass on the fix. If not, the lesson stays a draft
 and never reaches your rules files.
@@ -152,7 +152,7 @@ Usage
   scar compile [flags]
 
 Writes verified lessons into each target, inside a block that
-Scarline owns. Text outside the block is never touched. Drafts,
+Scarcheck owns. Text outside the block is never touched. Drafts,
 conflicts and failing lessons are held back. Over budget, the
 lowest-ranked lessons leave the text but keep their checks.
 
@@ -243,7 +243,7 @@ Targets
   codex         ~/.codex/hooks.json: the same five events;
                 trust them once in Codex with /hooks
   pre-commit    husky, lefthook, pre-commit or .git/hooks
-  ci            .github/workflows/scarline.yml, or a snippet
+  ci            .github/workflows/scarcheck.yml, or a snippet
 
 Flags
   --scope <s>        claude-code: project (default), user, local
@@ -299,9 +299,9 @@ Usage
   scar config path
 
 Scopes, lowest priority first
-  user    ~/.config/scarline/config.toml
-  repo    .scarline/config.toml (default, committed)
-  local   .scarline/config.local.toml (git-ignored)
+  user    ~/.config/scarcheck/config.toml
+  repo    .scarcheck/config.toml (default, committed)
+  local   .scarcheck/config.local.toml (git-ignored)
 Environment variables and flags override all three.
 
 Examples

@@ -108,7 +108,7 @@ func isHS(t *testing.T, how string, err error, code, msg string) {
 	}
 }
 
-const refused = "Scarline does not replay this commit: "
+const refused = "Scarcheck does not replay this commit: "
 
 func TestTreeListErrPromisorIsSC012(t *testing.T) {
 	id := strings.Repeat("ab", 20)
@@ -431,7 +431,7 @@ func TestParseTreeListRefusesOddRecords(t *testing.T) {
 	isHS(t, "BAD", err, "SC012", `A file of this commit is not in this clone: gone\n`)
 	for _, mode := range []string{"100664", "040000", "120755", "1006440"} {
 		_, err := parseTreeList(rec(mode, "blob", "3", "x\ty") + "\x00")
-		isHS(t, "mode "+mode, err, "SC002", refused+"it holds an entry of a kind Scarline does not write (mode "+mode+`): x\ty`)
+		isHS(t, "mode "+mode, err, "SC002", refused+"it holds an entry of a kind Scarcheck does not write (mode "+mode+`): x\ty`)
 	}
 	for _, r := range []string{
 		rec("100644", "commit", "3", "x"), rec("160000", "commit", "3", "x"), rec("160000", "blob", "-", "x"), rec("100644", "blob", "-", "x"),
@@ -441,10 +441,10 @@ func TestParseTreeListRefusesOddRecords(t *testing.T) {
 		"100644 blob " + sha + "3\tx", "", "\n",
 	} {
 		_, err := parseTreeList(rec("100644", "blob", "1", "ok") + "\x00" + r + "\x00")
-		isHS(t, visible(r), err, "SC002", refused+"git listed an entry Scarline cannot read: "+visible(r))
+		isHS(t, visible(r), err, "SC002", refused+"git listed an entry Scarcheck cannot read: "+visible(r))
 	}
 	_, err = parseTreeList(rec("100644", "blob", "1", "ok") + "\x00" + rec("100644", "blob", "1", "cut"))
-	isHS(t, "a last record cut short", err, "SC002", refused+"git listed an entry Scarline cannot read: "+visible(rec("100644", "blob", "1", "cut")))
+	isHS(t, "a last record cut short", err, "SC002", refused+"git listed an entry Scarcheck cannot read: "+visible(rec("100644", "blob", "1", "cut")))
 }
 
 // Steps 3 and 4: fillStep runs before each disk call that makes something, so the deadline or a
@@ -907,13 +907,13 @@ func TestFillNeverWritesThroughALink(t *testing.T) {
 
 // Check 9 of docs/specs/hands-off-p1d-repo-files.md: a name is folded as APFS does, ligatures, ß, long s and the Kelvin sign included.
 func TestFoldNameAsTheDisk(t *testing.T) {
-	for _, c := range [][2]string{{"conﬁg", "config"}, {"hooKs", "hooks"}, {".ſcarline", ".scarline"}, {"straße", "strasse"},
-		{"STRAẞE", "strasse"}, {"strasse", "straße"}, {"STRASSE", "STRAẞE"}, {"ﬀﬂﬃﬄﬅﬆ", "fffl" + "ffiffl" + "stst"}, {".SCARLINE. :x", ".scarline"}} {
+	for _, c := range [][2]string{{"conﬁg", "config"}, {"hooKs", "hooks"}, {".ſcarcheck", ".scarcheck"}, {"straße", "strasse"},
+		{"STRAẞE", "strasse"}, {"strasse", "straße"}, {"STRASSE", "STRAẞE"}, {"ﬀﬂﬃﬄﬅﬆ", "fffl" + "ffiffl" + "stst"}, {".SCARCHECK. :x", ".scarcheck"}} {
 		if !likeName(c[0], c[1]) {
 			t.Errorf("%q is not taken as %q", c[0], c[1])
 		}
 	}
-	for _, c := range [][2]string{{"configs", "config"}, {"hook", "hooks"}, {".hindsigh", ".scarline"}, {"strase", "strasse"}, {"x.git", ".git"}} {
+	for _, c := range [][2]string{{"configs", "config"}, {"hook", "hooks"}, {".hindsigh", ".scarcheck"}, {"strase", "strasse"}, {"x.git", ".git"}} {
 		if likeName(c[0], c[1]) {
 			t.Errorf("%q is taken as %q", c[0], c[1])
 		}

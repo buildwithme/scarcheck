@@ -403,7 +403,7 @@ type jsonErr struct {
 }
 
 func (u *UI) PrintJSON(command string, exit int, data any, e *HSError) {
-	env := envelope{Schema: "scarline/v1", Command: command, OK: exit == 0, ExitCode: exit, Data: data, Warnings: u.warnings}
+	env := envelope{Schema: "scarcheck/v1", Command: command, OK: exit == 0, ExitCode: exit, Data: data, Warnings: u.warnings}
 	if env.Warnings == nil {
 		env.Warnings = []string{}
 	}

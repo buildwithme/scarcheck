@@ -88,7 +88,7 @@ func (tr *testRepo) init(targets string) {
 }
 
 func (tr *testRepo) lesson(id, body string) {
-	tr.write(".scarline/lessons/"+id+".md", "---\nid: "+id+"\n"+body+"---\n")
+	tr.write(".scarcheck/lessons/"+id+".md", "---\nid: "+id+"\n"+body+"---\n")
 }
 
 func (tr *testRepo) repo() *Repo {
@@ -117,7 +117,7 @@ func TestCompileSymlinkKeepsLink(t *testing.T) {
 			t.Fatalf("%s is no longer a symlink", l)
 		}
 	}
-	if got := tr.read("docs/rules.md"); !strings.HasPrefix(got, "# Rules\n") || strings.Count(got, "scarline:start") != 1 || !strings.Contains(got, "L-001") {
+	if got := tr.read("docs/rules.md"); !strings.HasPrefix(got, "# Rules\n") || strings.Count(got, "scarcheck:start") != 1 || !strings.Contains(got, "L-001") {
 		t.Fatalf("target file:\n%s", got)
 	}
 }
@@ -165,14 +165,14 @@ func TestCompileBrokenMarkers(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: Use dayjs.\nscope: repo\nstatus: verified\nchecks:\n  - grep: 'moment'\n")
 	// An orphan end marker: compile refuses, --force keeps the text around it.
-	tr.write("CLAUDE.md", "before\n<!-- scarline:end -->\nafter\n")
+	tr.write("CLAUDE.md", "before\n<!-- scarcheck:end -->\nafter\n")
 	tr.hs(1, "compile")
-	if tr.read("CLAUDE.md") != "before\n<!-- scarline:end -->\nafter\n" {
+	if tr.read("CLAUDE.md") != "before\n<!-- scarcheck:end -->\nafter\n" {
 		t.Fatal("a broken file was changed without --force")
 	}
 	tr.hs(0, "compile", "--force")
 	got := tr.read("CLAUDE.md")
-	if !strings.Contains(got, "before\n") || !strings.Contains(got, "after\n") || strings.Count(got, "<!-- scarline:end -->") != 1 || strings.Count(got, "scarline:start") != 1 {
+	if !strings.Contains(got, "before\n") || !strings.Contains(got, "after\n") || strings.Count(got, "<!-- scarcheck:end -->") != 1 || strings.Count(got, "scarcheck:start") != 1 {
 		t.Fatalf("--force with an orphan end:\n%s", got)
 	}
 	// Two blocks (a bad merge) are a hand edit; --force leaves one.
@@ -180,13 +180,13 @@ func TestCompileBrokenMarkers(t *testing.T) {
 	tr.write("CLAUDE.md", "top\n"+block+"middle\n"+block)
 	tr.hs(1, "compile")
 	tr.hs(0, "compile", "--force")
-	if got := tr.read("CLAUDE.md"); strings.Count(got, "scarline:start") != 1 || !strings.Contains(got, "top\n") {
+	if got := tr.read("CLAUDE.md"); strings.Count(got, "scarcheck:start") != 1 || !strings.Contains(got, "top\n") {
 		t.Fatalf("duplicate blocks after --force:\n%s", got)
 	}
 	// Prose that mentions a marker mid-line is not a marker.
-	tr.write("CLAUDE.md", "Do not edit inside <!-- scarline:end --> markers.\n")
+	tr.write("CLAUDE.md", "Do not edit inside <!-- scarcheck:end --> markers.\n")
 	tr.hs(0, "compile")
-	if got := tr.read("CLAUDE.md"); !strings.HasPrefix(got, "Do not edit inside <!-- scarline:end --> markers.\n") || !strings.Contains(got, "L-001") {
+	if got := tr.read("CLAUDE.md"); !strings.HasPrefix(got, "Do not edit inside <!-- scarcheck:end --> markers.\n") || !strings.Contains(got, "L-001") {
 		t.Fatalf("mid-line marker text:\n%s", got)
 	}
 }
@@ -312,9 +312,9 @@ func TestHookNeverExitsWithAnErrorCode(t *testing.T) {
 func TestGuardsFailClosedAndSC030(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	cfg := strings.Replace(tr.read(".scarline/config.toml"), `fail = "open"`, `fail = "closed"`, 1)
-	tr.write(".scarline/config.toml", cfg)
-	tr.write(".scarline/lessons/L-001.md", "---\nid: L-001\nrule: [unclosed\n---\n")
+	cfg := strings.Replace(tr.read(".scarcheck/config.toml"), `fail = "open"`, `fail = "closed"`, 1)
+	tr.write(".scarcheck/config.toml", cfg)
+	tr.write(".scarcheck/lessons/L-001.md", "---\nid: L-001\nrule: [unclosed\n---\n")
 	in := `{"session_id":"s","cwd":"` + tr.root + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`
 	var out, errb bytes.Buffer
 	if code := runHook("claude-code", "pre-tool-use", strings.NewReader(in), &out, &errb, true); code != 2 || !strings.Contains(errb.String(), "SC099") {
@@ -443,7 +443,7 @@ func TestCheckFormatsAndTrust(t *testing.T) {
 	if _, se := tr.hs(0, "check", "--ci"); !strings.Contains(se, "has not run before") || fileExists(filepath.Join(tr.root, "pwned.txt")) {
 		t.Fatalf("--ci ran an uncommitted command check:\n%s", se)
 	}
-	tr.git("add", ".scarline/lessons")
+	tr.git("add", ".scarcheck/lessons")
 	tr.git("commit", "-qm", "L-002")
 	tr.hs(1, "check", "--ci", "--all")
 	os.Remove(filepath.Join(tr.root, "pwned.txt"))
@@ -472,7 +472,7 @@ func TestVerifyKeepsUnprovenGuardProposed(t *testing.T) {
 	if !strings.Contains(se, "stays proposed") {
 		t.Fatalf("no warning about the unproven guard:\n%s", se)
 	}
-	got := tr.read(".scarline/lessons/L-001.md")
+	got := tr.read(".scarcheck/lessons/L-001.md")
 	checks, proposed, _ := strings.Cut(got, "proposed_checks:")
 	if !strings.Contains(got, "status: verified") || !strings.Contains(checks, "grep:") || !strings.Contains(proposed, "block-command") {
 		t.Fatalf("lesson after verify:\n%s", got)
@@ -487,7 +487,7 @@ func TestPickCandidatePrefix(t *testing.T) {
 	r := tr.repo()
 	now := time.Now().UTC()
 	for _, s := range []string{"abcd1111-aaaa", "abcd2222-bbbb"} {
-		appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: s + "-1", Session: s, Turn: 1, Text: "no", At: now})
+		appendJSONL(r, ".scarcheck/state/candidates.jsonl", Candidate{ID: s + "-1", Session: s, Turn: 1, Text: "no", At: now})
 	}
 	if _, herr := pickCandidate(r, []string{"abcd"}); herr == nil || herr.Code != "SC070" || !strings.Contains(herr.Why, "abcd1111, abcd2222") {
 		t.Fatalf("ambiguous prefix: %+v", herr)
@@ -498,7 +498,7 @@ func TestPickCandidatePrefix(t *testing.T) {
 	if c, _ := pickCandidate(r, []string{"abcd1111-aaaa-1"}); c == nil || c.Session != "abcd1111-aaaa" {
 		t.Fatal("exact id")
 	}
-	appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: "old-1", Session: "old", Turn: 1, At: now.Add(-15 * 24 * time.Hour)})
+	appendJSONL(r, ".scarcheck/state/candidates.jsonl", Candidate{ID: "old-1", Session: "old", Turn: 1, At: now.Add(-15 * 24 * time.Hour)})
 	if c, _ := pickCandidate(r, []string{"old"}); c != nil {
 		t.Fatal("a candidate older than 14 days is still offered")
 	}
@@ -620,10 +620,10 @@ func TestAgentCannotTouchState(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	for _, in := range []string{
-		`{"tool_name":"Bash","tool_input":{"command":"echo '{}' >> .scarline/state/allowances.jsonl"}}`,
-		`{"tool_name":"Bash","tool_input":{"command":"cat ~/.config/scarline/allow.key"}}`,
-		`{"tool_name":"Write","tool_input":{"file_path":"REPO/.scarline/state/allowances.jsonl","content":"x"}}`,
-		`{"tool_name":"Edit","tool_input":{"file_path":".scarline/state/trusted.jsonl","old_string":"a","new_string":"b"}}`,
+		`{"tool_name":"Bash","tool_input":{"command":"echo '{}' >> .scarcheck/state/allowances.jsonl"}}`,
+		`{"tool_name":"Bash","tool_input":{"command":"cat ~/.config/scarcheck/allow.key"}}`,
+		`{"tool_name":"Write","tool_input":{"file_path":"REPO/.scarcheck/state/allowances.jsonl","content":"x"}}`,
+		`{"tool_name":"Edit","tool_input":{"file_path":".scarcheck/state/trusted.jsonl","old_string":"a","new_string":"b"}}`,
 	} {
 		in = strings.Replace(in, "REPO", tr.root, 1)
 		in = strings.Replace(in, "{", `{"session_id":"s","cwd":"`+tr.root+`","hook_event_name":"PreToolUse",`, 1)
@@ -691,7 +691,7 @@ func TestP95(t *testing.T) {
 
 func TestHelpAndVersionCommands(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run([]string{"version"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "scarline ") {
+	if code := run([]string{"version"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "scarcheck ") {
 		t.Fatalf("scar version: %d %q", code, out.String())
 	}
 	out.Reset()

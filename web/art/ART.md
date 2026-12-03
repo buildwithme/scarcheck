@@ -1,4 +1,4 @@
-# Art direction: Scarline
+# Art direction: Scarcheck
 
 The approved art direction is the design system in [`../../design/`](../../design/README.md). This file is the short brief WSL DSN-001 asks for; the design system wins where they differ.
 
@@ -17,7 +17,7 @@ Tokens: `src/styles/tokens.css` (from `design/system/design-system.md` §4, with
 - Paper `#FBFAF6` page in light; ink 950 `#0C0B09` page and ink 900 `#13120F` surfaces in dark.
 
 ## Type pairing (3 families, 99 KB woff2 total, latin subsets in `public/fonts/`)
-- Text and UI: **Geist** variable. Wordmark: lowercase `scarline`, Geist 600.
+- Text and UI: **Geist** variable. Wordmark: lowercase `scarcheck`, Geist 600.
 - Code and terminal: **Geist Mono** variable. The product is a CLI, so code is a first-class surface.
 - Display accent: **Instrument Serif**, italic, one line per heading ("Make it the last time."). Approved in the design brief; it is the brand's voice.
 

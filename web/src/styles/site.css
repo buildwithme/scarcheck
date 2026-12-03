@@ -61,7 +61,7 @@ html:has(.consent:not([hidden])) { scroll-padding-bottom: 14rem; } /* WCAG 2.4.1
 .bench-results .compare strong { color: var(--text); }
 .bench-results .compare code { white-space: nowrap; }
 
-/* How it works: Scarline and memory tools. */
+/* How it works: Scarcheck and memory tools. */
 .mem-compare { position: relative; overflow-x: auto; }
 .mem-compare .compare { min-width: 640px; }
 .mem-compare td, .mem-compare thead th:not(:first-child) { text-align: center; }

@@ -1,4 +1,4 @@
-/* Scarline mockup behaviour. No framework, no build step.
+/* Scarcheck mockup behaviour. No framework, no build step.
    Wires: theme, scroll reveal, nav, mobile menu, tabs, segmented controls,
    copy buttons, form validation, docs filter.
    All hooks are data-attributes so pages stay plain HTML. */

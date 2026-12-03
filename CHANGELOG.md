@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## Unreleased: Scarline is now Scarcheck
+
+- New name, new site: https://scarcheck.tech. The `scar` command stays. The long binary name is now `scarcheck`.
+- A repo set up with Scarline keeps its lessons: the first `scar` run moves `.scarline/` to `.scarcheck/` in one rename and says so. Commit the move.
+- `scar compile` reads the old `scarline:start` and `scarline:end` markers as its own, writes the new ones, and moves `.cursor/rules/scarline.mdc` and `.clinerules/scarline.md` to their new names.
+- Your user folder (`~/.config/scarline`, or `~/Library/Application Support/scarline` on macOS) stays in use while there is no `scarcheck` folder, so your allow key and personal lessons keep working.
+- The `--json` schema is now `scarcheck/v1`.
+
+## 0.1.x
 
 First public version.
 

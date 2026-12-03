@@ -81,7 +81,7 @@ func wantHS(t *testing.T, what string, herr *HSError, code, msg string) {
 }
 
 // Check 2, compile: a rules file is written where its in-repo links lead, and a link out of the
-// repo, into git's folder or into .scarline, a FIFO and a file over 1 MB are refused, nothing
+// repo, into git's folder or into .scarcheck, a FIFO and a file over 1 MB are refused, nothing
 // written. Each positive control shows the write lands in the link's target without scar.
 func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 	cases := []struct {
@@ -106,11 +106,11 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 				symlink(t, "lnk/../config", filepath.Join(tr.root, "CLAUDE.md"))
 			},
 			keep: []string{".git/config", "config"}, lands: ".git/config"},
-		{name: "a link into .scarline", target: "claude-code", msg: "CLAUDE.md links into .scarline",
+		{name: "a link into .scarcheck", target: "claude-code", msg: "CLAUDE.md links into .scarcheck",
 			plant: func(t *testing.T, tr *testRepo) {
-				symlink(t, ".scarline/config.toml", filepath.Join(tr.root, "CLAUDE.md"))
+				symlink(t, ".scarcheck/config.toml", filepath.Join(tr.root, "CLAUDE.md"))
 			},
-			keep: []string{".scarline/config.toml"}, lands: ".scarline/config.toml"},
+			keep: []string{".scarcheck/config.toml"}, lands: ".scarcheck/config.toml"},
 		{name: "an absolute link inside the repo", target: "claude-code", msg: "CLAUDE.md cannot be read: is an absolute link; make it relative",
 			plant: func(t *testing.T, tr *testRepo) {
 				tr.write("AGENTS.md", "# agents\n")
@@ -125,7 +125,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 				os.MkdirAll(filepath.Join(filepath.Dir(tr.root), "rules"), 0o755)
 				symlink(t, "../rules", filepath.Join(tr.root, ".clinerules"))
 			},
-			keep: []string{"../rules/scarline.md"}, lands: "../rules/scarline.md"},
+			keep: []string{"../rules/scarcheck.md"}, lands: "../rules/scarcheck.md"},
 		{name: "a file over 1 MB", target: "claude-code", msg: "CLAUDE.md cannot be read: is over 1 MB",
 			plant: func(t *testing.T, tr *testRepo) { tr.write("CLAUDE.md", strings.Repeat("x", 1<<20+1)) },
 			keep:  []string{"CLAUDE.md"}},
@@ -148,7 +148,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 			if c.lands == "" {
 				return
 			}
-			name := map[string]string{"claude-code": "CLAUDE.md", "cline": ".clinerules/scarline.md"}[c.target]
+			name := map[string]string{"claude-code": "CLAUDE.md", "cline": ".clinerules/scarcheck.md"}[c.target]
 			if err := os.WriteFile(filepath.Join(tr.root, name), []byte("pc\n"), 0o644); err != nil {
 				t.Fatalf("positive control: %v", err)
 			}
@@ -212,7 +212,7 @@ func TestCompileWritesOnlyInsideTheRepo(t *testing.T) {
 		if herr != nil || !strings.Contains(out, "AGENTS.md") || !strings.Contains(out, "same file as CLAUDE.md") {
 			t.Fatalf("compile through CLAUDE.md -> AGENTS.md: %+v\n%s", herr, out)
 		}
-		if got := tr.read("AGENTS.md"); !strings.HasPrefix(got, "# agents\n") || strings.Count(got, "scarline:start") != 1 || !strings.Contains(got, "L-001") {
+		if got := tr.read("AGENTS.md"); !strings.HasPrefix(got, "# agents\n") || strings.Count(got, "scarcheck:start") != 1 || !strings.Contains(got, "L-001") {
 			t.Errorf("AGENTS.md:\n%s", got)
 		}
 		if l, err := os.Readlink(filepath.Join(tr.root, "CLAUDE.md")); err != nil || l != "AGENTS.md" {
@@ -252,10 +252,10 @@ func TestCompileWritesInTheFolderItOpened(t *testing.T) {
 	if _, herr := compileIn(r); herr != nil {
 		t.Fatalf("compile: %+v", herr)
 	}
-	if !strings.Contains(fileBytes(filepath.Join(rules+"-old", "scarline.mdc")), "L-001") {
+	if !strings.Contains(fileBytes(filepath.Join(rules+"-old", "scarcheck.mdc")), "L-001") {
 		t.Errorf("the rules file is not in the folder the walk opened (swapped %v): %v", swapped, entriesUnder(t, filepath.Join(tr.root, ".cursor")))
 	}
-	if fileExists(filepath.Join(tr.root, ".git", "hooks", "scarline.mdc")) {
+	if fileExists(filepath.Join(tr.root, ".git", "hooks", "scarcheck.mdc")) {
 		t.Error("compile wrote into .git/hooks")
 	}
 	// Positive control: a write by path now goes through the link.

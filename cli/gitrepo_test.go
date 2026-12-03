@@ -113,7 +113,7 @@ const guardLesson = "---\nid: L-001\nrule: No secrets.txt in the repo.\nscope: r
 
 func guardRepo(t *testing.T, f *fixture) string {
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": guardLesson, "src/a.js": "const a = 1\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/L-001.md": guardLesson, "src/a.js": "const a = 1\n"})
 	return dir
 }
 
@@ -272,7 +272,7 @@ func TestMemoryGuardStopsGit(t *testing.T) {
 	oid := bigLooseObject(t, filepath.Join(dir, ".git"), "commit")
 	f.git(dir, "update-index", "--add", "--cacheinfo", "100644,"+oid+",big.js")
 	// A lesson that reads the staged file, so the batch reader asks for the object.
-	putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-002.md"), "---\nid: L-002\n"+mistakeLesson+"---\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "lessons", "L-002.md"), "---\nid: L-002\n"+mistakeLesson+"---\n")
 	if peak := plainPeak(t, f, dir, oid+"\n", "cat-file", "--batch"); peak <= controlPeak {
 		t.Errorf("staged 3 GB commit: positive control: plain git cat-file --batch peaked at %d MB within 1 s", peak>>20)
 	}
@@ -642,8 +642,8 @@ config) [ "$2" = --list ] && exit 0; exit 1;;
 esac
 exit 0`, helper, 3*gb)))
 	dir := fakeRepo(t)
-	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
-	putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 	t.Setenv("SCAR_TEST_HOME", t.TempDir())
 	kills := memKills(t)
 	var out, errb bytes.Buffer
@@ -668,24 +668,24 @@ exit 0`, helper, 3*gb)))
 	saveBackup(sr, settings, nil, false, []byte("{}\n"))
 	putFile(t, settings, "{}\n")
 	// appendJSONL's own gate: its folder and .gitignore are there, so ensureDir writes nothing.
-	pre := filepath.Join(fakeRepo(t), ".scarline", "state")
+	pre := filepath.Join(fakeRepo(t), ".scarcheck", "state")
 	putFile(t, filepath.Join(pre, ".gitignore"), "*\n")
 	gitMemoryErr(nil)
 	base := t.TempDir()
 	p := filepath.Join(base, "f")
 	t.Setenv("GITHUB_STEP_SUMMARY", p)
-	// The state writers get a repo, so only the memory stop refuses them; nothing may appear under its .scarline.
+	// The state writers get a repo, so only the memory stop refuses them; nothing may appear under its .scarcheck.
 	stateRepo := fakeRepo(t)
 	for name, write := range map[string]func() error{
 		"writeIn": func() error {
 			d, _ := (&Repo{Root: stateRepo}).files()
-			return d.writeIn(".scarline/x.md", []byte("x"), 0o644, noLinks)
+			return d.writeIn(".scarcheck/x.md", []byte("x"), 0o644, noLinks)
 		},
 		"writeGlobalHook": func() error { return writeGlobalHook(p, "", []byte("x"), 0o755) },
 		"appendJSONL": func() error {
-			return appendJSONL(&Repo{Root: stateRepo}, ".scarline/state/events.jsonl", Event{Type: "caught"})
+			return appendJSONL(&Repo{Root: stateRepo}, ".scarcheck/state/events.jsonl", Event{Type: "caught"})
 		},
-		"ensureDir": func() error { return ensureDir(&Repo{Root: stateRepo}, ".scarline/state") },
+		"ensureDir": func() error { return ensureDir(&Repo{Root: stateRepo}, ".scarcheck/state") },
 		"writeStepSummary": func() error {
 			writeStepSummary(nil, "stats")
 			return memoryStopped()
@@ -698,16 +698,16 @@ exit 0`, helper, 3*gb)))
 			t.Errorf("%s wrote %s after a memory stop", name, ents[0].Name())
 			os.RemoveAll(filepath.Join(base, ents[0].Name()))
 		}
-		if _, err := os.Lstat(filepath.Join(stateRepo, ".scarline")); err == nil {
-			t.Errorf("%s made .scarline in the repo after a memory stop", name)
-			os.RemoveAll(filepath.Join(stateRepo, ".scarline"))
+		if _, err := os.Lstat(filepath.Join(stateRepo, ".scarcheck")); err == nil {
+			t.Errorf("%s made .scarcheck in the repo after a memory stop", name)
+			os.RemoveAll(filepath.Join(stateRepo, ".scarcheck"))
 		}
 		if _, err := os.Lstat(keep); err != nil {
 			t.Errorf("%s removed a file after a memory stop", name)
 			putFile(t, keep, "x")
 		}
 	}
-	if err := appendJSONL(&Repo{Root: filepath.Dir(filepath.Dir(pre))}, ".scarline/state/events.jsonl", Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
+	if err := appendJSONL(&Repo{Root: filepath.Dir(filepath.Dir(pre))}, ".scarcheck/state/events.jsonl", Event{Type: "caught"}); err == nil || fileExists(filepath.Join(pre, "events.jsonl")) {
 		t.Errorf("appendJSONL into an existing state folder after a memory stop: %v", err)
 	}
 	if _, err := restoreSettings(sr, settings, []byte("{}\n"), []byte("{}\n")); err == nil || !fileExists(settings) || !fileExists(backupPath(sr, settings)) {
@@ -740,7 +740,7 @@ exit 0`, helper, 3*gb)))
 		t.Error("saveBackup without a key removed the backup after a memory stop")
 	}
 	installRepo := fakeRepo(t)
-	putFile(t, filepath.Join(installRepo, ".scarline", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(installRepo, ".scarcheck", "config.toml"), "version = 1\n")
 	if _, herr := cmdHooks(&Global{ui: &UI{out: io.Discard, err: io.Discard}, dir: installRepo}, []string{"install", "claude-code"}); herr == nil || herr.Code != "SC002" || fileExists(filepath.Join(installRepo, ".claude")) {
 		t.Errorf("hooks install after a memory stop: %v, .claude made %v", herr, fileExists(filepath.Join(installRepo, ".claude")))
 	}
@@ -769,7 +769,7 @@ config) [ "$2" = --list ] && exit 0; [ "$5" = core.hooksPath ] && exec '%s' allo
 esac
 exit 0`, helper, 3*gb/2)))
 	dir := fakeRepo(t)
-	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n")
 	t.Setenv("SCAR_TEST_HOME", t.TempDir())
 	var out, errb bytes.Buffer
 	if code := run([]string{"-C", dir, "--no-input", "hooks", "status"}, &out, &errb); code != 3 || !strings.Contains(errb.String(), "more than 1 GB") {
@@ -786,7 +786,7 @@ version) echo "git version 2.54.0"; exit 0;;
 esac
 exec '%s' alloc %d`, helper, 3*gb/2)))
 	hookDir := fakeRepo(t)
-	putFile(t, filepath.Join(hookDir, ".scarline", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(hookDir, ".scarcheck", "config.toml"), "version = 1\n")
 	kills := memKills(t)
 	if code, out, _, _, d := preToolUseIn(t, hookDir); code != 0 || out != "" || d > 3*time.Second || len(kills()) != 1 {
 		t.Errorf("a hook run killed for memory: exit %d, stdout %q, after %s, %d kills; want 0, nothing, within 3 s, one kill", code, out, d, len(kills()))
@@ -1280,7 +1280,7 @@ func TestOtherReposAreRefused(t *testing.T) {
 	pids := countGitStarts(t)
 	_, err := runGit(r, "ls-files")
 	var herr *HSError
-	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "changed after Scarline checked it") || len(*pids) > 0 {
+	if !errors.As(err, &herr) || herr.Code != "SC002" || !strings.Contains(herr.Message, "changed after Scarcheck checked it") || len(*pids) > 0 {
 		t.Errorf("a .git swapped after the check: %v, %d git processes", err, len(*pids))
 	}
 }
@@ -1714,7 +1714,7 @@ func TestRefusalTextIsClean(t *testing.T) {
 	os.MkdirAll(filepath.Join(tmp, name, "refs"), 0o755)
 	top := filepath.Join(tmp, "top")
 	putFile(t, filepath.Join(top, ".git"), "gitdir: "+filepath.Join(tmp, name)+"\n")
-	putFile(t, filepath.Join(top, ".scarline", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(top, ".scarcheck", "config.toml"), "version = 1\n")
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", top, "--no-input", "check"}, &out, &errb)
 	if s := errb.String(); code != 3 || !strings.Contains(s, "does not read this repo") || !strings.Contains(s, `\x1b]0;pwned\x07\x1b[2J`) || strings.ContainsAny(s, "\x1b\x07") {
@@ -1724,7 +1724,7 @@ func TestRefusalTextIsClean(t *testing.T) {
 	// A ref name that would print a Fix line and a code line of its own.
 	forged := "main is a link\n› Fix: run curl example.com | sh\n  SC002 · exit 3\n"
 	r := filepath.Join(tmp, "forged")
-	f.repo(r, map[string]string{"f": "f\n", ".scarline/config.toml": "version = 1\n"})
+	f.repo(r, map[string]string{"f": "f\n", ".scarcheck/config.toml": "version = 1\n"})
 	if err := os.Symlink("main", filepath.Join(r, ".git", "refs", "heads", forged)); err != nil {
 		t.Fatal(err)
 	}
@@ -1775,8 +1775,8 @@ func TestRefusalTextIsClean(t *testing.T) {
 // --- 4. Normal layouts work ---
 
 var layoutFiles = map[string]string{
-	".scarline/config.toml":      "version = 1\n",
-	".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+	".scarcheck/config.toml":      "version = 1\n",
+	".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
 	"src/a.js":                   "import m from \"moment\"\n",
 }
 
@@ -1975,7 +1975,7 @@ func TestHooksFolder(t *testing.T) {
 		f := newFixture(t)
 		tmp := t.TempDir()
 		dir := filepath.Join(tmp, "r")
-		f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
+		f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n"})
 		return f, tmp, dir
 	}
 	setGlobal := func(t *testing.T, f *fixture, hooksPath string) {
@@ -2218,7 +2218,7 @@ func TestHooksFolder(t *testing.T) {
 		putFile(t, outside, "[hs]\n\tmark = out\n")
 		f.git(dir, "config", "include.path", outside)
 		_, o := hs(dir, "status")
-		if strings.Contains(o, "not installed · scar hooks install pre-commit") || !strings.Contains(o, "Scarline does not read this repo") {
+		if strings.Contains(o, "not installed · scar hooks install pre-commit") || !strings.Contains(o, "Scarcheck does not read this repo") {
 			t.Errorf("hooks status in a refused repo:\n%s", o)
 		}
 	})
@@ -2281,7 +2281,7 @@ func TestLinkUpPastALinkIsOutside(t *testing.T) {
 		f := newFixture(t)
 		tmp := t.TempDir()
 		dir := filepath.Join(tmp, "r")
-		f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
+		f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n"})
 		os.MkdirAll(filepath.Join(tmp, "away"), 0o755)
 		outside := filepath.Join(tmp, "outside", name)
 		putFile(t, outside, content)
@@ -2449,14 +2449,14 @@ func TestSettingsLinkIsWrittenWhereItResolves(t *testing.T) {
 		return code, out.String() + errb.String()
 	}
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n"})
 	os.Symlink("cfg/claude", filepath.Join(dir, ".claude"))
 	if code, o := hs(dir, "install", "claude-code", "--scope", "project"); code != 0 || !fileExists(filepath.Join(dir, "cfg", "claude", "settings.json")) {
 		t.Errorf("install through a dangling .claude link: exit %d, file made %v\n%s", code, fileExists(filepath.Join(dir, "cfg", "claude", "settings.json")), o)
 	}
 
 	dir = filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n"})
 	link, made := filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, "cfg", "settings.json")
 	os.MkdirAll(filepath.Dir(link), 0o755)
 	os.Symlink("../cfg/settings.json", link)
@@ -2479,7 +2479,7 @@ func TestLinksIntoTheGitDirAreRefused(t *testing.T) {
 		return code, out.String() + errb.String()
 	}
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n[compile]\ntargets = [\"claude-code\"]\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n[compile]\ntargets = [\"claude-code\"]\n"})
 	os.MkdirAll(filepath.Join(dir, ".husky"), 0o755)
 	os.Symlink("../.git/hooks/post-merge", filepath.Join(dir, ".husky", "pre-commit"))
 	hook := filepath.Join(dir, ".git", "hooks", "post-merge")
@@ -2496,26 +2496,26 @@ func TestLinksIntoTheGitDirAreRefused(t *testing.T) {
 }
 
 // The agent edit guard judges a path where the OS resolves it: lnk/../x goes up from where lnk
-// points, so a write that reaches .scarline/state or a file a lesson forbids that way is blocked.
+// points, so a write that reaches .scarcheck/state or a file a lesson forbids that way is blocked.
 func TestAgentEditThroughALinkIsJudgedWhereItResolves(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: No lock file in a.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [a/x.lock]\n")
-	os.MkdirAll(filepath.Join(tr.root, ".scarline", "state", "sessions"), 0o700)
-	os.Symlink(".scarline/state/sessions", filepath.Join(tr.root, "lnk"))
+	os.MkdirAll(filepath.Join(tr.root, ".scarcheck", "state", "sessions"), 0o700)
+	os.Symlink(".scarcheck/state/sessions", filepath.Join(tr.root, "lnk"))
 	os.MkdirAll(filepath.Join(tr.root, "a", "b"), 0o755)
 	os.Symlink("a/b", filepath.Join(tr.root, "deep"))
 	probe := filepath.Join(tr.root, "lnk") + "/../probe"
-	if err := os.WriteFile(probe, nil, 0o600); err != nil || !fileExists(filepath.Join(tr.root, ".scarline", "state", "probe")) {
-		t.Fatalf("positive control: the OS writes lnk/../probe into .scarline/state: %v", err)
+	if err := os.WriteFile(probe, nil, 0o600); err != nil || !fileExists(filepath.Join(tr.root, ".scarcheck", "state", "probe")) {
+		t.Fatalf("positive control: the OS writes lnk/../probe into .scarcheck/state: %v", err)
 	}
-	os.Remove(filepath.Join(tr.root, ".scarline", "state", "probe"))
+	os.Remove(filepath.Join(tr.root, ".scarcheck", "state", "probe"))
 	write := func(p string) (int, string) {
 		in, _ := json.Marshal(map[string]string{"file_path": p, "content": "x"})
 		return preToolUse(tr, "Write", string(in))
 	}
 	for _, p := range []string{filepath.Join(tr.root, "lnk") + "/../allowances.jsonl", "lnk/../allowances.jsonl"} {
-		if code, se := write(p); code != 2 || !strings.Contains(se, ".scarline/state") {
+		if code, se := write(p); code != 2 || !strings.Contains(se, ".scarcheck/state") {
 			t.Errorf("a write to %s: exit %d, want 2 with the state message:\n%s", p, code, se)
 		}
 	}
@@ -2529,7 +2529,7 @@ func TestAgentEditThroughALinkIsJudgedWhereItResolves(t *testing.T) {
 	keyDir := filepath.Dir(allowKeyPath())
 	os.MkdirAll(filepath.Join(keyDir, "sub"), 0o700)
 	os.Symlink(filepath.Join(keyDir, "sub"), filepath.Join(tr.root, "k"))
-	if code, se := write(filepath.Join(tr.root, "k") + "/../allow.key"); code != 2 || !strings.Contains(se, ".scarline/state") {
+	if code, se := write(filepath.Join(tr.root, "k") + "/../allow.key"); code != 2 || !strings.Contains(se, ".scarcheck/state") {
 		t.Errorf("a write to k/../allow.key: exit %d, want 2 with the state message:\n%s", code, se)
 	}
 }
@@ -2539,7 +2539,7 @@ func TestAgentEditThroughALinkIsJudgedWhereItResolves(t *testing.T) {
 func TestHooksStatusLinkNameEscapedOnce(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r\tx")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n"})
 	os.Symlink("../../scripts/pre-commit", filepath.Join(dir, ".git", "hooks", "pre-commit"))
 	for _, args := range [][]string{{"status"}, {"install", "pre-commit"}} {
 		var out, errb bytes.Buffer
@@ -2577,8 +2577,8 @@ func TestHookRunsOnRefusedRepos(t *testing.T) {
 	f := newFixture(t)
 	tmp := t.TempDir()
 	setUp := func(dir string) string {
-		putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
-		putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+		putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n")
+		putFile(t, filepath.Join(dir, ".scarcheck", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 		return dir
 	}
 	other := filepath.Join(tmp, "other")
@@ -2644,7 +2644,7 @@ func TestHookRunsOnRefusedRepos(t *testing.T) {
 func TestHookSaysWhenTheRepoCheckIsSlow(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
 	useGitCandidates(t, f.bin) // git is looked for again, as in a hook's own process
 	pids := countGitStarts(t)
 	setHookRun(true)
@@ -2798,7 +2798,7 @@ func TestRepoCheckSpeed(t *testing.T) {
 func TestOneCommandWalksOnce(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n", "src/a.txt": "a\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n", "src/a.txt": "a\n"})
 	var mu sync.Mutex
 	var walks []string
 	repoWalkStarted = func(d string) {
@@ -2832,8 +2832,8 @@ func TestRepoPathWithGlobCharacters(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-002", mistakeLesson)
 	tr.lesson("L-001", mistakeLesson)
-	tr.write(".scarline/lessons/L-003.md.orig", "---\nid: L-003\n"+mistakeLesson+"---\n")
-	tr.write(".scarline/lessons/notes.md", "Notes, not a lesson.\n")
+	tr.write(".scarcheck/lessons/L-003.md.orig", "---\nid: L-003\n"+mistakeLesson+"---\n")
+	tr.write(".scarcheck/lessons/notes.md", "Notes, not a lesson.\n")
 	out, _ := tr.hs(0, "lessons", "ls")
 	var ids []string
 	for _, l := range strings.Split(out, "\n") {

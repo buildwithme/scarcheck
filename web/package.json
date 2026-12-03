@@ -1,9 +1,9 @@
 {
-  "name": "scarline-web",
+  "name": "scarcheck-web",
   "private": true,
   "type": "module",
   "version": "1.0.0",
-  "description": "Scarline marketing site and docs (Astro static, GitHub Pages).",
+  "description": "Scarcheck marketing site and docs (Astro static, GitHub Pages).",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=22.23.4"
@@ -18,7 +18,7 @@
     "test": "node --test packages/*/test/*.test.mjs src/scripts/test/*.test.mjs scripts/test/*.test.mjs",
     "check:links": "node scripts/check-links.mjs dist",
     "audit": "node scripts/audit.mjs",
-    "audit:local": "node scripts/audit.mjs http://localhost:4321/scarline/ --no-lighthouse",
+    "audit:local": "node scripts/audit.mjs http://localhost:4321/ --no-lighthouse",
     "lhci": "npx --yes @lhci/cli@0.15.1 autorun"
   },
   "dependencies": {

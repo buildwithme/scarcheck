@@ -30,7 +30,7 @@ func wsTemp(t *testing.T) string {
 
 // setUp is a set-up home's files, a config and the moment lesson L-001, plus extra.
 func setUp(extra map[string]string) map[string]string {
-	m := map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"}
+	m := map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"}
 	for k, v := range extra {
 		m[k] = v
 	}
@@ -118,8 +118,8 @@ func TestWorkspaceHomeOfAPath(t *testing.T) {
 	if fi, _ := os.Lstat(wt); h.treeID != idOfInfo(fi) {
 		t.Error("the work tree's identity is not the worktree's")
 	}
-	if h := mustHome(t, filepath.Join(m, ".scarline", "state", "y")); !slices.Equal(h.noted, []string{m}) {
-		t.Errorf("a path under .scarline/state: noted %v, want [%s]", h.noted, m)
+	if h := mustHome(t, filepath.Join(m, ".scarcheck", "state", "y")); !slices.Equal(h.noted, []string{m}) {
+		t.Errorf("a path under .scarcheck/state: noted %v, want [%s]", h.noted, m)
 	}
 	if len(*pids) != 0 {
 		t.Errorf("step 1 started %d git processes", len(*pids))
@@ -128,9 +128,9 @@ func TestWorkspaceHomeOfAPath(t *testing.T) {
 	// A refused candidate below the work tree stops the lookup and names it.
 	putFile(t, filepath.Join(tmp, "elsewhere", "config.toml"), "version = 1\n")
 	os.MkdirAll(filepath.Join(m, "src", "sub"), 0o755)
-	symlink(t, filepath.Join(tmp, "elsewhere"), filepath.Join(m, "src", "sub", ".scarline"))
-	if _, err := findHome(filepath.Join(m, "src", "sub", "b.js")); err == nil || !strings.Contains(err.Error(), filepath.Join(m, "src", "sub", ".scarline")) {
-		t.Errorf("a .scarline link below the top: %v, want the refusal naming it", err)
+	symlink(t, filepath.Join(tmp, "elsewhere"), filepath.Join(m, "src", "sub", ".scarcheck"))
+	if _, err := findHome(filepath.Join(m, "src", "sub", "b.js")); err == nil || !strings.Contains(err.Error(), filepath.Join(m, "src", "sub", ".scarcheck")) {
+		t.Errorf("a .scarcheck link below the top: %v, want the refusal naming it", err)
 	}
 }
 
@@ -154,14 +154,14 @@ func TestWorkspaceSetsBare(t *testing.T) {
 	}
 }
 
-// Check 2: a worktree's own .scarline, untracked, staged or committed on its branch, never
+// Check 2: a worktree's own .scarcheck, untracked, staged or committed on its branch, never
 // replaces its main checkout's at openRepo, and a typed command warns once; a worktree whose main
 // checkout has no home uses its own committed one.
 func TestWorkspaceWorktreeKeepsMainHome(t *testing.T) {
 	f := newFixture(t)
 	tmp := wsTemp(t)
 	m := filepath.Join(tmp, "main")
-	f.repo(m, setUp(map[string]string{".scarline/config.toml": "version = 1\nrepo = \"main\"\n", "src/a.js": "a\n"}))
+	f.repo(m, setUp(map[string]string{".scarcheck/config.toml": "version = 1\nrepo = \"main\"\n", "src/a.js": "a\n"}))
 	wt := filepath.Join(tmp, "wt")
 	f.git(m, "worktree", "add", "-q", wt)
 	var warns []string
@@ -181,25 +181,25 @@ func TestWorkspaceWorktreeKeepsMainHome(t *testing.T) {
 			t.Errorf("%s: lessons %v, want the main checkout's [L-001]", what, ids)
 		}
 	}
-	putFile(t, filepath.Join(wt, ".scarline", "config.toml"), "version = 1\nrepo = \"wt\"\n")
-	putFile(t, filepath.Join(wt, ".scarline", "lessons", "L-002.md"), "---\nid: L-002\n"+mistakeLesson+"---\n")
+	putFile(t, filepath.Join(wt, ".scarcheck", "config.toml"), "version = 1\nrepo = \"wt\"\n")
+	putFile(t, filepath.Join(wt, ".scarcheck", "lessons", "L-002.md"), "---\nid: L-002\n"+mistakeLesson+"---\n")
 	check("an untracked change")
 	f.git(wt, "add", "-A")
 	check("a staged change")
 	f.git(wt, "commit", "-qm", "own lessons")
 	check("a commit on the worktree's branch")
-	want := wt + "/.scarline is not used: this worktree uses " + m + "/.scarline"
+	want := wt + "/.scarcheck is not used: this worktree uses " + m + "/.scarcheck"
 	if len(warns) != 1 || warns[0] != want {
 		t.Errorf("warnings %q, want once %q", warns, want)
 	}
 
-	// Under .claude/worktrees, with no .scarline of its own (the main checkout's is not committed): no warning.
+	// Under .claude/worktrees, with no .scarcheck of its own (the main checkout's is not committed): no warning.
 	local := filepath.Join(tmp, "local")
 	f.repo(local, map[string]string{"src/a.js": "a\n"})
 	for name, s := range setUp(nil) {
 		putFile(t, filepath.Join(local, name), s)
 	}
-	putFile(t, filepath.Join(local, ".git", "info", "exclude"), ".scarline/\n.claude/\n")
+	putFile(t, filepath.Join(local, ".git", "info", "exclude"), ".scarcheck/\n.claude/\n")
 	f.git(local, "worktree", "add", "-q", ".claude/worktrees/in")
 	in := filepath.Join(local, ".claude", "worktrees", "in")
 	warns = nil
@@ -211,7 +211,7 @@ func TestWorkspaceWorktreeKeepsMainHome(t *testing.T) {
 		t.Errorf("lessons %v and warnings %q, want [L-001] and none", ids, warns)
 	}
 
-	// A worktree whose main checkout has no home uses its own committed .scarline.
+	// A worktree whose main checkout has no home uses its own committed .scarcheck.
 	n := filepath.Join(tmp, "n")
 	f.repo(n, map[string]string{"src/a.js": "a\n"})
 	f.git(n, "checkout", "-q", "-b", "b")
@@ -219,7 +219,7 @@ func TestWorkspaceWorktreeKeepsMainHome(t *testing.T) {
 		putFile(t, filepath.Join(n, name), s)
 	}
 	f.git(n, "add", "-A")
-	f.git(n, "commit", "-qm", "scarline on b")
+	f.git(n, "commit", "-qm", "scarcheck on b")
 	f.git(n, "checkout", "-q", "main")
 	wtN := filepath.Join(tmp, "wt-n")
 	f.git(n, "worktree", "add", "-q", wtN, "b")
@@ -234,14 +234,14 @@ func TestWorkspaceWorktreeKeepsMainHome(t *testing.T) {
 
 // Check 3: the main checkout swapped for another set-up checkout between step 2 and the open of
 // the home handle is SC002, and none of the other checkout's lessons runs; a main checkout or
-// .scarline owned by another uid is SC002.
+// .scarcheck owned by another uid is SC002.
 func TestWorkspaceBorrowedHomeRefused(t *testing.T) {
 	f := newFixture(t)
 	setUpPair := func(t *testing.T) (m, x, wt string) {
 		tmp := wsTemp(t)
 		m, x, wt = filepath.Join(tmp, "main"), filepath.Join(tmp, "other"), filepath.Join(tmp, "wt")
 		f.repo(m, setUp(map[string]string{"src/a.js": "a\n"}))
-		f.repo(x, setUp(map[string]string{".scarline/lessons/L-009.md": "---\nid: L-009\nrule: No a.js.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [src/a.js]\n---\n"}))
+		f.repo(x, setUp(map[string]string{".scarcheck/lessons/L-009.md": "---\nid: L-009\nrule: No a.js.\nscope: repo\nstatus: verified\nchecks:\n  - file-absent: [src/a.js]\n---\n"}))
 		f.git(m, "worktree", "add", "-q", wt)
 		return m, x, wt
 	}
@@ -281,7 +281,7 @@ func TestWorkspaceBorrowedHomeRefused(t *testing.T) {
 			t.Fatalf("an unswapped worktree: %+v %v", r, herr)
 		}
 	})
-	for _, which := range []string{"", ".scarline"} {
+	for _, which := range []string{"", ".scarcheck"} {
 		t.Run("another uid owns main/"+which, func(t *testing.T) {
 			m, _, wt := setUpPair(t)
 			target, _ := os.Stat(filepath.Join(m, which))
@@ -357,7 +357,7 @@ func TestWorkspacePlantedGit(t *testing.T) {
 		t.Errorf("a nested repo: tree %q way %d, want its own tree with the outer candidate", h.tree, h.way)
 	}
 	_, herr := openRepo(nested)
-	wantHS(t, "a real nested repo", herr, "SC003", "This repo is not set up for Scarline")
+	wantHS(t, "a real nested repo", herr, "SC003", "This repo is not set up for Scarcheck")
 	if herr != nil && !strings.Contains(herr.Why, nested) {
 		t.Errorf("SC003 names %q, want the nested repo", herr.Why)
 	}
@@ -370,13 +370,13 @@ func TestWorkspaceAgentAllow(t *testing.T) {
 	tmp := wsTemp(t)
 	allow := "version = 1\n[guards]\nagent_allow = true\n"
 	m := filepath.Join(tmp, "main")
-	f.repo(m, setUp(map[string]string{".scarline/config.toml": allow}))
+	f.repo(m, setUp(map[string]string{".scarcheck/config.toml": allow}))
 	wt := filepath.Join(tmp, "wt")
 	f.git(m, "worktree", "add", "-q", wt)
 	local := filepath.Join(tmp, "local")
 	f.repo(local, map[string]string{"a.txt": "a\n"})
-	putFile(t, filepath.Join(local, ".git", "info", "exclude"), ".scarline/\n")
-	for name, s := range setUp(map[string]string{".scarline/config.toml": allow}) {
+	putFile(t, filepath.Join(local, ".git", "info", "exclude"), ".scarcheck/\n")
+	for name, s := range setUp(map[string]string{".scarcheck/config.toml": allow}) {
 		putFile(t, filepath.Join(local, name), s)
 	}
 	for _, c := range []struct {
@@ -405,7 +405,7 @@ func TestWorkspaceScan(t *testing.T) {
 	ws := filepath.Join(tmp, "ws")
 	f.repo(ws, map[string]string{"README.md": "ws\n"})
 	at := func(p string) string { return filepath.Join(ws, p) }
-	for _, p := range []string{"a", "a/inner", "x/b", "x/y/c", "x/y/z/d", "node_modules/m", "dev/e", ".scarline/s"} {
+	for _, p := range []string{"a", "a/inner", "x/b", "x/y/c", "x/y/z/d", "node_modules/m", "dev/e", ".scarcheck/s"} {
 		f.repo(at(p), setUp(nil))
 	}
 	f.repo(at("plain"), map[string]string{"p.txt": "p\n"})
@@ -456,7 +456,7 @@ func TestWorkspaceScan(t *testing.T) {
 	os.Rename(at("x/b"), at("x/b.old"))
 	symlink(t, outside, at("x/b"))
 	_, herr := openScanned(found[2])
-	wantHS(t, "a folder swapped for a link after the scan", herr, "SC002", at("x/b")+" changed after Scarline found it")
+	wantHS(t, "a folder swapped for a link after the scan", herr, "SC002", at("x/b")+" changed after Scarcheck found it")
 	os.Remove(at("x/b"))
 	os.Rename(at("x/b.old"), at("x/b"))
 
@@ -585,7 +585,7 @@ func TestWorkspaceRootFix(t *testing.T) {
 // Section 9: createIn makes a file and never replaces one.
 func TestWorkspaceCreateIn(t *testing.T) {
 	root, d := layerRepo(t)
-	lessons := filepath.Join(root, ".scarline", "lessons")
+	lessons := filepath.Join(root, ".scarcheck", "lessons")
 	tmpLeft := func() []string {
 		var left []string
 		ents, _ := os.ReadDir(lessons)
@@ -596,29 +596,29 @@ func TestWorkspaceCreateIn(t *testing.T) {
 		}
 		return left
 	}
-	if err := d.createIn(".scarline/lessons/L-001.md", []byte("one\n"), 0o644); err != nil {
+	if err := d.createIn(".scarcheck/lessons/L-001.md", []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(filepath.Join(lessons, "L-001.md")); err != nil || fi.Mode().Perm() != 0o644&^umask || fileBytes(filepath.Join(lessons, "L-001.md")) != "one\n" {
 		t.Errorf("the created file: %v %v", fi, err)
 	}
-	err := d.createIn(".scarline/lessons/L-001.md", []byte("two\n"), 0o644)
+	err := d.createIn(".scarcheck/lessons/L-001.md", []byte("two\n"), 0o644)
 	if !errors.Is(err, fs.ErrExist) || fileBytes(filepath.Join(lessons, "L-001.md")) != "one\n" {
 		t.Errorf("a create over a name that exists: %v, the file %q", err, fileBytes(filepath.Join(lessons, "L-001.md")))
 	}
 	// A name made between the walk and the link: linkat's EEXIST, the other file kept.
 	repoFileSeam = func(rel string) { os.WriteFile(filepath.Join(lessons, "L-002.md"), []byte("theirs\n"), 0o644) }
-	err = d.createIn(".scarline/lessons/L-002.md", []byte("mine\n"), 0o644)
+	err = d.createIn(".scarcheck/lessons/L-002.md", []byte("mine\n"), 0o644)
 	repoFileSeam = nil
 	if !errors.Is(err, fs.ErrExist) || fileBytes(filepath.Join(lessons, "L-002.md")) != "theirs\n" {
 		t.Errorf("a name made meanwhile: %v, the file %q", err, fileBytes(filepath.Join(lessons, "L-002.md")))
 	}
 	symlink(t, "L-001.md", filepath.Join(lessons, "L-003.md"))
-	wantRefused(t, "a link at the name", d.createIn(".scarline/lessons/L-003.md", []byte("x\n"), 0o644), reasonHSLink)
+	wantRefused(t, "a link at the name", d.createIn(".scarcheck/lessons/L-003.md", []byte("x\n"), 0o644), reasonHSLink)
 	// A disk that refuses hard links: SC015, nothing made.
 	repoLinkSeam = func(string) error { return syscall.EPERM }
 	t.Cleanup(func() { repoLinkSeam = nil })
-	err = d.createIn(".scarline/lessons/L-004.md", []byte("x\n"), 0o644)
+	err = d.createIn(".scarcheck/lessons/L-004.md", []byte("x\n"), 0o644)
 	var herr *HSError
 	if !errors.As(err, &herr) || herr.Code != "SC015" || herr.Message != "This disk cannot create a lesson file without replacing one" || fileExists(filepath.Join(lessons, "L-004.md")) {
 		t.Errorf("a disk that refuses linkat: %v", err)
@@ -680,9 +680,9 @@ func TestWorkspaceAppendAndListHome(t *testing.T) {
 func TestWorkspaceLessonCount(t *testing.T) {
 	tmp := wsTemp(t)
 	for _, n := range []string{"L-001.md", "L-002.md", "L-010.md", "notes.md", "L-003.txt"} {
-		putFile(t, filepath.Join(tmp, "r", ".scarline", "lessons", n), "x\n")
+		putFile(t, filepath.Join(tmp, "r", ".scarcheck", "lessons", n), "x\n")
 	}
-	os.MkdirAll(filepath.Join(tmp, "empty", ".scarline"), 0o755)
+	os.MkdirAll(filepath.Join(tmp, "empty", ".scarcheck"), 0o755)
 	for _, c := range []struct {
 		h    pathHome
 		want int
@@ -692,9 +692,9 @@ func TestWorkspaceLessonCount(t *testing.T) {
 		}
 	}
 	os.MkdirAll(filepath.Join(tmp, "linked"), 0o755)
-	symlink(t, filepath.Join(tmp, "r", ".scarline"), filepath.Join(tmp, "linked", ".scarline"))
+	symlink(t, filepath.Join(tmp, "r", ".scarcheck"), filepath.Join(tmp, "linked", ".scarcheck"))
 	if n, err := lessonCount(pathHome{home: filepath.Join(tmp, "linked")}); err == nil {
-		t.Errorf("a .scarline link: %d lessons counted, want it refused", n)
+		t.Errorf("a .scarcheck link: %d lessons counted, want it refused", n)
 	}
 }
 

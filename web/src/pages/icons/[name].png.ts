@@ -1,7 +1,7 @@
 import type { APIRoute, GetStaticPaths } from 'astro';
 import { palette } from '../../lib/color';
 import { png, h, logoImg } from '../../lib/render';
-// PERF-016 / RSP-012: PWA and touch icons from the Scarline mark. Maskable keeps the mark in the safe zone.
+// PERF-016 / RSP-012: PWA and touch icons from the Scarcheck mark. Maskable keeps the mark in the safe zone.
 const sizes: Record<string, { s: number; pad: number; rx: number }> = {
   'icon-192': { s: 192, pad: 0, rx: 8 }, 'icon-512': { s: 512, pad: 0, rx: 8 },
   'maskable-512': { s: 512, pad: 0.16, rx: 0 }, 'apple-touch-icon': { s: 180, pad: 0, rx: 0 },

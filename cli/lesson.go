@@ -221,7 +221,7 @@ func (l *Lesson) Marshal() []byte {
 }
 
 // saveLesson writes l at its path below the repo, through the file layer with noLinks, when
-// .scarline/lessons has room for it.
+// .scarcheck/lessons has room for it.
 func (r *Repo) saveLesson(l *Lesson) error {
 	if l.Path == "" {
 		l.Path = r.dir("lessons", l.ID+".md")
@@ -246,8 +246,8 @@ const (
 // lessonCapErr is the SC020 of a lesson cap, the reader's or a writer's.
 func lessonCapErr(msg string) *HSError {
 	return &HSError{Code: "SC020", Exit: 1, Message: msg,
-		Why: "Scarline reads at most 1000 lesson files and 8 MB of lessons, so a repo cannot slow every hook or turn lessons off in secret. Past either, it reads none.",
-		Fix: []string{"Delete lesson files you no longer need from .scarline/lessons (archived lessons count too), then run this again"}}
+		Why: "Scarcheck reads at most 1000 lesson files and 8 MB of lessons, so a repo cannot slow every hook or turn lessons off in secret. Past either, it reads none.",
+		Fix: []string{"Delete lesson files you no longer need from .scarcheck/lessons (archived lessons count too), then run this again"}}
 }
 
 // entrySize is the size of e as the listing shows it.
@@ -267,7 +267,7 @@ func lessonBytes(ents []fs.DirEntry) int64 {
 	return n
 }
 
-// lessonRoom checks .scarline/lessons has room for files, by name the bytes each would hold: a
+// lessonRoom checks .scarcheck/lessons has room for files, by name the bytes each would hold: a
 // name it does not have is one more lesson, one it has is replaced, so a save that replaces a
 // lesson file checks only the 8 MB. It reads no lesson file.
 func (r *Repo) lessonRoom(files map[string]int) error {
@@ -288,10 +288,10 @@ func (r *Repo) lessonRoom(files map[string]int) error {
 		size += int64(b) - old
 	}
 	if n > len(ents) && n > maxLessons {
-		return lessonCapErr("No room for another lesson: .scarline/lessons holds 1000 lessons")
+		return lessonCapErr("No room for another lesson: .scarcheck/lessons holds 1000 lessons")
 	}
 	if size > maxLessonBytes {
-		return lessonCapErr("No room for this lesson: .scarline/lessons would pass 8 MB")
+		return lessonCapErr("No room for this lesson: .scarcheck/lessons would pass 8 MB")
 	}
 	return nil
 }
@@ -322,8 +322,8 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	if err != nil {
 		return nil, err
 	}
-	tooMany := lessonCapErr(".scarline/lessons cannot be read: it holds more than 1000 lessons")
-	tooBig := lessonCapErr(".scarline/lessons cannot be read: it holds more than 8 MB of lessons")
+	tooMany := lessonCapErr(".scarcheck/lessons cannot be read: it holds more than 1000 lessons")
+	tooBig := lessonCapErr(".scarcheck/lessons cannot be read: it holds more than 8 MB of lessons")
 	switch {
 	case len(files) > maxLessons:
 		return nil, tooMany
@@ -360,16 +360,16 @@ func (r *Repo) loadLessons() ([]*Lesson, error) {
 	return out, nil
 }
 
-// lessonFiles lists .scarline/lessons/L-*.md, sorted by name, with noLinks, each entry as the
+// lessonFiles lists .scarcheck/lessons/L-*.md, sorted by name, with noLinks, each entry as the
 // listing shows it. It matches the names itself: filepath.Glob would read the repo path as a
 // pattern, so a path with * ? [ or \ finds nothing. A missing folder holds no lessons; any other
-// listing error is returned, so a file at .scarline/lessons cannot turn every check off.
+// listing error is returned, so a file at .scarcheck/lessons cannot turn every check off.
 func (r *Repo) lessonFiles() ([]fs.DirEntry, error) {
 	d, err := r.homeFiles()
 	if err != nil {
 		return nil, err
 	}
-	ents, err := d.listIn(".scarline/lessons", noLinks)
+	ents, err := d.listIn(".scarcheck/lessons", noLinks)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}

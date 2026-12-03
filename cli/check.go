@@ -131,31 +131,32 @@ type part struct {
 var allowRe = regexp.MustCompile(`scar:allow\s+(L-\d+)\b[ \t]*([^\n]*)`)
 
 // managedFiles hold lesson text, so content checks skip them (they would match their own rules).
-var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".cursor/rules/scarline.mdc": true,
-	".clinerules/scarline.md": true, ".clinerules": true, ".github/copilot-instructions.md": true}
+var managedFiles = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".cursor/rules/scarcheck.mdc": true,
+	".clinerules/scarcheck.md": true, ".clinerules": true,
+	".cursor/rules/scarline.mdc": true, ".clinerules/scarline.md": true, ".github/copilot-instructions.md": true}
 
-func skipPath(p string) bool { return strings.HasPrefix(p, ".scarline/") }
+func skipPath(p string) bool { return strings.HasPrefix(p, ".scarcheck/") }
 
-// ownFile: one of Scarline's own files, which no check reads or counts: a managed file, or in
-// .scarline its ignore file, its config, a lesson file, and what state and cache hold.
+// ownFile: one of Scarcheck's own files, which no check reads or counts: a managed file, or in
+// .scarcheck its ignore file, its config, a lesson file, and what state and cache hold.
 func ownFile(p string) bool {
-	switch rest, hs := strings.CutPrefix(p, ".scarline/"); {
+	switch rest, hs := strings.CutPrefix(p, ".scarcheck/"); {
 	case !hs:
 		return managedFiles[p]
 	case rest == ".gitignore", rest == "config.toml", rest == "config.local.toml", rest == "lessons/.gitkeep",
 		strings.HasPrefix(rest, "state/"), strings.HasPrefix(rest, "cache/"):
 		return true
 	}
-	lesson, _ := path.Match(".scarline/lessons/L-*.md", p)
+	lesson, _ := path.Match(".scarcheck/lessons/L-*.md", p)
 	return lesson
 }
 
 // The reasons a grep check counts a file that its paths name and that it does not read, besides
-// the file layer's reasonHS (a link into .scarline). A check with no paths skips the three
+// the file layer's reasonHS (a link into .scarcheck). A check with no paths skips the three
 // without a count.
 const (
 	reasonBinary = "is a binary file"
-	reasonInHS   = "is in .scarline"
+	reasonInHS   = "is in .scarcheck"
 )
 
 // run queues every code check of a lesson as the run's next parts; finish runs them.
@@ -257,14 +258,14 @@ var errReadCap = errors.New("over the read cap")
 // readCapErr is SC002 for a run stopped at the read cap; no finding is shown.
 func readCapErr() *HSError {
 	n := sizeText(int(checkReadCap))
-	return &HSError{Code: "SC002", Exit: 3, Message: "Scarline stopped this check: it would read more than " + n,
-		Why: "Scarline reads at most " + n + " of files in one check, so a repo cannot make it read without end.",
+	return &HSError{Code: "SC002", Exit: 3, Message: "Scarcheck stopped this check: it would read more than " + n,
+		Why: "Scarcheck reads at most " + n + " of files in one check, so a repo cannot make it read without end.",
 		Fix: []string{"Check fewer files: name them (scar check <paths>) or use --base <ref>"}}
 }
 
 // notShownLine follows the findings in text output when n of them were past a cap.
 func notShownLine(n int) string {
-	return fmt.Sprintf("%d more repeats not shown: Scarline keeps at most %d repeats and %s of their lines per check", n, checkKeepCap, sizeText(checkTextCap))
+	return fmt.Sprintf("%d more repeats not shown: Scarcheck keeps at most %d repeats and %s of their lines per check", n, checkKeepCap, sizeText(checkTextCap))
 }
 
 // skipReason is why a check skips a file it could not read, and false for an error that fails the run.
@@ -476,8 +477,8 @@ func (cr *checkRun) pass() *HSError {
 }
 
 // needs appends to need the grep parts that read f, by index: in the part's paths if it has any,
-// and with no error yet. No part reads one of Scarline's own files, and another file in
-// .scarline is needed only by the parts whose paths name it, which count it unread.
+// and with no error yet. No part reads one of Scarcheck's own files, and another file in
+// .scarcheck is needed only by the parts whose paths name it, which count it unread.
 func (cr *checkRun) needs(f string, need []int) []int {
 	if ownFile(f) {
 		return need
@@ -673,7 +674,7 @@ func (cr *checkRun) sawBinary(f string) {
 }
 
 // fail gives part p path f's read error: nothing for a deleted file or a folder (a submodule, a
-// nested repo), or for a link into .scarline unless p's paths name it; a counted skip for that
+// nested repo), or for a link into .scarcheck unless p's paths name it; a counted skip for that
 // link, for one the layer refused or over the per-file cap; and else the error that fails the run.
 // listed says an earlier part has f in its skips, which counts f for the run (checkRun.skip takes
 // the first in part order); it returns whether a part has it now.
@@ -1284,7 +1285,7 @@ func commandEnv(environ []string, f *fill) []string {
 
 // skipUnsetFlag is scar check --staged --skip-unset (section 7 of docs/specs/workspace.md): a repo
 // with no home skips its checks with one line instead of SC003, so a pre-commit hook in a hooks
-// folder many repos share never blocks a repo with no Scarline.
+// folder many repos share never blocks a repo with no Scarcheck.
 const skipUnsetFlag = "skip-unset"
 
 func cmdCheck(g *Global, args []string) (any, *HSError) {
@@ -1324,7 +1325,7 @@ func cmdCheck(g *Global, args []string) (any, *HSError) {
 			if h, err := findHome(g.dir); err == nil && h.tree != "" {
 				where = h.tree
 			}
-			fmt.Fprintln(g.ui.err, g.ui.net("scarline: "+visible(tilde(where))+" is not set up, lesson checks skipped", false))
+			fmt.Fprintln(g.ui.err, g.ui.net("scarcheck: "+visible(tilde(where))+" is not set up, lesson checks skipped", false))
 			return nil, nil
 		}
 		return nil, herr
@@ -1609,7 +1610,7 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		if _, herr := resolveCommit(r.Root, ref); herr != nil {
 			herr.Message = "Cannot find " + visible(ref) + " in this clone"
 			if s, _ := git(r.Root, "rev-parse", "--is-shallow-repository"); s == "true" {
-				herr.Why = "The checkout is shallow, so Scarline cannot work out\nwhich files this change touched."
+				herr.Why = "The checkout is shallow, so Scarcheck cannot work out\nwhich files this change touched."
 				herr.Fix = []string{"Set fetch-depth: 0 on actions/checkout, or run scar check --ci --all"}
 			}
 			return nil, herr
@@ -1751,7 +1752,7 @@ func checkRepo(g *Global, r *Repo, f *flags, format string, ci bool, pos []strin
 		c := cr.cantRun[0]
 		e := &HSError{Code: "SC015", Exit: 1, Message: c.Lesson + " could not run its " + c.Check + " check",
 			Why: visibleSource(strings.TrimPrefix(c.Reason, errCantRun.Error()+": ")),
-			Fix: []string{"Install the tool or raise check.timeout_ms in .scarline/config.toml"}}
+			Fix: []string{"Install the tool or raise check.timeout_ms in .scarcheck/config.toml"}}
 		if ci && !f.has("allow-skip") {
 			e.Why += "\nIn CI a check that cannot run counts as a failure."
 			e.Fix = append(e.Fix, "or allow skips: --allow-skip")
@@ -1864,7 +1865,7 @@ func writeStepSummary(fs []Finding, stats string, notes ...string) {
 		return
 	}
 	var b strings.Builder
-	b.WriteString("### Scarline\n\n")
+	b.WriteString("### Scarcheck\n\n")
 	if len(fs) == 0 {
 		b.WriteString("No repeats · " + stats + "\n")
 	} else {
@@ -1886,7 +1887,7 @@ func writeStepSummary(fs []Finding, stats string, notes ...string) {
 // skipCauses name a skip's reason in the skip line; any other reason drops its leading "is ".
 var skipCauses = map[string]string{reasonNotRegular: "not a regular file", reasonAbsLink: "an absolute link",
 	reasonLeaves: "a link out of the repo", reasonBadLink: "a link scar cannot read", reasonGit: "into the repo's git folder",
-	reasonHS: "a link into .scarline", reasonTooMany: "too many parts or links"}
+	reasonHS: "a link into .scarcheck", reasonTooMany: "too many parts or links"}
 
 // pathSkips are the reasons a check counts a file only because a lesson's paths name it.
 var pathSkips = []string{reasonBinary, reasonInHS, reasonHS}
@@ -1932,14 +1933,14 @@ func skipLine(skips []skippedFile) string {
 
 // warnSkippedFile is scar learn's and scar lessons verify's line for a file a replay's check did not read.
 func warnSkippedFile(u *UI, s skippedFile) {
-	why := "Scarline reads only regular files inside the repo, links followed inside it; this one was skipped."
+	why := "Scarcheck reads only regular files inside the repo, links followed inside it; this one was skipped."
 	switch {
 	case strings.HasPrefix(s.Reason, "is over "):
-		why = "Scarline reads files up to " + sizeText(gitOutCap) + "; a bigger one is skipped, like a binary file."
+		why = "Scarcheck reads files up to " + sizeText(gitOutCap) + "; a bigger one is skipped, like a binary file."
 	case s.Reason == reasonBinary:
-		why = "Scarline checks text files only; this one holds a NUL byte, and the lesson's paths name it."
+		why = "Scarcheck checks text files only; this one holds a NUL byte, and the lesson's paths name it."
 	case s.Reason == reasonInHS:
-		why = "Scarline does not check files in .scarline; the lesson's paths name this one."
+		why = "Scarcheck does not check files in .scarcheck; the lesson's paths name this one."
 	}
 	u.Warn(visible(s.Path)+" was not checked: it "+visible(s.Reason), why)
 }
@@ -1953,7 +1954,7 @@ func warnTrust(u *UI, id string, err error) {
 	fix := "Then run scar lessons verify " + id
 	var fr *fileRefused
 	if errors.As(err, &fr) && fr.Reason == reasonHSLink {
-		// Rel is the part that is the link (.scarline/state), not the file asked for: deleting
+		// Rel is the part that is the link (.scarcheck/state), not the file asked for: deleting
 		// that file would delete the link's target.
 		fix = "Delete the link " + visible(fr.Rel) + ", then run scar lessons verify " + id
 	}
@@ -1973,7 +1974,7 @@ func unreviewedLessons(r *Repo, ls []*Lesson) map[string]bool {
 	}
 	// --ignored too: a repo that keeps lessons out of git (scar init --local) has them only as
 	// ignored files, and git status lists those only with it ("!! path").
-	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".scarline/lessons")
+	out, err := git(r.Root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--", ".scarcheck/lessons")
 	if err != nil || !hasHead(r.Root) {
 		for _, l := range ls {
 			m[l.Path] = true
@@ -1988,7 +1989,7 @@ func unreviewedLessons(r *Repo, ls []*Lesson) map[string]bool {
 	return m
 }
 
-// --- trust on first use for command checks: .scarline/state/trusted.jsonl, local only ---
+// --- trust on first use for command checks: .scarcheck/state/trusted.jsonl, local only ---
 
 // commandHash is keyed by this user's allow key: a trusted.jsonl from git, or a line an
 // agent appended without the key, trusts nothing. "" (no key) trusts nothing either.
@@ -2008,7 +2009,7 @@ type trustRecord struct {
 
 func (r *Repo) trustedCommands() map[string]bool {
 	m := map[string]bool{}
-	readJSONL(r, ".scarline/state/trusted.jsonl", func(t trustRecord) {
+	readJSONL(r, ".scarcheck/state/trusted.jsonl", func(t trustRecord) {
 		if t.SHA256 != "" {
 			m[t.SHA256] = true
 		}
@@ -2021,7 +2022,7 @@ func (r *Repo) trust(checks []Check) error {
 	have := r.trustedCommands()
 	for _, c := range checks {
 		if h := commandHash(c.Command); c.Kind() == "command" && h != "" && !have[h] {
-			if err := appendJSONL(r, ".scarline/state/trusted.jsonl", trustRecord{h}); err != nil {
+			if err := appendJSONL(r, ".scarcheck/state/trusted.jsonl", trustRecord{h}); err != nil {
 				return err
 			}
 			have[h] = true
@@ -2225,7 +2226,7 @@ func annotation(fd Finding) string {
 	if fd.Column > 0 {
 		props = append(props, fmt.Sprintf("col=%d,endColumn=%d", fd.Column, fd.EndColumn))
 	}
-	props = append(props, "title="+escProp.Replace("Scarline "+fd.Lesson))
+	props = append(props, "title="+escProp.Replace("Scarcheck "+fd.Lesson))
 	msg := fd.Rule
 	if fd.Fix != "" {
 		msg += " Fix: " + fd.Fix
@@ -2324,7 +2325,7 @@ var agentParentSeam func() (who string, ok bool)
 // The parent walk's limit, and the name a step it cannot read gets: such a step counts as an agent.
 const (
 	maxParentSteps = 64
-	unreadableStep = "a process Scarline cannot read"
+	unreadableStep = "a process Scarcheck cannot read"
 )
 
 // statParent reads the short name and parent of a Linux /proc/<pid>/stat,

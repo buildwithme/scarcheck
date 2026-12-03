@@ -575,8 +575,8 @@ func TestRepoConfigRunsNothing(t *testing.T) {
 		".gitattributes": "*.js filter=x\n*.ts filter=y\n*.md filter=a.b\n*.css filter=Up\n*.txt filter=z\n*.py diff=t\n*.rb diff=c\n",
 		"a.js":           "const a = 1\n", "b.js": "const b = 1\n", "a.ts": "let t = 1\n", "a.md": "# a\n", "a.css": "a {}\n",
 		"a.txt": "a\n", "a.go": "package a\n", "a.py": "a = 1\n", "a.rb": "a = 1\n",
-		".scarline/config.toml":      "version = 1\n",
-		".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
+		".scarcheck/config.toml":      "version = 1\n",
+		".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n",
 	})
 	writeScript(t, filepath.Join(repo, "githooks", "post-index-change"), "touch '"+filepath.Join(markers, "hookspath")+"'")
 	f.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subsrc, "sub")
@@ -1260,7 +1260,7 @@ func TestGitRefusals(t *testing.T) {
 		{"rev-parse", "--verify", "-q", "a+b#c,d"}, {"status", "--porcelain", "--", "--output=x"},
 		{"config", "--get-all", "remote.origin.url"}, repoConfigArgs, {"symbolic-ref", "--quiet", "HEAD"},
 		{"log", "--format=%H", "main..HEAD"}, {"cat-file", "--batch"}, {"version"},
-		{"check-ignore", "-q", "--", ".claude/settings.local.json"}, {"check-ignore", "-q", "--", ".scarline/config.toml"},
+		{"check-ignore", "-q", "--", ".claude/settings.local.json"}, {"check-ignore", "-q", "--", ".scarcheck/config.toml"},
 	} {
 		if err := gitAllowed(args); err != nil {
 			t.Errorf("runner refused %q: %v", args, err)
@@ -1268,7 +1268,7 @@ func TestGitRefusals(t *testing.T) {
 	}
 	// check-ignore through the runner: exit 0 for an ignored path, 1 for one that is not, and neither file exists.
 	putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".claude/settings.local.json\n")
-	for p, want := range map[string]int{".claude/settings.local.json": 0, ".scarline/config.toml": 1} {
+	for p, want := range map[string]int{".claude/settings.local.json": 0, ".scarcheck/config.toml": 1} {
 		_, err := runGit(dir, "check-ignore", "-q", "--", p)
 		if code := exitCode(err); err == nil && want != 0 || err != nil && code != want {
 			t.Errorf("runner check-ignore -q -- %s: %v, want exit %d", p, err, want)
@@ -1379,7 +1379,7 @@ func TestHookRunReturnsInTime(t *testing.T) {
 	f := newFixture(t)
 	// Built by plain git only: an in-process scar call would leave the first call's answer cached.
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
 	fifo := filepath.Join(t.TempDir(), "config.fifo")
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
@@ -1929,7 +1929,7 @@ func TestReplayErrorsKeepTheirOwnFix(t *testing.T) {
 	}
 	unlisted := gitIn("", "commit-tree", gitIn("40000 d\x00"+string(raw), "hash-object", "-t", "tree", "--literally", "-w", "--stdin"), "-p", fix+"^", "-m", "unlisted")
 	_, se = tr.hs(3, "learn", "--from-commit", unlisted, "--rule", "No bad.", "--yes", "--check", "grep:bad")
-	if !strings.Contains(se, "Scarline does not replay this commit: git cannot list its files: error: Object ") ||
+	if !strings.Contains(se, "Scarcheck does not replay this commit: git cannot list its files: error: Object ") ||
 		!strings.Contains(se, "git cannot list this commit's files, so no check can read them.") ||
 		!strings.Contains(se, "› Pick another fix commit, or archive the lesson, then scar lessons verify L-005\n") || strings.Contains(se, "Use a grep or file-absent check") {
 		t.Errorf("a grep replay of a commit git cannot list: want SC002 with the list's own Why and Fix:\n%s", se)
@@ -2305,7 +2305,7 @@ func TestHeadMovementIsNotAFix(t *testing.T) {
 		t.Fatal("checkout shell")
 	}
 	tip := f.git(dir, "rev-parse", "HEAD")
-	matches, _ := filepath.Glob(filepath.Join(dir, ".scarline", "state", "sessions", "*.commits.jsonl"))
+	matches, _ := filepath.Glob(filepath.Join(dir, ".scarcheck", "state", "sessions", "*.commits.jsonl"))
 	for _, m := range matches {
 		b, _ := os.ReadFile(m)
 		for _, sha := range []string{c1, c2, tip} {
@@ -2360,7 +2360,7 @@ func TestUnrecordedCommitIsNotVerified(t *testing.T) {
 	if code != 0 || strings.Contains(so, "fixed it") || !strings.Contains(so, "did not record") || !strings.Contains(so, "scar learn --from-commit") {
 		t.Fatalf("stop after an unrecorded commit: %d %q", code, so)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".scarline", "state", "sessions", sessionName("sess/../x")+".commits.jsonl")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, ".scarcheck", "state", "sessions", sessionName("sess/../x")+".commits.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("unrecorded commit wrote a record: %v", err)
 	}
 	out.Reset()
@@ -2368,7 +2368,7 @@ func TestUnrecordedCommitIsNotVerified(t *testing.T) {
 	if code := run([]string{"-C", dir, "--no-input", "learn", "--from-session", "--yes"}, &out, &errb); code == 0 || !strings.Contains(out.String()+errb.String(), "did not record") {
 		t.Fatalf("learn --from-session: %d\n%s%s", code, out.String(), errb.String())
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, ".scarline", "lessons", "L-*.md"))
+	matches, _ := filepath.Glob(filepath.Join(dir, ".scarcheck", "lessons", "L-*.md"))
 	if len(matches) != 0 {
 		t.Fatalf("a lesson was written: %v", matches)
 	}
@@ -2382,12 +2382,12 @@ func TestSessionCommitRecordPrunes(t *testing.T) {
 	if code := run([]string{"-C", dir, "--no-input", "init", "--yes"}, &out, &errb); code != 0 {
 		t.Fatalf("init: %d\n%s%s", code, out.String(), errb.String())
 	}
-	old := filepath.Join(dir, ".scarline", "state", "sessions", "old.commits.jsonl")
+	old := filepath.Join(dir, ".scarcheck", "state", "sessions", "old.commits.jsonl")
 	os.MkdirAll(filepath.Dir(old), 0o700)
 	os.WriteFile(old, []byte("\"abc\"\n"), 0o600)
 	past := time.Now().Add(-15 * 24 * time.Hour)
 	os.Chtimes(old, past, past)
-	fresh := filepath.Join(dir, ".scarline", "state", "sessions", "fresh.commits.jsonl")
+	fresh := filepath.Join(dir, ".scarcheck", "state", "sessions", "fresh.commits.jsonl")
 	os.WriteFile(fresh, []byte("\"def\"\n"), 0o600)
 	(&hookCtx{r: &Repo{Root: dir}}).pruneStateSessions()
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
@@ -2579,8 +2579,8 @@ func TestRunnerLimitsAreNotCrashes(t *testing.T) {
 	} {
 		useGitCandidates(t, fakeGit(t, c.body))
 		dir := fakeRepo(t)
-		putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
-		putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+		putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n")
+		putFile(t, filepath.Join(dir, ".scarcheck", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 		t.Setenv("HOME", t.TempDir())
 		t.Setenv("SCAR_TEST_HOME", t.TempDir()) // a fresh crash folder
 		var out, errb bytes.Buffer
@@ -2601,8 +2601,8 @@ func TestCompileGoesOnWhenHeadIsTooBig(t *testing.T) {
 	useGitCandidates(t, fakeGit(t, `[ "$1" = ls-tree ] && exec /usr/bin/head -c 1000001 /dev/zero
 exit 0`))
 	dir := fakeRepo(t)
-	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
-	putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 	t.Setenv("HOME", t.TempDir())
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "compile"}, &out, &errb)
@@ -2739,7 +2739,7 @@ version) echo "git version 2.54.0";;
 rev-parse) echo "$GIT_WORK_TREE";;
 esac`))
 	dir := fakeRepo(t)
-	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n")
 	var out, errb bytes.Buffer
 	code := run([]string{"-C", dir, "--no-input", "check"}, &out, &errb)
 	if s := errb.String(); code != 3 || !strings.Contains(s, "SC002") || !strings.Contains(s, "unexpected answer") || strings.Contains(s, "not inside a git repository") {
@@ -2773,7 +2773,7 @@ esac`))
 // repo: outside one, Go decides before any git is looked for.
 func TestHookSaysWhenNoGitIsFound(t *testing.T) {
 	dir := fakeRepo(t)
-	putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
+	putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n")
 	useGitCandidates(t, filepath.Join(dir, "no-such-git"))
 	var out, errb bytes.Buffer
 	code := runHook("claude-code", "pre-tool-use", strings.NewReader(`{"cwd":"`+dir+`","tool_name":"Bash","tool_input":{"command":"ls"}}`), &out, &errb, false)
@@ -2989,17 +2989,17 @@ func TestLessonTextIsEscaped(t *testing.T) {
 	const shown = `\x1b]0;OWNED\x07\x1b[2J`
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	cfg := filepath.Join(tr.root, ".scarline", "config.toml")
+	cfg := filepath.Join(tr.root, ".scarcheck", "config.toml")
 	old, _ := os.ReadFile(cfg)
 	// A hidden character in the repo value never reaches a rules file or the terminal: compile refuses it.
 	putFile(t, cfg, strings.Replace(string(old), "repo = ", "repo = \"r\\x1b[2J\" # ", 1))
-	if _, se := tr.hs(2, "compile"); !strings.Contains(se, "The repo name in .scarline/config.toml holds a hidden character (U+001B at 2)") ||
+	if _, se := tr.hs(2, "compile"); !strings.Contains(se, "The repo name in .scarcheck/config.toml holds a hidden character (U+001B at 2)") ||
 		!strings.Contains(se, "SC001") || strings.ContainsAny(se, "\x1b\x07") {
 		t.Errorf("scar compile with an ESC in the repo value, want SC001 naming it in escapes:\n%q", se)
 	}
 	putFile(t, cfg, strings.Replace(string(old), "repo = ", "repo = \"r [2J\" # ", 1))
 	yamlEvil := `\x1b]0;OWNED\x07\x1b[2J` // YAML's own \x escapes
-	tr.write(".scarline/lessons/L-001.md", "---\nid: L-001\nrule: \"Use dayjs "+yamlEvil+" not moment\"\nscope: repo\nstatus: verified\n"+
+	tr.write(".scarcheck/lessons/L-001.md", "---\nid: L-001\nrule: \"Use dayjs "+yamlEvil+" not moment\"\nscope: repo\nstatus: verified\n"+
 		"learned_by: \"alex"+yamlEvil+"\"\nevidence:\n  - commit: \"abc"+yamlEvil+"\"\n    correction: \"you said "+yamlEvil+"\"\n"+
 		"checks:\n  - grep: 'from \"moment\"'\n  - grep: \"x\\x1b]0;OWNED\\x07\"\n  - block-command: '^npm i moment'\n---\nIt broke "+evil+" twice.\nFix: use dayjs "+evil+"\n")
 	tr.lesson("L-003", "rule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - block-command: '^yarn add'\n    instead: \"pnpm add "+yamlEvil+"\"\n")
@@ -3071,8 +3071,8 @@ func TestRunnerRefusalIsEscapedOnce(t *testing.T) {
 			os.MkdirAll(filepath.Join(dir, ".git", d), 0o755)
 		}
 		putFile(t, filepath.Join(dir, ".git", "HEAD"), "ref: refs/heads/main\n")
-		putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
-		putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+		putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n[compile]\ntargets = [\"claude-code\"]\n")
+		putFile(t, filepath.Join(dir, ".scarcheck", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 		// rev-parse --verify answers a sha; once it has started, .git is another folder.
 		useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
 version) echo "git version 2.54.0";;
@@ -3093,7 +3093,7 @@ exit 0`))
 		code := run(append([]string{"-C", dir, "--no-input"}, c.args...), &out, &errb)
 		gitStarted = nil
 		s := out.String() + errb.String()
-		if code != c.exit || !strings.Contains(s, c.want) || !strings.Contains(s, `r\tx/.git changed after Scarline checked it`) || strings.Contains(s, `r\\tx`) {
+		if code != c.exit || !strings.Contains(s, c.want) || !strings.Contains(s, `r\tx/.git changed after Scarcheck checked it`) || strings.Contains(s, `r\\tx`) {
 			t.Errorf("scar %v: exit %d, want %d with %q and the folder escaped once:\n%s", c.args, code, c.exit, c.want, s)
 		}
 	}
@@ -3446,11 +3446,11 @@ func TestReplacedFileIsNotAFix(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	refuse("grep link into .scarline", grep, func(tr *testRepo) {
-		os.MkdirAll(filepath.Join(tr.root, ".scarline"), 0o755)
-		tr.write(".scarline/keep.js", "moment\n")
+	refuse("grep link into .scarcheck", grep, func(tr *testRepo) {
+		os.MkdirAll(filepath.Join(tr.root, ".scarcheck"), 0o755)
+		tr.write(".scarcheck/keep.js", "moment\n")
 		os.Remove(filepath.Join(tr.root, "a.js"))
-		if err := os.Symlink(".scarline/keep.js", filepath.Join(tr.root, "a.js")); err != nil {
+		if err := os.Symlink(".scarcheck/keep.js", filepath.Join(tr.root, "a.js")); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -3551,9 +3551,9 @@ func TestReplayDoesNotTrustUnreadBytes(t *testing.T) {
 
 	tr = start("a.sh", "moment\n")
 	os.Remove(filepath.Join(tr.root, "a.sh"))
-	tr.write(".scarline/a.sh", "moment\n")
+	tr.write(".scarcheck/a.sh", "moment\n")
 	commit(tr)
-	notVerified(tr, ".scarline/a.sh", grepSH...)
+	notVerified(tr, ".scarcheck/a.sh", grepSH...)
 
 	tr = start("a.js", "moment\n")
 	os.Remove(filepath.Join(tr.root, "a.js"))
@@ -3604,8 +3604,8 @@ func TestReplayDoesNotTrustUnreadBytes(t *testing.T) {
 
 	// An excluded file that was already excluded, and does not hold the matched bytes, does not block.
 	tr = start("a.js", "moment\n")
-	tr.write(".scarline/x.js", "other\n")
-	tr.git("add", ".scarline/x.js")
+	tr.write(".scarcheck/x.js", "other\n")
+	tr.git("add", ".scarcheck/x.js")
 	tr.git("commit", "-qm", "excluded")
 	tr.write("a.js", "dayjs\n")
 	commit(tr)
@@ -3613,16 +3613,16 @@ func TestReplayDoesNotTrustUnreadBytes(t *testing.T) {
 
 	// The same bytes already sitting in an excluded file the glob names are not a fix of the readable copy.
 	tr = start("a.js", "moment\n")
-	tr.write(".scarline/x.js", "moment\n")
-	tr.git("add", ".scarline/x.js")
+	tr.write(".scarcheck/x.js", "moment\n")
+	tr.git("add", ".scarcheck/x.js")
 	tr.git("commit", "-qm", "copy")
 	tr.write("a.js", "dayjs\n")
 	commit(tr)
-	notVerified(tr, ".scarline/x.js", grepJS...)
+	notVerified(tr, ".scarcheck/x.js", grepJS...)
 }
 
 // Coverage is every path that can hold the bytes, including a file the check
-// does not read. The same blob under .scarline or in a managed file is not a
+// does not read. The same blob under .scarcheck or in a managed file is not a
 // deletion. A new or changed hidden blob that contains the exact matched text
 // is not one either, and neither is a new or changed hidden blob this replay
 // could not scan. A preexisting hidden blob that did not change is not a new copy.
@@ -3663,21 +3663,21 @@ func TestReplaySeesHiddenCopies(t *testing.T) {
 
 	tr := start()
 	tr.git("rm", "-q", "a.js")
-	tr.write(".scarline/keep.js", "moment\n")
+	tr.write(".scarcheck/keep.js", "moment\n")
 	commit(tr)
-	notVerified(tr, ".scarline/keep.js", grep...)
+	notVerified(tr, ".scarcheck/keep.js", grep...)
 
 	tr = start()
-	tr.write(".scarline/keep.js", "moment\n")
-	tr.git("add", ".scarline/keep.js")
+	tr.write(".scarcheck/keep.js", "moment\n")
+	tr.git("add", ".scarcheck/keep.js")
 	tr.git("commit", "-qm", "copy")
 	tr.write("a.js", "dayjs\n")
 	commit(tr)
-	notVerified(tr, ".scarline/keep.js", grep...)
+	notVerified(tr, ".scarcheck/keep.js", grep...)
 
 	tr = start()
-	tr.write(".scarline/keep.js", "other\n")
-	tr.git("add", ".scarline/keep.js")
+	tr.write(".scarcheck/keep.js", "other\n")
+	tr.git("add", ".scarcheck/keep.js")
 	tr.git("commit", "-qm", "other")
 	tr.write("a.js", "dayjs\n")
 	commit(tr)
@@ -3703,22 +3703,22 @@ func TestReplaySeesHiddenCopies(t *testing.T) {
 	commit(tr)
 	verified(tr, grep...)
 
-	// A different blob under .scarline still holds the matched text. Reading the
+	// A different blob under .scarcheck still holds the matched text. Reading the
 	// path is refused; the blob itself is what matters.
 	tr = start()
 	tr.git("rm", "-q", "a.js")
-	tr.write(".scarline/keep.js", "moment\nX")
+	tr.write(".scarcheck/keep.js", "moment\nX")
 	commit(tr)
-	notVerified(tr, ".scarline/keep.js", grep...)
+	notVerified(tr, ".scarcheck/keep.js", grep...)
 
 	tr = start()
-	tr.write(".scarline/keep.js", "other\n")
-	tr.git("add", ".scarline/keep.js")
+	tr.write(".scarcheck/keep.js", "other\n")
+	tr.git("add", ".scarcheck/keep.js")
 	tr.git("commit", "-qm", "other")
-	tr.write(".scarline/keep.js", "moment\x00\n")
+	tr.write(".scarcheck/keep.js", "moment\x00\n")
 	tr.write("a.js", "dayjs\n")
 	commit(tr)
-	notVerified(tr, ".scarline/keep.js", grep...)
+	notVerified(tr, ".scarcheck/keep.js", grep...)
 
 	// A managed file that was already hidden, then changed to the matched text, is not a pass.
 	// The same path left unchanged, with different bytes, still is.
@@ -3916,7 +3916,7 @@ func TestGuardIsNotAFileReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(tr.root, ".scarline", "state")
+	dir := filepath.Join(tr.root, ".scarcheck", "state")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -3931,7 +3931,7 @@ func TestGuardIsNotAFileReplay(t *testing.T) {
 	if got := s + e; !strings.Contains(got, "verified ·") || !strings.Contains(got, "recorded command only") || strings.Contains(got, "check passes") {
 		t.Fatalf("guard:\n%s", got)
 	}
-	lesson, err := os.ReadFile(filepath.Join(tr.root, ".scarline", "lessons", "L-001.md"))
+	lesson, err := os.ReadFile(filepath.Join(tr.root, ".scarcheck", "lessons", "L-001.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3953,13 +3953,13 @@ func TestGuardIsNotAFileReplay(t *testing.T) {
 		Text: "no, never npm install", At: time.Now().UTC().Add(-time.Minute),
 		Bad: "npm install moment", Good: "pnpm add dayjs"}
 	b, _ = json.Marshal(c)
-	dir = filepath.Join(tr.root, ".scarline", "state")
+	dir = filepath.Join(tr.root, ".scarcheck", "state")
 	os.MkdirAll(dir, 0o755)
 	os.WriteFile(filepath.Join(dir, "candidates.jsonl"), append(b, '\n'), 0o644)
 	body := "---\nid: L-001\nrule: No moment\nscope: repo\nstatus: draft\nevidence:\n  - commit: " + shortFix +
 		"\n    correction: " + correctionRef(&c) + "\nproposed_checks:\n  - grep: moment\n  - block-command: '^npm install\\b'\n---\nFix: dayjs\n"
-	os.MkdirAll(filepath.Join(tr.root, ".scarline", "lessons"), 0o755)
-	os.WriteFile(filepath.Join(tr.root, ".scarline", "lessons", "L-001.md"), []byte(body), 0o644)
+	os.MkdirAll(filepath.Join(tr.root, ".scarcheck", "lessons"), 0o755)
+	os.WriteFile(filepath.Join(tr.root, ".scarcheck", "lessons", "L-001.md"), []byte(body), 0o644)
 	s, e = tr.hs(1, "lessons", "verify", "L-001")
 	if got := s + e; strings.Contains(got, "verified ·") || !strings.Contains(got, "Not verified") || !strings.Contains(got, "a.js was not read") || !strings.Contains(got, "The guard matched") {
 		t.Fatalf("guard plus an unread file:\n%s", got)
@@ -3971,7 +3971,7 @@ func TestGuardIsNotAFileReplay(t *testing.T) {
 func TestStagedReadErrorBlocksTheCommit(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
 	putFile(t, filepath.Join(dir, "a.js"), "import m from \"moment\"\n")
 	f.git(dir, "add", "a.js")
 	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `[ "$1" = cat-file ] && { read obj; echo "$obj blob 100"; printf 'abc'; exit 1; }
@@ -3996,7 +3996,7 @@ func TestBatchReaderDeadlineIsSC002(t *testing.T) {
 	gitBatchTimeout = 500 * time.Millisecond
 	f := newFixture(t) // its home holds the crash folder, empty for this test
 	dir := filepath.Join(t.TempDir(), "r")
-	f.repo(dir, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
+	f.repo(dir, map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
 	putFile(t, filepath.Join(dir, "a.js"), "import m from \"moment\"\n")
 	f.git(dir, "add", "a.js")
 	useGitCandidates(t, writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `[ "$1" = cat-file ] && { read obj; exec /bin/sleep 30; }
@@ -4013,8 +4013,8 @@ exec '`+f.bin+`' "$@"`))
 	}
 }
 
-// A hook looks git up only once it needs it: outside a repo, in a repo without .scarline and in
-// a repo Go refuses it starts no process. In a Scarline repo the lookup runs with the hook's
+// A hook looks git up only once it needs it: outside a repo, in a repo without .scarcheck and in
+// a repo Go refuses it starts no process. In a Scarcheck repo the lookup runs with the hook's
 // clock paused and its own cap, so a slow lookup is not taken for a slow repo.
 func TestHookLooksGitUpOnlyWhenItNeedsIt(t *testing.T) {
 	bin := writeScript(t, filepath.Join(trustedDir(t), "bin", "git"), `case "$1" in
@@ -4022,14 +4022,14 @@ version) echo "git version 2.54.0";;
 rev-parse) echo "$GIT_WORK_TREE"; echo "$GIT_DIR"; echo "$GIT_DIR";;
 esac
 exit 0`)
-	scarline := func(dir string) string {
-		putFile(t, filepath.Join(dir, ".scarline", "config.toml"), "version = 1\n")
-		putFile(t, filepath.Join(dir, ".scarline", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
+	scarcheck := func(dir string) string {
+		putFile(t, filepath.Join(dir, ".scarcheck", "config.toml"), "version = 1\n")
+		putFile(t, filepath.Join(dir, ".scarcheck", "lessons", "L-001.md"), "---\nid: L-001\n"+mistakeLesson+"---\n")
 		return dir
 	}
-	refused := scarline(fakeRepo(t))
+	refused := scarcheck(fakeRepo(t))
 	putFile(t, filepath.Join(refused, ".git", "commondir"), "../elsewhere\n")
-	for name, dir := range map[string]string{"outside a repo": scarline(t.TempDir()), "a repo without .scarline": fakeRepo(t), "a refused repo": refused} {
+	for name, dir := range map[string]string{"outside a repo": scarcheck(t.TempDir()), "a repo without .scarcheck": fakeRepo(t), "a refused repo": refused} {
 		useGitCandidates(t, bin) // not found yet, as in a hook's own process
 		if code, out, se, starts, _ := preToolUseIn(t, dir); code != 0 || out != "" || se != "" || starts != 0 {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q, %d git processes; want 0, nothing, none", name, code, out, se, starts)
@@ -4049,8 +4049,8 @@ exit 0`)
 	}
 	t.Cleanup(func() { versionCheckStarted = nil })
 	useGitCandidates(t, bin)
-	if code, out, se, starts, _ := preToolUseIn(t, scarline(fakeRepo(t))); code != 0 || out != "" || se != "" || starts == 0 || checks != 1 || paused != 1 {
-		t.Errorf("a hook in a Scarline repo: exit %d, stdout %q, stderr %q, %d git processes, %d version checks, %d with the clock paused; want 0, nothing, git run, one paused check",
+	if code, out, se, starts, _ := preToolUseIn(t, scarcheck(fakeRepo(t))); code != 0 || out != "" || se != "" || starts == 0 || checks != 1 || paused != 1 {
+		t.Errorf("a hook in a Scarcheck repo: exit %d, stdout %q, stderr %q, %d git processes, %d version checks, %d with the clock paused; want 0, nothing, git run, one paused check",
 			code, out, se, starts, checks, paused)
 	}
 	setHookRun(true)
@@ -4313,7 +4313,7 @@ func TestErrnoTextDropsThePath(t *testing.T) {
 			t.Errorf("errnoText(%q) = %q, want %q", c.err, got, c.want)
 		}
 	}
-	if herr := fillRefused("x"); herr.Code != "SC002" || herr.Exit != 3 || herr.Message != "Scarline does not replay this commit: x" {
+	if herr := fillRefused("x"); herr.Code != "SC002" || herr.Exit != 3 || herr.Message != "Scarcheck does not replay this commit: x" {
 		t.Errorf("fillRefused: %#v", herr)
 	}
 	if herr := fillMachine("x", "y"); herr.Code != "SC015" || herr.Exit != 1 || herr.Message != "The replay could not fill its files: x" || !slices.Equal(herr.Fix, []string{"y"}) {

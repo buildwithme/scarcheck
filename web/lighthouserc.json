@@ -3,7 +3,7 @@
     "collect": {
       "startServerCommand": "npm run preview",
       "startServerReadyPattern": "localhost:4321",
-      "url": ["http://localhost:4321/scarline/", "http://localhost:4321/scarline/how-it-works/", "http://localhost:4321/scarline/docs/quickstart/", "http://localhost:4321/scarline/blog/lessons-not-memories/"],
+      "url": ["http://localhost:4321/", "http://localhost:4321/how-it-works/", "http://localhost:4321/docs/quickstart/", "http://localhost:4321/blog/lessons-not-memories/"],
       "numberOfRuns": 3,
       "settings": { "formFactor": "mobile", "throttlingMethod": "simulate", "chromeFlags": "--no-sandbox --headless=new" }
     },

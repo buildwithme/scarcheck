@@ -23,7 +23,7 @@ func killPids(file string) {
 
 // R7-N5: only a glob in the state or config folder itself counts.
 func TestKeyGlobFolders(t *testing.T) {
-	if touchesState("ls /x/Scarline/*.md") || !touchesState("cat ~/.config/scarline/*") || !touchesState("cat .scarline/s*/x") {
+	if touchesState("ls /x/Scarcheck/*.md") || !touchesState("cat ~/.config/scarcheck/*") || !touchesState("cat .scarcheck/s*/x") {
 		t.Fatal("keyGlob")
 	}
 	if !touchesState("cat " + filepath.Dir(allowKeyPath()) + "/*") {

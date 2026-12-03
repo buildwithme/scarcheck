@@ -48,7 +48,7 @@ func TestSpliceDetectsHandEdit(t *testing.T) {
 		t.Fatalf("force did not replace the block:\n%s", forced)
 	}
 	// A broken block (start without end) is never rewritten silently.
-	broken := "<!-- scarline:start v1 sha=000000000000 -->\nstuff\n"
+	broken := "<!-- scarcheck:start v1 sha=000000000000 -->\nstuff\n"
 	if _, hand, _ := splice(broken, "x\n"); !hand {
 		t.Fatal("broken markers not treated as hand edited")
 	}

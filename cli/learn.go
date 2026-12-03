@@ -132,9 +132,9 @@ const (
 )
 
 // contentCoverage records every file's content id. A file the check read is in readID.
-// A file it did not read, including one needs() skips (.scarline, a managed file), is hidden.
+// A file it did not read, including one needs() skips (.scarcheck, a managed file), is hidden.
 // held is each hidden blob. When prior is set, a blob that is new or changed is read by id
-// (a path under .scarline is refused by Read). One this replay cannot read is unseen: that is
+// (a path under .scarcheck is refused by Read). One this replay cannot read is unseen: that is
 // not a pass. An unchanged hidden blob is not a new place for the match, and is not read.
 func contentCoverage(tree *objTree, cr *checkRun, unread map[string]bool, command bool, prior *evalled) (blob map[string]string, readID map[string]bool, hideAt map[string]string, held []heldBytes) {
 	blob, readID, hideAt = map[string]string{}, map[string]bool{}, map[string]string{}
@@ -204,7 +204,7 @@ func blobLen(tree *objTree, p string) (int64, bool) {
 }
 
 // blobID is the content id of p. A link uses the file it lands on. A path this tree will not
-// follow (.scarline) still has its own blob, which is the content a move would hide.
+// follow (.scarcheck) still has its own blob, which is the content a move would hide.
 func blobID(tree *objTree, p string) (string, bool) {
 	i, ok := tree.find(p)
 	if !ok || tree.ents[i].mode == modeSubmodule {
@@ -656,7 +656,7 @@ func cantRunErr(l *Lesson, err error) *HSError {
 }
 
 // toolFix is cantRunErr's Fix for a check that could not run: its tool is missing or it timed out.
-const toolFix = "Install the tool or raise check.timeout_ms in .scarline/config.toml"
+const toolFix = "Install the tool or raise check.timeout_ms in .scarcheck/config.toml"
 
 // saveUncancelled saves l unless a signal came: then it blocks and the handler exits 130, so nothing is saved after a cancel.
 func saveUncancelled(r *Repo, l *Lesson) error {
@@ -809,7 +809,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			u.Out("No lesson candidate to dismiss")
 			return nil, nil
 		}
-		appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: c.ID, Dismissed: true})
+		appendJSONL(r, ".scarcheck/state/candidates.jsonl", Candidate{ID: c.ID, Dismissed: true})
 		u.Out("%s Dismissed candidate %s · it is not suggested again", u.sym("✓"), c.ID)
 		return map[string]any{"dismissed": c.ID}, nil
 	}
@@ -915,7 +915,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 			}
 			// HEAD moving is not a record of who committed. Replay of trees is scar learn --from-commit.
 			return nil, &HSError{Code: "SC014", Exit: 1, Message: "This session did not record " + short(full),
-				Why:  "Commit " + short(full) + " is on this branch after the correction.\nScarline does not treat a commit as this session's because HEAD moved.\nA terminal commit and another session's commit look the same, so this command will not mark a code check verified from it.",
+				Why:  "Commit " + short(full) + " is on this branch after the correction.\nScarcheck does not treat a commit as this session's because HEAD moved.\nA terminal commit and another session's commit look the same, so this command will not mark a code check verified from it.",
 				Fix:  []string{"If that commit is the one you mean: scar learn --from-commit " + short(full) + " --rule \"<text>\""},
 				Note: "The candidate is kept. A guard is separate: scar learn --from-session --guard '<regex>' checks the recorded command and does not replay files."}
 		}
@@ -1030,7 +1030,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 		}
 		why := "Saved without verifying (--draft)."
 		if len(checks) == 0 {
-			why = "Scarline could not draft a check from this evidence."
+			why = "Scarcheck could not draft a check from this evidence."
 		}
 		u.Line("%s Saved as draft %s · %s%s", u.sym("○"), l.ID, relTo(r.home(), l.Path), takenNote(l, taken))
 		if len(checks) == 0 {
@@ -1082,7 +1082,7 @@ func cmdLearn(g *Global, args []string) (any, *HSError) {
 	}
 	trustReplayed(u, r, l.ID, checks, f.has("yes"))
 	if cand != nil {
-		appendJSONL(r, ".scarline/state/candidates.jsonl", Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
+		appendJSONL(r, ".scarcheck/state/candidates.jsonl", Candidate{ID: cand.ID, Dismissed: true}) // learned, not suggested again
 	}
 	u.Out("%s %s verified · %s%s", u.sym("✓"), l.ID, relTo(r.home(), l.Path), takenNote(l, taken))
 	if f.has("compile") {
@@ -1499,7 +1499,7 @@ func lessonsVerify(g *Global, r *Repo, ls []*Lesson, args []string) (any, *HSErr
 func idCapErr() *HSError {
 	return &HSError{Code: "SC001", Exit: 2, Message: "No free lesson id below L-999999",
 		Why: "Lesson ids are L- and up to 6 digits, and a lesson here is at L-999999.",
-		Fix: []string{"Write the lesson file by hand in .scarline/lessons/ with an id no lesson uses (file name and id:)"}}
+		Fix: []string{"Write the lesson file by hand in .scarcheck/lessons/ with an id no lesson uses (file name and id:)"}}
 }
 
 // learnedFrom is the body line scar learn --from-commit writes; it holds the commit subject.

@@ -60,8 +60,8 @@ func defaultConfig() Config {
 	return c
 }
 
-// Repo is a git work tree with a .scarline folder. Root is the work tree: every git call and every
-// checked file uses it. Home is the folder that holds .scarline/: Root, unless a linked worktree
+// Repo is a git work tree with a .scarcheck folder. Root is the work tree: every git call and every
+// checked file uses it. Home is the folder that holds .scarcheck/: Root, unless a linked worktree
 // borrows its main checkout's (section 1 of docs/specs/workspace.md).
 type Repo struct {
 	Root string
@@ -69,7 +69,7 @@ type Repo struct {
 	Cfg  Config
 }
 
-// home is the folder that holds .scarline/: Home, or Root for a Repo made without one.
+// home is the folder that holds .scarcheck/: Home, or Root for a Repo made without one.
 func (r *Repo) home() string {
 	if r.Home != "" {
 		return r.Home
@@ -78,7 +78,7 @@ func (r *Repo) home() string {
 }
 
 func (r *Repo) dir(parts ...string) string {
-	return filepath.Join(append([]string{r.home(), ".scarline"}, parts...)...)
+	return filepath.Join(append([]string{r.home(), ".scarcheck"}, parts...)...)
 }
 
 // git runs one call through the runner (gitx.go) and trims the trailing newlines.
@@ -97,7 +97,7 @@ func gitRoot(dir string) (string, error) {
 
 func errNotGit(dir string) *HSError {
 	return &HSError{Code: "SC002", Exit: 3, Message: visible(tilde(dir)) + " is not inside a git repository",
-		Why: "Scarline keeps lessons next to your code and checks them against\ngit history, so it needs a repository.",
+		Why: "Scarcheck keeps lessons next to your code and checks them against\ngit history, so it needs a repository.",
 		Fix: []string{"git init first, or run it inside a repo, or pass -C <dir>"}}
 }
 
@@ -117,7 +117,7 @@ func repoRoot(dir string) (string, *HSError) {
 	return root, nil
 }
 
-// openRepo finds the work tree that holds dir and its Scarline home (section 1 of
+// openRepo finds the work tree that holds dir and its Scarcheck home (section 1 of
 // docs/specs/workspace.md), runs piece 1b's check there, and loads the home's config. A folder in
 // no set-up repo starts no git process.
 func openRepo(dir string) (*Repo, *HSError) {
@@ -226,12 +226,12 @@ func formKey(p string) string {
 }
 
 // loadRepo is the Repo of the work tree root whose checks passed, with the config of home, the
-// folder that holds .scarline/. dir is the folder asked about, for the error's Fix lines.
+// folder that holds .scarcheck/. dir is the folder asked about, for the error's Fix lines.
 func loadRepo(h pathHome, root, home, dir string) (*Repo, *HSError) {
 	r := &Repo{Root: root, Home: home, Cfg: defaultConfig()}
 	d, err := r.homeFiles()
 	if err != nil {
-		return nil, refusalErr("SC030", ".scarline/config.toml", err)
+		return nil, refusalErr("SC030", ".scarcheck/config.toml", err)
 	}
 	agentAllow := false
 	var shared []byte // config.toml as read
@@ -239,7 +239,7 @@ func loadRepo(h pathHome, root, home, dir string) (*Repo, *HSError) {
 		if f == "config.local.toml" {
 			agentAllow = r.Cfg.Guards.AgentAllow
 		}
-		b, err := d.readIn(".scarline/"+f, 256<<10, noLinks)
+		b, err := d.readIn(".scarcheck/"+f, 256<<10, noLinks)
 		switch {
 		case f == "config.toml" && errors.Is(err, fs.ErrNotExist):
 			return nil, rootFix(notSetUp(home), dir)
@@ -267,8 +267,8 @@ func loadRepo(h pathHome, root, home, dir string) (*Repo, *HSError) {
 
 // notSetUp is SC003 for the work tree root.
 func notSetUp(root string) *HSError {
-	return &HSError{Code: "SC003", Exit: 3, Message: "This repo is not set up for Scarline",
-		Why: "There is no .scarline/ in " + visible(tilde(root)) + ".",
+	return &HSError{Code: "SC003", Exit: 3, Message: "This repo is not set up for Scarcheck",
+		Why: "There is no .scarcheck/ in " + visible(tilde(root)) + ".",
 		Fix: []string{"scar init, or -C <dir> to a repo that is set up"}}
 }
 
@@ -289,7 +289,7 @@ func gitHSError(err error) *HSError {
 // assume-unchanged and skip-worktree bits, which an agent can set to hide its edit. A git call
 // that fails says no.
 func configAtHead(root string, b []byte) bool {
-	const cfg = ".scarline/config.toml"
+	const cfg = ".scarcheck/config.toml"
 	out, err := git(root, "ls-tree", "-z", "-l", "HEAD", "--", cfg)
 	recs := zsplit(out)
 	if err != nil || len(recs) != 1 {
@@ -319,13 +319,13 @@ var (
 	unusedWarned = map[string]bool{}
 )
 
-// warnUnusedHome warns a typed command once per worktree that its own .scarline, tracked or not,
+// warnUnusedHome warns a typed command once per worktree that its own .scarcheck, tracked or not,
 // is not used: nothing written or committed in a worktree replaces its main checkout's lessons.
 func warnUnusedHome(h pathHome) {
 	if typedWarn == nil {
 		return
 	}
-	if _, err := statOutside(sub(h.tree, ".scarline")); errors.Is(err, fs.ErrNotExist) {
+	if _, err := statOutside(sub(h.tree, ".scarcheck")); errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	unusedMu.Lock()
@@ -333,7 +333,7 @@ func warnUnusedHome(h pathHome) {
 	unusedWarned[h.tree] = true
 	unusedMu.Unlock()
 	if !seen {
-		typedWarn(visible(tilde(h.tree))+"/.scarline is not used: this worktree uses "+visible(tilde(h.home))+"/.scarline",
+		typedWarn(visible(tilde(h.tree))+"/.scarcheck is not used: this worktree uses "+visible(tilde(h.home))+"/.scarcheck",
 			"A worktree uses its main checkout's lessons and config; change them there.")
 	}
 }
@@ -404,7 +404,7 @@ func openScanned(s scannedRepo) (*Repo, *HSError) {
 	if s.err != nil {
 		return nil, refusalErr("SC030", "", s.err)
 	}
-	changed := refuseRepo(tilde(s.tree) + " changed after Scarline found it")
+	changed := refuseRepo(tilde(s.tree) + " changed after Scarcheck found it")
 	if h, err := findHome(s.tree); err != nil || h.tree != s.tree || h.treeID != s.treeID {
 		return nil, changed
 	}
@@ -422,15 +422,15 @@ func openScanned(s scannedRepo) (*Repo, *HSError) {
 // of it: 16 KB nested 4000 deep takes 800 MB, in every hook.
 const maxConfigDepth = 4
 
-// decodeConfig decodes .scarline/<f> into cfg, unless it nests past maxConfigDepth.
+// decodeConfig decodes .scarcheck/<f> into cfg, unless it nests past maxConfigDepth.
 func decodeConfig(f string, b []byte, cfg *Config) *HSError {
 	if line := tooDeep(b); line > 0 {
-		return &HSError{Code: "SC030", Exit: 2, Message: ".scarline/" + f + " is nested too deeply",
+		return &HSError{Code: "SC030", Exit: 2, Message: ".scarcheck/" + f + " is nested too deeply",
 			Why: fmt.Sprintf("Line %d nests more than %d deep (brackets, braces and the dots of a key), and scar does not read a config that deep.", line, maxConfigDepth),
 			Fix: []string{"Fix that line, then run this again"}}
 	}
 	if _, err := toml.Decode(string(b), cfg); err != nil {
-		return &HSError{Code: "SC030", Exit: 2, Message: ".scarline/" + f + " does not parse",
+		return &HSError{Code: "SC030", Exit: 2, Message: ".scarcheck/" + f + " does not parse",
 			Why: visible(err.Error()), Fix: []string{"Fix that line, then run this again"}}
 	}
 	return nil
@@ -585,7 +585,7 @@ func resolveLink(p string) (string, error) {
 	}
 }
 
-// --- state: .scarline/state is gitignored and never leaves the machine ---
+// --- state: .scarcheck/state is gitignored and never leaves the machine ---
 
 type Event struct {
 	At      time.Time `json:"at"`
@@ -604,14 +604,14 @@ func (r *Repo) logEvent(e Event) {
 
 // The two state logs that rotate (appendLog), and the totals file a rotation of events.jsonl keeps.
 const (
-	eventsLog  = ".scarline/state/events.jsonl"
-	hooksLog   = ".scarline/state/hooks.jsonl"
-	caughtFile = ".scarline/state/caught.json"
+	eventsLog  = ".scarcheck/state/events.jsonl"
+	hooksLog   = ".scarcheck/state/hooks.jsonl"
+	caughtFile = ".scarcheck/state/caught.json"
 	maxCaught  = 4 << 20
 )
 
 // appendJSONL appends one record; the two logs rotate. State files hold prompt text and commands,
-// so they are private (0600) and the state folder ignores itself even if .scarline/.gitignore is
+// so they are private (0600) and the state folder ignores itself even if .scarcheck/.gitignore is
 // gone. After a memory stop it writes nothing.
 func appendJSONL(r *Repo, rel string, v any) error {
 	if err := memoryStopped(); err != nil {
@@ -632,7 +632,7 @@ func appendJSONL(r *Repo, rel string, v any) error {
 	return d.appendIn(rel, b)
 }
 
-// caughtTotals is .scarline/state/caught.json: the catches of the events.jsonl.1 files that
+// caughtTotals is .scarcheck/state/caught.json: the catches of the events.jsonl.1 files that
 // rotations replaced.
 type caughtTotals struct {
 	Through time.Time              `json:"through"` // the newest catch added
@@ -724,7 +724,7 @@ func (r *Repo) catches() map[string]caughtCount {
 	return t.Lessons
 }
 
-// ensureDir creates rel with noLinks, 0700; under .scarline/state it also drops a "*" .gitignore
+// ensureDir creates rel with noLinks, 0700; under .scarcheck/state it also drops a "*" .gitignore
 // at the state root. When both are there it makes nothing; after a memory stop it refuses.
 func ensureDir(r *Repo, rel string) error {
 	d, err := r.homeFiles()
@@ -816,7 +816,7 @@ type workTree struct {
 func (w workTree) Files() ([]string, error) { return w.files, nil }
 
 // Read reads a work-tree file of at most the batch reader's cap by checkRead: links followed
-// inside the repo, a path into .scarline missing.
+// inside the repo, a path into .scarcheck missing.
 func (w workTree) Read(p string) ([]byte, error) {
 	d, err := (&Repo{Root: w.root}).files()
 	if err != nil {
@@ -907,7 +907,7 @@ const maxTreeLink = readlinkSize - 2
 // entry of the tree: relative targets only, .. from the link's folder and never above the top, at
 // most 40 links, no part like .git. A folder, a submodule or no entry at all is not a file
 // (os.ErrNotExist or EISDIR, which a check does not count), and a path whose first part is exactly
-// .scarline is errIntoHS, missing too; every other refusal is a fileRefused, which it counts.
+// .scarcheck is errIntoHS, missing too; every other refusal is a fileRefused, which it counts.
 func (o *objTree) resolve(p string) (int, error) {
 	refuse := func(reason string) (int, error) { return 0, &fileRefused{p, reason} }
 	q := strings.Split(p, "/")
@@ -938,7 +938,7 @@ func (o *objTree) resolve(p string) (int, error) {
 		if likeGit(part) {
 			return refuse(reasonGit)
 		}
-		if len(done) == 0 && part == ".scarline" {
+		if len(done) == 0 && part == ".scarcheck" {
 			return 0, errIntoHS // scar's own folder, as the work tree's walk gives it
 		}
 		cur := path.Join(path.Join(done...), part)
@@ -1123,16 +1123,16 @@ func (c *listCount) add(n int) *HSError {
 }
 
 // listCapPrefix starts the Message of a listing stopped at a cap; the rest is what git listed more of.
-const listCapPrefix = "Scarline stopped this check: git listed "
+const listCapPrefix = "Scarcheck stopped this check: git listed "
 
 func listEntriesErr() *HSError {
 	return listCapErr(fmt.Sprintf("more than %d entries", listMaxEntries),
-		fmt.Sprintf("Scarline keeps at most %d entries of a tree or the index in one check", listMaxEntries))
+		fmt.Sprintf("Scarcheck keeps at most %d entries of a tree or the index in one check", listMaxEntries))
 }
 
 func listPathsErr() *HSError {
 	return listCapErr("more than "+sizeText(listMaxPaths)+" of paths",
-		"Scarline keeps at most "+sizeText(listMaxPaths)+" of paths from one listing in a check")
+		"Scarcheck keeps at most "+sizeText(listMaxPaths)+" of paths from one listing in a check")
 }
 
 func listCapErr(what, keeps string) *HSError {
@@ -1405,12 +1405,12 @@ func short(sha string) string {
 func nextLessonNumber(r *Repo) (int, error) {
 	d, err := r.homeFiles()
 	if err != nil {
-		return 0, withRel(".scarline/lessons", err)
+		return 0, withRel(".scarcheck/lessons", err)
 	}
 	n := 0
-	ents, err := d.listIn(".scarline/lessons", noLinks)
+	ents, err := d.listIn(".scarcheck/lessons", noLinks)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, withRel(".scarline/lessons", err)
+		return 0, withRel(".scarcheck/lessons", err)
 	}
 	for _, e := range ents {
 		name := strings.TrimSuffix(e.Name(), ".md")

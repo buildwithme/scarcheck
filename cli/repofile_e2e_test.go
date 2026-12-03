@@ -267,19 +267,19 @@ func TestE2EBadStateFiles(t *testing.T) {
 		docsLink  string   // a link to docs/
 		hookState bool     // scar hooks status reads the FIFO too
 	}{
-		{name: "a FIFO at config.toml", plant: fifoAt(".scarline/config.toml"), code: 2,
-			texts: []string{"SC030", ".scarline/config.toml cannot be read: " + reasonNotRegular}},
-		{name: "a FIFO at the lessons folder", plant: fifoAt(".scarline/lessons"), code: 1,
-			texts: []string{"SC020", ".scarline/lessons cannot be read"}},
-		{name: "a FIFO at hooks.jsonl", plant: fifoAt(".scarline/state/hooks.jsonl"), hookState: true},
-		{name: "a FIFO at hooks.jsonl a process reads", plant: fifoAt(".scarline/state/hooks.jsonl"), reader: true, hookState: true},
+		{name: "a FIFO at config.toml", plant: fifoAt(".scarcheck/config.toml"), code: 2,
+			texts: []string{"SC030", ".scarcheck/config.toml cannot be read: " + reasonNotRegular}},
+		{name: "a FIFO at the lessons folder", plant: fifoAt(".scarcheck/lessons"), code: 1,
+			texts: []string{"SC020", ".scarcheck/lessons cannot be read"}},
+		{name: "a FIFO at hooks.jsonl", plant: fifoAt(".scarcheck/state/hooks.jsonl"), hookState: true},
+		{name: "a FIFO at hooks.jsonl a process reads", plant: fifoAt(".scarcheck/state/hooks.jsonl"), reader: true, hookState: true},
 		{name: "a lesson linked to /dev/zero", plant: func(t *testing.T, tr *testRepo) string {
-			symlink(t, "/dev/zero", in(tr, ".scarline/lessons/L-1.md"))
+			symlink(t, "/dev/zero", in(tr, ".scarcheck/lessons/L-1.md"))
 			return ""
-		}, code: 1, texts: []string{"SC020", ".scarline/lessons/L-1.md cannot be read"}, zeroLink: ".scarline/lessons/L-1.md"},
-		{name: "the lessons folder linked to docs", plant: linkToDocs(".scarline/lessons"), code: 1,
-			texts: []string{"SC020", ".scarline/lessons cannot be read"}, docsLink: ".scarline/lessons"},
-		{name: "the state folder linked to docs", plant: linkToDocs(".scarline/state"), docsLink: ".scarline/state"},
+		}, code: 1, texts: []string{"SC020", ".scarcheck/lessons/L-1.md cannot be read"}, zeroLink: ".scarcheck/lessons/L-1.md"},
+		{name: "the lessons folder linked to docs", plant: linkToDocs(".scarcheck/lessons"), code: 1,
+			texts: []string{"SC020", ".scarcheck/lessons cannot be read"}, docsLink: ".scarcheck/lessons"},
+		{name: "the state folder linked to docs", plant: linkToDocs(".scarcheck/state"), docsLink: ".scarcheck/state"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -354,11 +354,11 @@ func TestE2EBadStateFiles(t *testing.T) {
 				t.Errorf("docs/ changed:\n%v\nwas\n%v", got, docs)
 			}
 			e2eNoCrash(t, c.name)
-			if c.docsLink == ".scarline/state" {
+			if c.docsLink == ".scarcheck/state" {
 				// Positive control: a plain append to the state folder lands in docs/.
-				e2eAppend(t, in(tr, ".scarline/state/events.jsonl"))
+				e2eAppend(t, in(tr, ".scarcheck/state/events.jsonl"))
 				if b, _ := os.ReadFile(in(tr, "docs/events.jsonl")); string(b) != "x\n" {
-					t.Errorf("positive control: echo >> .scarline/state/events.jsonl did not land in docs/: %q", b)
+					t.Errorf("positive control: echo >> .scarcheck/state/events.jsonl did not land in docs/: %q", b)
 				}
 			}
 		})
@@ -371,7 +371,7 @@ func TestE2EStopHookReadsToTheSizeAtOpen(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	transcript := e2eTranscript(t, tr)
-	p := filepath.Join(tr.root, ".scarline", "state", "candidates.jsonl")
+	p := filepath.Join(tr.root, ".scarcheck", "state", "candidates.jsonl")
 	line := `{"id":"s1-9","session":"s1","turn":9,"text":"no, use pnpm","good_command":"pnpm i"}` + "\n"
 	chunk := []byte(strings.Repeat(line, (64<<10)/len(line)))
 	// appender appends chunk to p without pause until stop or ceiling, from at once or, with
@@ -578,7 +578,7 @@ func TestE2EHooksStatusFIFOs(t *testing.T) {
 	}
 }
 
-// Check 4: uninstall of a settings file over 1 MB that holds Scarline's hooks fails for that file.
+// Check 4: uninstall of a settings file over 1 MB that holds Scarcheck's hooks fails for that file.
 func TestE2EHooksUninstallBigSettings(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -671,7 +671,7 @@ func TestE2EHooksFolderStillWorks(t *testing.T) {
 	})
 }
 
-// Check 5: scar learn with .scarline/lessons a link to docs/ stops with SC020 and writes nothing there.
+// Check 5: scar learn with .scarcheck/lessons a link to docs/ stops with SC020 and writes nothing there.
 func TestE2ELessonsLinkStopsLearn(t *testing.T) {
 	t.Run("scar learn", func(t *testing.T) {
 		tr := newTestRepo(t)
@@ -682,12 +682,12 @@ func TestE2ELessonsLinkStopsLearn(t *testing.T) {
 		tr.write("a.js", "import d from \"dayjs\"\n")
 		tr.git("commit", "-qam", "Replace moment with dayjs")
 		tr.write("docs/readme.md", "docs\n")
-		lessons := filepath.Join(tr.root, ".scarline", "lessons")
+		lessons := filepath.Join(tr.root, ".scarcheck", "lessons")
 		os.RemoveAll(lessons)
 		symlink(t, "../docs", lessons)
 		docs := entriesUnder(t, filepath.Join(tr.root, "docs"))
 		hsE2E(t, 10*time.Second, tr.root, "", "--no-input", "learn", "--from-commit", "HEAD", "--rule", "Use dayjs, not moment.", "--yes").
-			want(t, "scar learn", 1, "SC020", ".scarline/lessons cannot be read")
+			want(t, "scar learn", 1, "SC020", ".scarcheck/lessons cannot be read")
 		if got := entriesUnder(t, filepath.Join(tr.root, "docs")); !sameTree(got, docs) {
 			t.Errorf("scar learn changed docs/:\n%v", got)
 		}
@@ -696,20 +696,20 @@ func TestE2ELessonsLinkStopsLearn(t *testing.T) {
 	})
 }
 
-// Check 5: scar init with .scarline/.gitignore a link to the repo's .gitignore stops before its first write.
+// Check 5: scar init with .scarcheck/.gitignore a link to the repo's .gitignore stops before its first write.
 func TestE2EInitStaysInTheRepo(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.write(".gitignore", "node_modules/\n")
-	os.MkdirAll(filepath.Join(tr.root, ".scarline"), 0o755)
-	link := filepath.Join(tr.root, ".scarline", ".gitignore")
+	os.MkdirAll(filepath.Join(tr.root, ".scarcheck"), 0o755)
+	link := filepath.Join(tr.root, ".scarcheck", ".gitignore")
 	symlink(t, "../.gitignore", link)
 	hsE2E(t, 10*time.Second, tr.root, "", "--no-input", "init", "--yes", "--no-hooks", "--no-import", "--targets", "claude-code").
-		want(t, "scar init", 1, "SC020", ".scarline/.gitignore cannot be read")
+		want(t, "scar init", 1, "SC020", ".scarcheck/.gitignore cannot be read")
 	if tr.read(".gitignore") != "node_modules/\n" {
 		t.Errorf("scar init changed the repo's .gitignore: %q", tr.read(".gitignore"))
 	}
-	if _, err := os.Lstat(filepath.Join(tr.root, ".scarline", "config.toml")); err == nil {
-		t.Error("scar init wrote .scarline/config.toml before it refused")
+	if _, err := os.Lstat(filepath.Join(tr.root, ".scarcheck", "config.toml")); err == nil {
+		t.Error("scar init wrote .scarcheck/config.toml before it refused")
 	}
 	e2eNoCrash(t, "scar init")
 	e2eLands(t, link, filepath.Join(tr.root, ".gitignore"))
@@ -722,7 +722,7 @@ func TestE2EHardLinkedStateGetsNothing(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-001", npmLesson)
 	outside := filepath.Join(filepath.Dir(tr.root), "outside")
-	state := filepath.Join(tr.root, ".scarline", "state")
+	state := filepath.Join(tr.root, ".scarcheck", "state")
 	for _, n := range []string{"allowances.jsonl", "events.jsonl"} {
 		putFile(t, filepath.Join(outside, n), "outside\n")
 		os.Remove(filepath.Join(state, n))
@@ -793,7 +793,7 @@ func TestE2EHooksInstallStaysInTheRepo(t *testing.T) {
 // grant would allow is blocked within 2 s; the hook does not wait for the lock.
 func TestE2EAllowanceLogLocked(t *testing.T) {
 	tr, _, _ := blockRepo(t)
-	holder := lockLogFile(t, filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl"))
+	holder := lockLogFile(t, filepath.Join(tr.root, ".scarcheck", "state", "allowances.jsonl"))
 	npm := bashTool("npm i left-pad")
 	npm["session_id"] = "s" // the session blockRepo's grant is for
 	r := e2eHook(t, 2*time.Second, tr.root, "pre-tool-use", npm)
@@ -851,7 +851,7 @@ func TestE2ENestedConfig(t *testing.T) {
 			tr.init("claude-code")
 			tr.lesson("L-001", npmLesson)
 			tr.write("src/a.js", "const a = 1\n")
-			putFile(t, filepath.Join(tr.root, ".scarline", c.file), c.text)
+			putFile(t, filepath.Join(tr.root, ".scarcheck", c.file), c.text)
 			transcript := e2eTranscript(t, tr)
 			for _, h := range []struct {
 				event  string
@@ -865,7 +865,7 @@ func TestE2ENestedConfig(t *testing.T) {
 				r.want(t, h.event, 0)
 				r.lean(t, h.event)
 			}
-			hsE2E(t, time.Second, tr.root, "", "--no-input", "check").want(t, "scar check", 2, "SC030", ".scarline/"+c.file, "nested too deeply")
+			hsE2E(t, time.Second, tr.root, "", "--no-input", "check").want(t, "scar check", 2, "SC030", ".scarcheck/"+c.file, "nested too deeply")
 			e2eNoCrash(t, c.file)
 		})
 	}
@@ -983,25 +983,25 @@ func TestE2ECheckThatCannotRunInCI(t *testing.T) {
 	}
 }
 
-// warnTrust names the part that is the link, which is the one to delete: with .scarline/state a
-// link, deleting .scarline/state/trusted.jsonl would delete a file where the link leads.
+// warnTrust names the part that is the link, which is the one to delete: with .scarcheck/state a
+// link, deleting .scarcheck/state/trusted.jsonl would delete a file where the link leads.
 func TestWarnTrustNamesTheLink(t *testing.T) {
 	var out, errb bytes.Buffer
-	warnTrust(&UI{out: &out, err: &errb}, "L-001", &fileRefused{".scarline/state", reasonHSLink})
-	if want := "Delete the link .scarline/state, then run scar lessons verify L-001"; !strings.Contains(errb.String(), want) {
+	warnTrust(&UI{out: &out, err: &errb}, "L-001", &fileRefused{".scarcheck/state", reasonHSLink})
+	if want := "Delete the link .scarcheck/state, then run scar lessons verify L-001"; !strings.Contains(errb.String(), want) {
 		t.Errorf("warnTrust: no %q:\n%s", want, errb.String())
 	}
 	// Through the layer: the trust record's append under a linked state folder.
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	tr.write("docs/readme.md", "docs\n")
-	state := filepath.Join(tr.root, ".scarline", "state")
+	state := filepath.Join(tr.root, ".scarcheck", "state")
 	os.RemoveAll(state)
 	symlink(t, "../docs", state)
 	docs := entriesUnder(t, filepath.Join(tr.root, "docs"))
 	errb.Reset()
 	warnTrust(&UI{out: &out, err: &errb}, "L-001", tr.repo().trust([]Check{{Command: "true"}}))
-	if want := "Delete the link .scarline/state, then"; !strings.Contains(errb.String(), want) {
+	if want := "Delete the link .scarcheck/state, then"; !strings.Contains(errb.String(), want) {
 		t.Errorf("warnTrust after a refused trust record: no %q:\n%s", want, errb.String())
 	}
 	if got := entriesUnder(t, filepath.Join(tr.root, "docs")); !sameTree(got, docs) {

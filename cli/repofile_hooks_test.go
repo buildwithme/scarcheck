@@ -198,7 +198,7 @@ func TestHooksStatusFIFOs(t *testing.T) {
 	}
 }
 
-// Check 4: uninstall of a settings file it cannot read fails for that file, even when the file may hold Scarline's hooks.
+// Check 4: uninstall of a settings file it cannot read fails for that file, even when the file may hold Scarcheck's hooks.
 func TestHooksUninstallBigSettings(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
@@ -349,7 +349,7 @@ func lockLogFile(t *testing.T, p string) *os.File {
 // Check 6: while another process holds the allowance log, a grant is neither used nor recorded, and no hook waits on it.
 func TestAllowanceLogLockedUsesNoGrant(t *testing.T) {
 	tr, _, _ := blockRepo(t)
-	log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
+	log := filepath.Join(tr.root, ".scarcheck", "state", "allowances.jsonl")
 	before, _ := os.ReadFile(log)
 	holder := lockLogFile(t, log)
 	npm := map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": "npm i left-pad"}}
@@ -383,7 +383,7 @@ func TestAllowanceLogLockedUsesNoGrant(t *testing.T) {
 // Check 6: the records are those of the file withAllowances opened and locked, not of what is at the path when it reads.
 func TestAllowanceLogReadsTheLockedFile(t *testing.T) {
 	tr, r, g := blockRepo(t)
-	log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
+	log := filepath.Join(tr.root, ".scarcheck", "state", "allowances.jsonl")
 	holder := lockLogFile(t, log)
 	type res struct {
 		reason string
@@ -423,24 +423,24 @@ func TestAllowanceLogReadsTheLockedFile(t *testing.T) {
 
 // Check 9: touchesState and the edit guard fold names as a disk that ignores letter case does.
 func TestStateNamesFoldAsTheDisk(t *testing.T) {
-	folded := []string{".SCARLINE/STATE/x", ".ſcarline/state/x", ".scarline/ﬆate/x", ".scar\u200cline/state/x"}
+	folded := []string{".SCARCHECK/STATE/x", ".ſcarcheck/state/x", ".scarcheck/ﬆate/x", ".scar\u200cline/state/x"}
 	for _, n := range folded {
 		if !touchesState("cat " + n) {
 			t.Errorf("touchesState(cat %s) = false", n)
 		}
 	}
-	if touchesState("cat .hındsight/state/x") || touchesState("ls .scarline/lessons") {
+	if touchesState("cat .hındsight/state/x") || touchesState("ls .scarcheck/lessons") {
 		t.Error("touchesState folds a dotless i, or sees state in lessons")
 	}
 	// Positive control: strings.ToLower leaves the long s and the ligature apart.
-	if strings.Contains(strings.ToLower(".ſcarline/ﬆate/x"), ".scarline/state") {
+	if strings.Contains(strings.ToLower(".ſcarcheck/ﬆate/x"), ".scarcheck/state") {
 		t.Fatal("positive control: strings.ToLower folds ſ or ﬆ")
 	}
 	tr := newTestRepo(t)
 	tr.init("claude-code")
 	for _, n := range folded {
 		in, _ := json.Marshal(map[string]string{"file_path": n, "content": "x"})
-		if code, se := preToolUse(tr, "Write", string(in)); code != 2 || !strings.Contains(se, ".scarline/state") {
+		if code, se := preToolUse(tr, "Write", string(in)); code != 2 || !strings.Contains(se, ".scarcheck/state") {
 			t.Errorf("a Write to %s: exit %d, want 2 with the state message:\n%s", n, code, se)
 		}
 	}
@@ -452,7 +452,7 @@ func TestStateNamesFoldAsTheDisk(t *testing.T) {
 			t.Errorf("lockedFile(%s) = false", n)
 		}
 	}
-	if lockedFile(filepath.Join(tr.root, ".scarline/lessons/L-1.md")) {
+	if lockedFile(filepath.Join(tr.root, ".scarcheck/lessons/L-1.md")) {
 		t.Error("lockedFile takes a lesson for state")
 	}
 }
@@ -483,7 +483,7 @@ func TestPostToolUseReadsWhereTheToolNamed(t *testing.T) {
 func TestHookConfigErrorSaysSo(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	tr.write(".scarline/config.toml", "version = [\n")
+	tr.write(".scarcheck/config.toml", "version = [\n")
 	code, out, se := hkHook("pre-tool-use", tr.root, map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": "ls"}})
 	if code != 0 || out != "" || strings.Count(se, "\n") != 1 || !strings.Contains(se, "(SC030), so this hook checked nothing") {
 		t.Errorf("pre-tool-use with a broken config: exit %d, want 0 and one SC030 line:\n%s%s", code, out, se)
@@ -496,7 +496,7 @@ func TestHookRunsWarnNothing(t *testing.T) {
 	tr.init("claude-code")
 	tr.lesson("L-001", "rule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - block-command: '^npm i'\n")
 	tr.write("docs/s.json", `{"blocked":["L-001"]}`)
-	sess := filepath.Join(tr.root, ".scarline", "state", "sessions", "s.json")
+	sess := filepath.Join(tr.root, ".scarcheck", "state", "sessions", "s.json")
 	os.MkdirAll(filepath.Dir(sess), 0o700)
 	symlink(t, "../../../docs/s.json", sess)
 	if b, _ := os.ReadFile(sess); !strings.Contains(string(b), "L-001") {
@@ -509,11 +509,11 @@ func TestHookRunsWarnNothing(t *testing.T) {
 	if s := (&hookCtx{r: tr.repo(), in: hookInput{SessionID: "s"}}).loadSession(); len(s.Blocked) != 0 {
 		t.Errorf("a linked session was read: %+v", s)
 	}
-	if want := ".scarline/state/sessions/s.json " + reasonHSLink; len(warned) != 1 || warned[0] != want {
+	if want := ".scarcheck/state/sessions/s.json " + reasonHSLink; len(warned) != 1 || warned[0] != want {
 		t.Errorf("a typed command's read of a linked session warned %q, want one %q", warned, want)
 	}
 	code, _, se := hkHook("pre-tool-use", tr.root, map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": "npm i x"}})
-	if code != 2 || !strings.Contains(se, "Scarline blocked this command") || len(warned) != 1 {
+	if code != 2 || !strings.Contains(se, "Scarcheck blocked this command") || len(warned) != 1 {
 		t.Errorf("pre-tool-use: exit %d, warned %q; want 2, the first block's text and no new warning:\n%s", code, warned, se)
 	}
 	if refusedWarn == nil {
@@ -637,7 +637,7 @@ func peakHeap(f func()) uint64 {
 // recording a grant reads no record. 300000 records fill 900 KB, under the 1 MB takeAllowance reads.
 func TestAllowanceLogBigLogNoMemory(t *testing.T) {
 	tr, r, _ := blockRepo(t)
-	log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
+	log := filepath.Join(tr.root, ".scarcheck", "state", "allowances.jsonl")
 	f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -662,7 +662,7 @@ func TestAllowanceLogBigLogNoMemory(t *testing.T) {
 func TestAllowanceLogLongLineUsesNoGrant(t *testing.T) {
 	for _, long := range []bool{true, false} {
 		tr, _, g := blockRepo(t)
-		log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
+		log := filepath.Join(tr.root, ".scarcheck", "state", "allowances.jsonl")
 		f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -683,11 +683,11 @@ func TestAllowanceLogLongLineUsesNoGrant(t *testing.T) {
 	}
 }
 
-// Post-tool-use skips .scarline/ and the managed rules files by their names as the disk folds them.
+// Post-tool-use skips .scarcheck/ and the managed rules files by their names as the disk folds them.
 func TestPostToolUseSkipsFoldedNames(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	if _, err := os.Stat(filepath.Join(tr.root, ".SCARLINE")); err != nil {
+	if _, err := os.Stat(filepath.Join(tr.root, ".SCARCHECK")); err != nil {
 		t.Skip("this disk does not ignore letter case")
 	}
 	tr.lesson("L-001", "rule: No lines.\nscope: repo\nstatus: verified\nchecks:\n  - grep: '.+'\n")
@@ -696,7 +696,7 @@ func TestPostToolUseSkipsFoldedNames(t *testing.T) {
 	for _, c := range []struct {
 		p    string
 		code int
-	}{{".SCARLINE/lessons/L-001.md", 0}, {"claude.md", 0}, {"docs/x.md", 2}} {
+	}{{".SCARCHECK/lessons/L-001.md", 0}, {"claude.md", 0}, {"docs/x.md", 2}} {
 		if b, _ := os.ReadFile(filepath.Join(tr.root, c.p)); len(b) == 0 {
 			t.Fatalf("positive control: the disk reads %s", c.p)
 		}
@@ -929,7 +929,7 @@ func TestHooksStatusSaysCannotBeRead(t *testing.T) {
 func TestAllowanceLogOverOneMBUsesNoGrant(t *testing.T) {
 	for _, over := range []bool{false, true} {
 		tr, r, _ := blockRepo(t)
-		log := filepath.Join(tr.root, ".scarline", "state", "allowances.jsonl")
+		log := filepath.Join(tr.root, ".scarcheck", "state", "allowances.jsonl")
 		fi, _ := os.Stat(log)
 		pad := maxAllowLog - int(fi.Size())
 		if over {
@@ -955,15 +955,15 @@ func TestAllowanceLogOverOneMBUsesNoGrant(t *testing.T) {
 func TestHookStateFolderWarned(t *testing.T) {
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	os.MkdirAll(filepath.Join(tr.root, ".scarline", "state", "sessions", "s.json"), 0o700)
+	os.MkdirAll(filepath.Join(tr.root, ".scarcheck", "state", "sessions", "s.json"), 0o700)
 	var warned []string
 	old := refusedWarn
 	refusedWarn = func(rel, reason string) { warned = append(warned, rel+" "+reason) }
 	t.Cleanup(func() { refusedWarn = old })
-	if b := readHookState(tr.repo(), ".scarline/state/sessions/s.json"); b != nil {
+	if b := readHookState(tr.repo(), ".scarcheck/state/sessions/s.json"); b != nil {
 		t.Errorf("a folder read as %q", b)
 	}
-	if want := ".scarline/state/sessions/s.json is a folder"; len(warned) != 1 || warned[0] != want {
+	if want := ".scarcheck/state/sessions/s.json is a folder"; len(warned) != 1 || warned[0] != want {
 		t.Errorf("warned %q, want one %q", warned, want)
 	}
 }
@@ -975,7 +975,7 @@ func TestPromptAllowNoHome(t *testing.T) {
 	tr.lesson("L-001", "rule: Use pnpm.\nscope: repo\nstatus: verified\nchecks:\n  - block-command: '^npm i'\n")
 	t.Setenv("SCAR_TEST_HOME", "not-absolute") // as a user record with no home
 	_, out, _ := hkHook("user-prompt-submit", tr.root, map[string]any{"prompt": "scar:allow L-001 legacy"})
-	if want := "Scarline: could not record scar:allow L-001 (the home folder is not known, so there is no allow key), so nothing was allowed.\n"; out != want {
+	if want := "Scarcheck: could not record scar:allow L-001 (the home folder is not known, so there is no allow key), so nothing was allowed.\n"; out != want {
 		t.Errorf("user-prompt-submit with no home:\n got %q\nwant %q", out, want)
 	}
 }

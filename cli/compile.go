@@ -18,16 +18,17 @@ import (
 
 type target struct {
 	name, file string
-	whole      bool   // Scarline owns the whole file
+	whole      bool   // Scarcheck owns the whole file
 	header     string // written above the block in whole files
+	old        string // the file's name before the rename to Scarcheck: read when file is missing, removed after the write
 }
 
 var allTargets = []target{
 	{name: "claude-code", file: "CLAUDE.md"},
 	{name: "codex", file: "AGENTS.md"},
-	{name: "cursor", file: ".cursor/rules/scarline.mdc", whole: true,
-		header: "---\ndescription: Scarline lessons for this repo. Managed by scar compile.\nalwaysApply: true\n---\n"},
-	{name: "cline", file: ".clinerules/scarline.md", whole: true},
+	{name: "cursor", file: ".cursor/rules/scarcheck.mdc", old: ".cursor/rules/scarline.mdc", whole: true,
+		header: "---\ndescription: Scarcheck lessons for this repo. Managed by scar compile.\nalwaysApply: true\n---\n"},
+	{name: "cline", file: ".clinerules/scarcheck.md", old: ".clinerules/scarline.md", whole: true},
 	{name: "copilot", file: ".github/copilot-instructions.md"},
 }
 
@@ -108,11 +109,11 @@ func compileDestOf(r *Repo, targets []string) (compileDest, *HSError) {
 }
 
 // localOnly: git ignores the home's config.toml in the home's own work tree and tracks no file
-// under .scarline/, the rule scar init --local uses. git never counts a tracked file as ignored, so
+// under .scarcheck/, the rule scar init --local uses. git never counts a tracked file as ignored, so
 // a repo that shares its config, or will once it is committed, is not; nor is one that ignores its
 // config but commits lessons, whose publisher's lesson text would reach the workspace's files.
 func localOnly(r *Repo) (bool, *HSError) {
-	_, err := runGit(r.home(), "check-ignore", "-q", "--", ".scarline/config.toml")
+	_, err := runGit(r.home(), "check-ignore", "-q", "--", ".scarcheck/config.toml")
 	switch {
 	case exitCode(err) == 1:
 		return false, nil
@@ -126,16 +127,16 @@ func localOnly(r *Repo) (bool, *HSError) {
 	return tracked == "", nil
 }
 
-// trackedHome is the first path git tracks under .scarline/ in the work tree at dir, "" for none.
+// trackedHome is the first path git tracks under .scarcheck/ in the work tree at dir, "" for none.
 // It reads the index listing, since a pathspec is literal and so matches case, and counts any first
-// part a disk could open as .scarline (likeName): .SCARLINE/lessons/L-001.md is read as
-// .scarline/lessons/L-001.md where the disk ignores case. The listing is streamed and stops at the
+// part a disk could open as .scarcheck (likeName): .SCARCHECK/lessons/L-001.md is read as
+// .scarcheck/lessons/L-001.md where the disk ignores case. The listing is streamed and stops at the
 // first such path, so no index is held whole.
 func trackedHome(dir string) (string, error) {
 	found := ""
 	errFound := errors.New("found")
 	err := gitEach(dir, func(rec []byte, cut bool) error {
-		if first, _, _ := bytes.Cut(rec, []byte{'/'}); likeName(string(first), ".scarline") {
+		if first, _, _ := bytes.Cut(rec, []byte{'/'}); likeName(string(first), ".scarcheck") {
 			found = string(rec)
 			return errFound
 		}
@@ -208,22 +209,22 @@ func rulesFiles(r *Repo) ([]rulesFile, *HSError) {
 }
 
 var (
-	startRe   = regexp.MustCompile(`(?m)^<!-- scarline:start v1 sha=([0-9a-f]{12}) -->\n`)
-	anyMark   = regexp.MustCompile(`(?m)^<!-- scarline:(start|end)\b.*$`)
-	startLine = regexp.MustCompile(`(?m)^<!-- scarline:start\b.*$`)
-	endMark   = "<!-- scarline:end -->"
+	startRe   = regexp.MustCompile(`(?m)^<!-- scarcheck:start v1 sha=([0-9a-f]{12}) -->\n`)
+	anyMark   = regexp.MustCompile(`(?m)^<!-- scarcheck:(start|end)\b.*$`)
+	startLine = regexp.MustCompile(`(?m)^<!-- scarcheck:start\b.*$`)
+	endMark   = "<!-- scarcheck:end -->"
 	lineID    = regexp.MustCompile(`(?m)^- \*\*(L-\d+)\*\* (.*)$`)
 
 	// A line is a marker only when the whole line is exactly one; a workspace block's name its repo.
-	plainStartRe = regexp.MustCompile(`^<!-- scarline:start v1 sha=([0-9a-f]{12}) -->$`)
-	namedStartRe = regexp.MustCompile(`^<!-- scarline:start v1 sha=([0-9a-f]{12}) repo=([A-Za-z0-9._/-]+) -->$`)
-	namedEndRe   = regexp.MustCompile(`^<!-- scarline:end repo=([A-Za-z0-9._/-]+) -->$`)
+	plainStartRe = regexp.MustCompile(`^<!-- scarcheck:start v1 sha=([0-9a-f]{12}) -->$`)
+	namedStartRe = regexp.MustCompile(`^<!-- scarcheck:start v1 sha=([0-9a-f]{12}) repo=([A-Za-z0-9._/-]+) -->$`)
+	namedEndRe   = regexp.MustCompile(`^<!-- scarcheck:end repo=([A-Za-z0-9._/-]+) -->$`)
 )
 
 func namedStart(sha, name string) string {
-	return "<!-- scarline:start v1 sha=" + sha + " repo=" + name + " -->"
+	return "<!-- scarcheck:start v1 sha=" + sha + " repo=" + name + " -->"
 }
-func namedEnd(name string) string { return "<!-- scarline:end repo=" + name + " -->" }
+func namedEnd(name string) string { return "<!-- scarcheck:end repo=" + name + " -->" }
 
 // markLine is a line that starts like a marker: from and to are its bytes without the newline.
 type markLine struct {
@@ -311,7 +312,7 @@ func maskBlocks(old, name, inner string) blockMask {
 			switch {
 			case name == "":
 			case k.open:
-				put(k.from, k.to, "<!-- scarline:start v1 sha="+k.sha+" -->")
+				put(k.from, k.to, "<!-- scarcheck:start v1 sha="+k.sha+" -->")
 			default:
 				put(k.from, k.to, endMark)
 			}
@@ -386,8 +387,8 @@ func blockSHA(inner string) string {
 // renderInner is the text between the markers.
 func renderInner(repo string, ls []*Lesson) string {
 	var b strings.Builder
-	b.WriteString("<!-- Managed by scar compile. Edit .scarline/lessons/, not this block. -->\n")
-	b.WriteString("## Scarline lessons\n\n")
+	b.WriteString("<!-- Managed by scar compile. Edit .scarcheck/lessons/, not this block. -->\n")
+	b.WriteString("## Scarcheck lessons\n\n")
 	b.WriteString("Verified lessons for " + oneLine(repo) + ". Each one has a check that runs in pre-commit and CI.\n\n")
 	for _, l := range ls {
 		b.WriteString(lessonLine(l) + "\n")
@@ -399,8 +400,8 @@ func renderInner(repo string, ls []*Lesson) string {
 // the workspace only: the config's repo value is not written there.
 func renderNamed(name string, ls []*Lesson) string {
 	var b strings.Builder
-	b.WriteString("Scarline lessons for " + name + "/. Their paths are inside that folder.\n")
-	b.WriteString("<!-- Managed by scar compile. Edit " + name + "/.scarline/lessons/, not this block. -->\n")
+	b.WriteString("Scarcheck lessons for " + name + "/. Their paths are inside that folder.\n")
+	b.WriteString("<!-- Managed by scar compile. Edit " + name + "/.scarcheck/lessons/, not this block. -->\n")
 	b.WriteString("Each one has a check that runs in pre-commit and CI.\n\n")
 	for _, l := range ls {
 		b.WriteString(lessonLine(l) + "\n")
@@ -421,7 +422,7 @@ func lessonLine(l *Lesson) string {
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func blockText(inner string) string {
-	return "<!-- scarline:start v1 sha=" + blockSHA(inner) + " -->\n" + inner + endMark + "\n"
+	return "<!-- scarcheck:start v1 sha=" + blockSHA(inner) + " -->\n" + inner + endMark + "\n"
 }
 
 // splice returns the file with a fresh block. handEdited is true when the block's text
@@ -497,7 +498,16 @@ func forceSplice(old, inner string) string {
 	return old[:s] + block + after
 }
 
-var endLine = regexp.MustCompile(`(?m)^<!-- scarline:end -->$`)
+var endLine = regexp.MustCompile(`(?m)^<!-- scarcheck:end -->$`)
+
+// legacyMark is a block marker written before the rename to Scarcheck. ourMarks reads it, and the
+// old Cursor header, as the new ones, so an old block is replaced in place, not added to.
+var legacyMark = regexp.MustCompile(`(?m)^<!-- scarline:(start|end)\b`)
+
+func ourMarks(s string) string {
+	s = strings.Replace(s, "\ndescription: Scarline lessons for this repo.", "\ndescription: Scarcheck lessons for this repo.", 1)
+	return legacyMark.ReplaceAllString(s, "<!-- scarcheck:$1")
+}
 
 // handEditedLines names the lines of the block named name that changed, for the SC020 message.
 func handEditedLines(file, name string) string {
@@ -512,7 +522,7 @@ func handEditedLines(file, name string) string {
 		}
 	}
 	if m == nil {
-		return "The scarline markers were changed or removed."
+		return "The scarcheck markers were changed or removed."
 	}
 	first := strings.Count(file[:m[1]], "\n") + 1
 	return fmt.Sprintf("The block starting at line %d changed after the last compile.", first)
@@ -701,9 +711,9 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	}
 	// Config text goes into the repo's own block through oneLine; a hidden character in it is refused.
 	if at := hiddenAt(oneLine(r.Cfg.Repo), false, false); at != "" && dest.block == "" && len(names) > 0 {
-		return &HSError{Code: "SC001", Exit: 2, Message: "The repo name in .scarline/config.toml holds a hidden character (" + at + ")",
+		return &HSError{Code: "SC001", Exit: 2, Message: "The repo name in .scarcheck/config.toml holds a hidden character (" + at + ")",
 			Why: "It would be written into the rules files, where a reader cannot see it.",
-			Fix: []string{"Set repo in .scarline/config.toml to plain text, then scar compile"}}
+			Fix: []string{"Set repo in .scarcheck/config.toml to plain text, then scar compile"}}
 	}
 	render := func(ls []*Lesson) string {
 		if dest.block != "" {
@@ -736,7 +746,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	}
 	var rows []row
 	seen := map[string]string{}
-	type write struct{ key, file, out string } // file as named, raw
+	type write struct{ key, file, out, drop string } // file as named, raw; drop: the old-named file to remove after
 	var writes []write                         // in target order, so a write that fails leaves a known set written before it
 	d := dest.d
 	for _, n := range names {
@@ -756,13 +766,24 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			continue
 		}
 		seen[key] = visible(name)
-		oldB, err := d.readIn(key, maxRulesFile, inRepoLinks)
+		readKey, drop := key, ""
+		if t.old != "" { // the file still has its Scarline name: read it, write the new name, then remove it
+			if _, err := d.statIn(key, inRepoLinks); errors.Is(err, fs.ErrNotExist) {
+				if k, err := d.resolveIn(t.old, inRepoLinks); err == nil {
+					if _, err := d.statIn(k, inRepoLinks); err == nil {
+						readKey, drop = k, k
+					}
+				}
+			}
+		}
+		oldB, err := d.readIn(readKey, maxRulesFile, inRepoLinks)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return refusalErr("SC020", name, err)
 		}
 		// CRLF files are spliced as LF and written back as CRLF, so the sha stays stable.
 		crlf := strings.Contains(string(oldB), "\r\n")
-		old := strings.ReplaceAll(string(oldB), "\r\n", "\n")
+		raw := strings.ReplaceAll(string(oldB), "\r\n", "\n")
+		old := ourMarks(raw)
 		// Each compile reads and replaces only its own block: the others are masked.
 		m := maskBlocks(old, dest.block, inner)
 		if len(kept) == 0 && !anyMark.MatchString(m.text) {
@@ -799,12 +820,12 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		} else {
 			rw.add, rw.mod, rw.del = changes(oldInner, kept)
 			rw.change = changeWord(rw.add, rw.mod, rw.del)
-			rw.changed = out != old
+			rw.changed = out != raw || drop != ""
 			if rw.changed {
 				if crlf {
 					out = strings.ReplaceAll(out, "\n", "\r\n")
 				}
-				writes = append(writes, write{key, name, out})
+				writes = append(writes, write{key, name, out, drop})
 			}
 		}
 		rows = append(rows, rw)
@@ -865,7 +886,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		nfiles := len(writes)
 		for _, rw := range rows {
 			if rw.edited {
-				u.Result("%s %s: the Scarline block was edited by hand, it would be skipped", u.sym("✗"), rw.file)
+				u.Result("%s %s: the Scarcheck block was edited by hand, it would be skipped", u.sym("✗"), rw.file)
 			}
 		}
 		u.Out("Nothing written (dry run) · %s would change · %s / %s tokens", plural(nfiles, "file", "files"), thousands(used), thousands(budget))
@@ -878,7 +899,7 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 			switch {
 			case rw.edited:
 				stale++
-				u.Result("%s %s: the Scarline block was edited by hand", u.sym("✗"), rw.file)
+				u.Result("%s %s: the Scarcheck block was edited by hand", u.sym("✗"), rw.file)
 			case rw.changed:
 				stale++
 				u.Result("%s %s is out of date · %s", u.sym("✗"), rw.file, rw.change)
@@ -894,7 +915,13 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 	}
 
 	for i, w := range writes {
-		if err := d.writeIn(w.key, []byte(w.out), 0o644, inRepoLinks); err != nil {
+		err := d.writeIn(w.key, []byte(w.out), 0o644, inRepoLinks)
+		if err == nil && w.drop != "" {
+			if err = d.removeIn(w.drop, inRepoLinks); errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		}
+		if err != nil {
 			herr := refusalErr("SC020", w.file, err)
 			if i == 0 {
 				return herr
@@ -932,9 +959,9 @@ func runCompile(g *Global, r *Repo, o compileOpts) *HSError {
 		for _, e := range editedRows {
 			files = append(files, e.file)
 		}
-		return &HSError{Code: "SC020", Exit: 1, Message: rw.file + ": the Scarline block was edited by hand",
+		return &HSError{Code: "SC020", Exit: 1, Message: rw.file + ": the Scarcheck block was edited by hand",
 			Why: rw.why + " Compiling\nwould overwrite that edit, so " + strings.Join(files, ", ") + " was skipped.",
-			Fix: []string{"Move your text above the scarline:start line, then scar compile",
+			Fix: []string{"Move your text above the scarcheck:start line, then scar compile",
 				"Make it a lesson: scar learn --rule \"...\" · drop it: scar compile --force"}}
 	}
 	u.Out("%s written · budget %s / %s · %s", plural(len(writes), "file", "files"), thousands(used), thousands(budget), ms(time.Since(start)))

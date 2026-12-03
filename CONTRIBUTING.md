@@ -1,6 +1,6 @@
-# Contributing to Scarline
+# Contributing to Scarcheck
 
-Thanks for helping. Scarline is small on purpose: a fast, offline CLI with few dependencies.
+Thanks for helping. Scarcheck is small on purpose: a fast, offline CLI with few dependencies.
 
 ## Set up
 
@@ -21,7 +21,7 @@ cd cli && gofmt -l . && go vet ./... && go vet -tags scartest ./... && go test -
 
 The suite takes about 10 minutes. Tests need `-tags scartest`.
 
-## Rules that keep Scarline trustworthy
+## Rules that keep Scarcheck trustworthy
 
 - **Offline only.** The CLI and its hooks make no network calls. Session transcripts and repository files never leave the machine.
 - **Fast hooks.** `scar hook` runs on every agent tool call. Keep it to a few milliseconds.

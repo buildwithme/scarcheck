@@ -1,6 +1,6 @@
 {
   "generated_at": "2026-11-29T21:15:28Z",
-  "scar_version": "scarline 0.1.0-dev",
+  "scar_version": "scarcheck 0.1.0-dev",
   "machine": {
     "os": "macOS 26.6.2",
     "arch": "arm64",

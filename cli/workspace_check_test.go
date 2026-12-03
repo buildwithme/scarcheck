@@ -63,7 +63,7 @@ func errOf(env map[string]any) string {
 // then its fix; it returns the fix's sha.
 func fixRepo(t *testing.T, f *fixture, dir string, extra map[string]string) string {
 	t.Helper()
-	files := map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/.gitkeep": ""}
+	files := map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/.gitkeep": ""}
 	for k, v := range extra {
 		files[k] = v
 	}
@@ -79,7 +79,7 @@ func fixRepo(t *testing.T, f *fixture, dir string, extra map[string]string) stri
 
 func lessonEntries(t *testing.T, home string) []string {
 	t.Helper()
-	ents, err := os.ReadDir(filepath.Join(home, ".scarline", "lessons"))
+	ents, err := os.ReadDir(filepath.Join(home, ".scarcheck", "lessons"))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestWorkspaceCheckAtTheRoot(t *testing.T) {
 	putFile(t, filepath.Join(ws, "a", "a.js"), "import x from \"moment\"\n") // untracked: a changed file
 	f.repo(filepath.Join(ws, "b"), setUp(nil))
 	putFile(t, filepath.Join(ws, "b", "b.js"), "import x from \"dayjs\"\n")
-	f.repo(filepath.Join(ws, "c"), setUp(map[string]string{".scarline/lessons/L-002.md": "---\nid: [\n---\n"}))
+	f.repo(filepath.Join(ws, "c"), setUp(map[string]string{".scarcheck/lessons/L-002.md": "---\nid: [\n---\n"}))
 	f.repo(filepath.Join(ws, "d"), map[string]string{"d.js": "import x from \"moment\"\n"})
 
 	out, code := wsRun(t, ws, "check")
@@ -179,7 +179,7 @@ func TestWorkspaceCheckAtTheRoot(t *testing.T) {
 		t.Setenv("CI", c.ci)
 		env, code := wsJSON(t, ws, c.args...)
 		e, _ := env["error"].(map[string]any)
-		if code != 3 || errOf(env) != "SC003" || e["message"] != "This repo is not set up for Scarline" {
+		if code != 3 || errOf(env) != "SC003" || e["message"] != "This repo is not set up for Scarcheck" {
 			t.Errorf("%s at the root: exit %d, error %v, want today's SC003", c.name, code, e)
 		}
 	}
@@ -192,7 +192,7 @@ func TestWorkspaceCheckSkipUnset(t *testing.T) {
 	dir := filepath.Join(wsTemp(t), "plain")
 	f.repo(dir, map[string]string{"a.js": "x\n"})
 	out, code := wsRun(t, dir, "check", "--staged", "--skip-unset")
-	if code != 0 || out != "scarline: "+dir+" is not set up, lesson checks skipped\n" {
+	if code != 0 || out != "scarcheck: "+dir+" is not set up, lesson checks skipped\n" {
 		t.Errorf("--staged --skip-unset in a repo with no home: exit %d, want 0 and the skip line\n%q", code, out)
 	}
 	if out, code := wsRun(t, dir, "check", "--staged"); code != 3 || !strings.Contains(out, "SC003 · exit 3") {
@@ -265,7 +265,7 @@ func TestWorkspaceCheckLearnFromTheRoot(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "✓ Found "+fix[:7]+" in app\n") || !strings.Contains(out, "L-001 verified") {
 		t.Fatalf("one repo holds the fix: exit %d\n%s", code, out)
 	}
-	if !strings.Contains(fileBytes(filepath.Join(app, ".scarline", "lessons", "L-001.md")), "status: verified") {
+	if !strings.Contains(fileBytes(filepath.Join(app, ".scarcheck", "lessons", "L-001.md")), "status: verified") {
 		t.Error("the lesson saved in app is not verified")
 	}
 	// A main checkout and its worktree, both below the root, are one home: found once.
@@ -314,7 +314,7 @@ func TestWorkspaceCheckRootBelowAnOuterRepo(t *testing.T) {
 	ws := filepath.Join(o, "ws")
 	f.repo(ws, map[string]string{"README.md": "ws\n"})
 	app := filepath.Join(ws, "app")
-	fix := fixRepo(t, f, app, map[string]string{".scarline/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
+	fix := fixRepo(t, f, app, map[string]string{".scarcheck/lessons/L-001.md": "---\nid: L-001\n" + mistakeLesson + "---\n"})
 	if h, err := findHome(ws); err != nil || h.way != outerHome || h.home != o {
 		t.Fatalf("control: step 1 at ws = %+v, %v, want the outer candidate o", h, err)
 	}
@@ -338,7 +338,7 @@ func TestWorkspaceCheckCandidatesPerWorktree(t *testing.T) {
 	noAgent(t)
 	tmp := wsTemp(t)
 	m := filepath.Join(tmp, "main")
-	f.repo(m, map[string]string{".scarline/config.toml": "version = 1\n", ".scarline/lessons/.gitkeep": "", "a.js": "import x from \"moment\"\n"})
+	f.repo(m, map[string]string{".scarcheck/config.toml": "version = 1\n", ".scarcheck/lessons/.gitkeep": "", "a.js": "import x from \"moment\"\n"})
 	wt := filepath.Join(tmp, "wt")
 	f.git(m, "worktree", "add", "-q", wt)
 	id := worktreeID(t, wt)
@@ -352,7 +352,7 @@ func TestWorkspaceCheckCandidatesPerWorktree(t *testing.T) {
 		j, _ := json.Marshal(c)
 		b.Write(append(j, '\n'))
 	}
-	putFile(t, filepath.Join(m, ".scarline", "state", "candidates.jsonl"), b.String())
+	putFile(t, filepath.Join(m, ".scarcheck", "state", "candidates.jsonl"), b.String())
 	for _, d := range []string{m, wt} {
 		putFile(t, filepath.Join(d, "a.js"), "import x from \"dayjs\"\n")
 		f.git(d, "commit", "-qam", "fix: use dayjs")
@@ -374,7 +374,7 @@ func TestWorkspaceCheckCandidatesPerWorktree(t *testing.T) {
 
 	// A Fix line quotes what a candidate holds, so pasting it runs nothing in it; text visible
 	// would escape gets no runnable line. m-2's correction has no fix commit after it yet.
-	cands, err := os.OpenFile(filepath.Join(m, ".scarline", "state", "candidates.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+	cands, err := os.OpenFile(filepath.Join(m, ".scarcheck", "state", "candidates.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,17 +416,17 @@ func TestWorkspaceCheckInitLocal(t *testing.T) {
 	f.repo(solo, map[string]string{"CLAUDE.md": "# solo\n", "AGENTS.md": "# solo\n"})
 	exclude(solo)
 	out, code := wsRun(t, solo, init...)
-	if code != 0 || !strings.Contains(out, "Local only: git ignores .scarline/. Its lessons stay on this machine.") ||
+	if code != 0 || !strings.Contains(out, "Local only: git ignores .scarcheck/. Its lessons stay on this machine.") ||
 		!strings.Contains(out, "Installed no Codex hooks") {
 		t.Fatalf("scar init --local: exit %d\n%s", code, out)
 	}
-	if got := fileBytes(filepath.Join(solo, ".scarline", ".gitignore")); got != "*\n" {
-		t.Errorf(".scarline/.gitignore = %q, want *", got)
+	if got := fileBytes(filepath.Join(solo, ".scarcheck", ".gitignore")); got != "*\n" {
+		t.Errorf(".scarcheck/.gitignore = %q, want *", got)
 	}
 	if st := f.git(solo, "status", "--porcelain", "--untracked-files=all"); st != "" {
 		t.Errorf("git status after scar init --local:\n%s", st)
 	}
-	if cfg := fileBytes(filepath.Join(solo, ".scarline", "config.toml")); !strings.Contains(cfg, "targets = []\n") {
+	if cfg := fileBytes(filepath.Join(solo, ".scarcheck", "config.toml")); !strings.Contains(cfg, "targets = []\n") {
 		t.Errorf("outside a workspace compile.targets is not []:\n%s", cfg)
 	}
 	if s := fileBytes(filepath.Join(solo, ".claude", "settings.local.json")); !strings.Contains(s, "scar hook claude-code") {
@@ -454,25 +454,25 @@ func TestWorkspaceCheckInitLocal(t *testing.T) {
 	app := filepath.Join(ws, "app")
 	f.repo(app, map[string]string{"CLAUDE.md": "# app\n"})
 	exclude(app)
-	if out, code := wsRun(t, app, init...); code != 0 || !strings.Contains(fileBytes(filepath.Join(app, ".scarline", "config.toml")), "targets = [\"claude-code\"]\n") {
-		t.Errorf("scar init --local in a workspace: exit %d, config:\n%s\n%s", code, fileBytes(filepath.Join(app, ".scarline", "config.toml")), out)
+	if out, code := wsRun(t, app, init...); code != 0 || !strings.Contains(fileBytes(filepath.Join(app, ".scarcheck", "config.toml")), "targets = [\"claude-code\"]\n") {
+		t.Errorf("scar init --local in a workspace: exit %d, config:\n%s\n%s", code, fileBytes(filepath.Join(app, ".scarcheck", "config.toml")), out)
 	}
 
-	// A tracked .scarline/ file, or a settings file git does not ignore: nothing is written.
+	// A tracked .scarcheck/ file, or a settings file git does not ignore: nothing is written.
 	shared := filepath.Join(tmp, "shared")
-	f.repo(shared, map[string]string{".scarline/notes.md": "x\n"})
+	f.repo(shared, map[string]string{".scarcheck/notes.md": "x\n"})
 	exclude(shared)
 	seen := f.git(shared, "status", "--porcelain", "--untracked-files=all", "--ignored")
 	env, code := wsJSON(t, shared, init[1:]...)
-	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "SC001" || e["message"] != "This repo shares .scarline/ through git, so it cannot be local only" {
-		t.Errorf("a tracked .scarline file: exit %d, %v", code, env["error"])
+	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "SC001" || e["message"] != "This repo shares .scarcheck/ through git, so it cannot be local only" {
+		t.Errorf("a tracked .scarcheck file: exit %d, %v", code, env["error"])
 	}
 	open := filepath.Join(tmp, "open")
 	f.repo(open, map[string]string{"README.md": "x\n"})
 	env, code = wsJSON(t, open, init[1:]...)
 	// The same error as scar hooks install claude-code --scope local gives there.
 	if e, _ := env["error"].(map[string]any); code != 1 || errOf(env) != "SC041" ||
-		e["message"] != "git does not ignore .claude/settings.local.json here, so Scarline would add a file your team sees" ||
+		e["message"] != "git does not ignore .claude/settings.local.json here, so Scarcheck would add a file your team sees" ||
 		!slices.Equal(e["fix"].([]any), []any{"Add .claude/settings.local.json to .git/info/exclude, then run this again"}) {
 		t.Errorf("a settings file git does not ignore: exit %d, %v", code, env["error"])
 	}
@@ -502,40 +502,40 @@ func TestWorkspaceCheckInitLocal(t *testing.T) {
 	if out, code := wsRun(t, nwt, init...); code != 0 {
 		t.Fatalf("scar init --local in a worktree with no home: exit %d\n%s", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(bare, ".scarline", "config.toml")); err != nil {
+	if _, err := os.Stat(filepath.Join(bare, ".scarcheck", "config.toml")); err != nil {
 		t.Errorf("--local in a worktree did not set up the main checkout: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(nwt, ".scarline")); err == nil {
+	if _, err := os.Stat(filepath.Join(nwt, ".scarcheck")); err == nil {
 		t.Error("--local in a worktree set up the worktree itself")
 	}
 }
 
-// Check 15: a file tracked as .SCARLINE/x is under .scarline/ on a disk that ignores case, though
-// git's literal pathspec .scarline does not match it: scar init --local is SC001 and writes nothing.
+// Check 15: a file tracked as .SCARCHECK/x is under .scarcheck/ on a disk that ignores case, though
+// git's literal pathspec .scarcheck does not match it: scar init --local is SC001 and writes nothing.
 func TestWorkspaceCheckInitLocalTrackedOtherCase(t *testing.T) {
 	f := newFixture(t)
 	noAgent(t)
 	dir := filepath.Join(wsTemp(t), "shared")
-	f.repo(dir, map[string]string{".SCARLINE/x": "x\n"})
-	if _, err := os.Stat(filepath.Join(dir, ".scarline", "x")); err != nil {
-		t.Skipf("the temp disk is case-sensitive (%v): .scarline/ names no folder here", err)
+	f.repo(dir, map[string]string{".SCARCHECK/x": "x\n"})
+	if _, err := os.Stat(filepath.Join(dir, ".scarcheck", "x")); err != nil {
+		t.Skipf("the temp disk is case-sensitive (%v): .scarcheck/ names no folder here", err)
 	}
 	putFile(t, filepath.Join(dir, ".git", "info", "exclude"), ".claude/settings.local.json\n")
-	if ls, err := git(dir, "ls-files", "-z", "--", ".scarline"); ls != "" || err != nil {
-		t.Fatalf("positive control: the literal pathspec .scarline lists %q, %v", ls, err)
+	if ls, err := git(dir, "ls-files", "-z", "--", ".scarcheck"); ls != "" || err != nil {
+		t.Fatalf("positive control: the literal pathspec .scarcheck lists %q, %v", ls, err)
 	}
 	seen := f.git(dir, "status", "--porcelain", "--untracked-files=all", "--ignored")
-	before := entriesUnder(t, filepath.Join(dir, ".SCARLINE"))
+	before := entriesUnder(t, filepath.Join(dir, ".SCARCHECK"))
 	env, code := wsJSON(t, dir, "init", "--local", "--yes", "--no-import")
 	if e, _ := env["error"].(map[string]any); code != 2 || errOf(env) != "SC001" ||
-		e["message"] != "This repo shares .scarline/ through git, so it cannot be local only" || e["why"] != "git tracks .SCARLINE/x." {
-		t.Errorf("a tracked .SCARLINE/x: exit %d, %v", code, env["error"])
+		e["message"] != "This repo shares .scarcheck/ through git, so it cannot be local only" || e["why"] != "git tracks .SCARCHECK/x." {
+		t.Errorf("a tracked .SCARCHECK/x: exit %d, %v", code, env["error"])
 	}
 	if st := f.git(dir, "status", "--porcelain", "--untracked-files=all", "--ignored"); st != seen {
 		t.Errorf("a refused scar init --local wrote files:\n%s", st)
 	}
-	if after := entriesUnder(t, filepath.Join(dir, ".SCARLINE")); !maps.Equal(after, before) {
-		t.Errorf("a refused scar init --local wrote in .SCARLINE/:\n%v", after)
+	if after := entriesUnder(t, filepath.Join(dir, ".SCARCHECK")); !maps.Equal(after, before) {
+		t.Errorf("a refused scar init --local wrote in .SCARCHECK/:\n%v", after)
 	}
 }
 
@@ -549,20 +549,20 @@ func TestWorkspaceCheckLessonIDsNeverClash(t *testing.T) {
 	other := "---\nid: L-001\nrule: Saved by the other run.\nscope: repo\nstatus: draft\n---\n"
 	t.Cleanup(func() { repoLinkSeam = nil })
 	repoLinkSeam = func(rel string) error {
-		if rel == ".scarline/lessons/L-001.md" {
+		if rel == ".scarcheck/lessons/L-001.md" {
 			repoLinkSeam = nil
 			putFile(t, filepath.Join(dir, rel), other) // the second scar learn saves L-001 between the number and the link
 		}
 		return nil
 	}
 	out, code := wsRun(t, dir, learn...)
-	if code != 0 || !strings.Contains(out, "L-002 verified · .scarline/lessons/L-002.md · saved as L-002 (L-001 was taken meanwhile)") {
+	if code != 0 || !strings.Contains(out, "L-002 verified · .scarcheck/lessons/L-002.md · saved as L-002 (L-001 was taken meanwhile)") {
 		t.Fatalf("a parallel save of L-001: exit %d\n%s", code, out)
 	}
-	if got := fileBytes(filepath.Join(dir, ".scarline", "lessons", "L-001.md")); got != other {
+	if got := fileBytes(filepath.Join(dir, ".scarcheck", "lessons", "L-001.md")); got != other {
 		t.Errorf("L-001 was replaced:\n%s", got)
 	}
-	if got := fileBytes(filepath.Join(dir, ".scarline", "lessons", "L-002.md")); !strings.Contains(got, "id: L-002\n") || !strings.Contains(got, "status: verified") {
+	if got := fileBytes(filepath.Join(dir, ".scarcheck", "lessons", "L-002.md")); !strings.Contains(got, "id: L-002\n") || !strings.Contains(got, "status: verified") {
 		t.Errorf("L-002 is not the new lesson rendered with its id:\n%s", got)
 	}
 
@@ -604,7 +604,7 @@ func TestWorkspaceCheckTrustNeedsAPerson(t *testing.T) {
 	t.Setenv("LC_ALL", "en_US.UTF-8")
 	t.Cleanup(func() { agentParentSeam = nil })
 	command := `test "$(cat a.txt)" = good`
-	trusted := filepath.Join(r.root, ".scarline", "state", "trusted.jsonl")
+	trusted := filepath.Join(r.root, ".scarcheck", "state", "trusted.jsonl")
 	records := func() int { b, _ := os.ReadFile(trusted); return len(lines(string(b))) }
 	trustLine := "L-001 has a command check that is not trusted on this machine: " + command
 	how := "A person trusts it by running scar lessons verify L-001 in a terminal outside the agent app."
@@ -660,8 +660,8 @@ func TestWorkspaceCheckCIInAWorktree(t *testing.T) {
 	tmp := wsTemp(t)
 	marker := filepath.Join(tmp, "ran")
 	m := filepath.Join(tmp, "main")
-	f.repo(m, map[string]string{".scarline/config.toml": "version = 1\n",
-		".scarline/lessons/L-001.md": "---\nid: L-001\nrule: Touch it.\nscope: repo\nstatus: verified\nchecks:\n  - command: \"touch '" + marker + "'\"\n---\n"})
+	f.repo(m, map[string]string{".scarcheck/config.toml": "version = 1\n",
+		".scarcheck/lessons/L-001.md": "---\nid: L-001\nrule: Touch it.\nscope: repo\nstatus: verified\nchecks:\n  - command: \"touch '" + marker + "'\"\n---\n"})
 	wt := filepath.Join(tmp, "wt")
 	f.git(m, "worktree", "add", "-q", wt)
 	// The control: in the main checkout the lesson is reviewed at HEAD, so --ci runs its command.
@@ -686,7 +686,7 @@ func TestWorkspaceCheckReviewText(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "L-001 verified") {
 		t.Fatalf("scar learn with reviewer text: exit %d\n%s", code, out)
 	}
-	raw := fileBytes(filepath.Join(dir, ".scarline", "lessons", "L-001.md"))
+	raw := fileBytes(filepath.Join(dir, ".scarcheck", "lessons", "L-001.md"))
 	front, body, _ := strings.Cut(strings.TrimPrefix(raw, "---\n"), "\n---\n")
 	if !strings.Contains(body, "\nFound in review: moment is still imported in a.js\nVerified by: TestNoMoment\n") {
 		t.Errorf("the body has no review lines:\n%s", raw)
@@ -746,14 +746,14 @@ func TestWorkspaceCheckAgentAllow(t *testing.T) {
 	// Local only: config.toml ignored by git.
 	local := filepath.Join(tmp, "local")
 	f.repo(local, map[string]string{"README.md": "x\n"})
-	for name, s := range setUp(map[string]string{".scarline/config.toml": cfg, ".scarline/.gitignore": "*\n"}) {
+	for name, s := range setUp(map[string]string{".scarcheck/config.toml": cfg, ".scarcheck/.gitignore": "*\n"}) {
 		putFile(t, filepath.Join(local, name), s)
 	}
 	putFile(t, filepath.Join(local, "a.js"), "import x from \"moment\"\n")
 	check("an untracked config", local, 1, true)
 	// Committed in the main checkout: honored there (guard), not in its worktree.
 	m := filepath.Join(tmp, "main")
-	f.repo(m, setUp(map[string]string{".scarline/config.toml": cfg}))
+	f.repo(m, setUp(map[string]string{".scarcheck/config.toml": cfg}))
 	wt := filepath.Join(tmp, "wt")
 	f.git(m, "worktree", "add", "-q", wt)
 	for _, d := range []string{m, wt} {

@@ -34,11 +34,11 @@ func newE2ERepo(t *testing.T, timeoutMS int, files map[string]string) *e2eRepo {
 	t.Helper()
 	tr := newTestRepo(t)
 	tr.init("claude-code")
-	cfg := tr.read(".scarline/config.toml")
+	cfg := tr.read(".scarcheck/config.toml")
 	if !strings.Contains(cfg, "timeout_ms = 3000") {
 		t.Fatalf("the config scar init wrote has no timeout_ms = 3000:\n%s", cfg)
 	}
-	tr.write(".scarline/config.toml", strings.Replace(cfg, "timeout_ms = 3000", "timeout_ms = "+strconv.Itoa(timeoutMS), 1))
+	tr.write(".scarcheck/config.toml", strings.Replace(cfg, "timeout_ms = 3000", "timeout_ms = "+strconv.Itoa(timeoutMS), 1))
 	for name, s := range files {
 		tr.write(name, s)
 	}
@@ -71,11 +71,11 @@ func (r *e2eRepo) trust(t *testing.T, id string) {
 	}
 }
 
-// state is every path under .scarline with its bytes: what a saved draft or lesson changes.
+// state is every path under .scarcheck with its bytes: what a saved draft or lesson changes.
 func (r *e2eRepo) state(t *testing.T) map[string]string {
 	t.Helper()
 	st := map[string]string{}
-	err := filepath.WalkDir(filepath.Join(r.root, ".scarline"), func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(r.root, ".scarcheck"), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			st[p] = "folder"
 			return err
@@ -344,7 +344,7 @@ func (r *e2eRepo) cancelledRun(t *testing.T, code int, output string, before map
 		t.Errorf("the cancel left %v", left)
 	}
 	if after := r.state(t); !maps.Equal(before, after) {
-		t.Errorf("the cancel saved something under .scarline:\nbefore %q\nafter  %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+		t.Errorf("the cancel saved something under .scarcheck:\nbefore %q\nafter  %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
 	}
 }
 
@@ -652,7 +652,7 @@ func TestFillEndToEndSizeCapBeforeTheTempFolder(t *testing.T) {
 	}
 	limitSeam(t, &fillMaxBytes, 1024)
 	_, se = r.hs(3, "lessons", "verify", "L-001")
-	if !strings.Contains(se, "Scarline does not replay this commit: more than 1 GB of files") || !strings.Contains(se, "SC002") {
+	if !strings.Contains(se, "Scarcheck does not replay this commit: more than 1 GB of files") || !strings.Contains(se, "SC002") {
 		t.Errorf("over the cap: want SC002 before the temp folder:\n%s", se)
 	}
 }

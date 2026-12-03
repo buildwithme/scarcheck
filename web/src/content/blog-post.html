@@ -7,7 +7,7 @@
     <div class="byline">
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#FFB224"/><g fill="none" stroke="#13120F" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.56 7.14A9 9 0 1 0 24.46 19.08"/><path d="M21.56 20.43 24.46 19.08 25.81 21.98"/><path d="M11.8 16.2 14.7 19.1 20.4 12.8"/></g></svg>
       <div>
-        <div class="by-name">Scarline maintainers</div>
+        <div class="by-name">Scarcheck maintainers</div>
         <div class="by-meta"><time datetime="2026-10-25">October 25, 2026</time><span aria-hidden="true">·</span><span>6 min read</span></div>
       </div>
       <div class="share" role="group" aria-label="Share this post">
@@ -65,12 +65,12 @@
       </figure>
       <p>That is a lesson, not a memory. It starts from a real failure, it is kept only if it changes the outcome, and it is tested by running it again. It works. It also does not survive past one person, one tool and one afternoon.</p>
 
-      <h2 id="answer">Scarline's answer</h2>
-      <p>Scarline automates that discipline and nothing more.</p>
+      <h2 id="answer">Scarcheck's answer</h2>
+      <p>Scarcheck automates that discipline and nothing more.</p>
       <ul class="answer-list" role="list">
         <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Evidence first.</strong> A correction becomes a lesson only with something to point at: the commit that fixed it, a test that failed and then passed, or the turn where you corrected the agent. Without it, the lesson stays a draft and never reaches a rules file.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><strong>A check per lesson.</strong> File, grep, any test command (ast-grep and Semgrep are planned), or a guard that blocks an agent's command before it runs. The check has to fail on the commit before the fix and pass on the fix.</span></li>
-        <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Every agent.</strong> One lesson compiles into CLAUDE.md, AGENTS.md, Cursor, Cline and Copilot rules, inside a fenced block Scarline owns. Your own text stays untouched.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Every agent.</strong> One lesson compiles into CLAUDE.md, AGENTS.md, Cursor, Cline and Copilot rules, inside a fenced block Scarcheck owns. Your own text stays untouched.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><strong>A short list.</strong> Compile runs inside a token budget you set. Lessons that stop catching mistakes expire. Lessons that contradict each other are held back until a person decides.</span></li>
       </ul>
 
@@ -118,7 +118,7 @@
       <p>When an agent repeats the mistake, it does not get a lecture in a rules file it may not read. The command is blocked before it runs, with the lesson and the fix: <code>pnpm add dayjs</code>, not <code>npm install dayjs</code>.</p>
 
       <h2 id="not">What we will not build</h2>
-      <p>We are not building a memory layer. Scarline does not record your sessions to replay later, it does not store your source code, and it does not grow a context file forever. Lessons are plain Markdown in <code>.scarline/</code> in your repository. You can review them in a pull request, edit them by hand, and remove Scarline without losing a single one. Share them the way you share code: commit them.</p>
+      <p>We are not building a memory layer. Scarcheck does not record your sessions to replay later, it does not store your source code, and it does not grow a context file forever. Lessons are plain Markdown in <code>.scarcheck/</code> in your repository. You can review them in a pull request, edit them by hand, and remove Scarcheck without losing a single one. Share them the way you share code: commit them.</p>
 
       <h2 id="once">Teach it once</h2>
       <p>The goal is deliberately boring: the mistake you corrected on Monday does not come back on Friday, in any agent, on any machine. If that is the problem you have, the CLI is free and open source: build it from <a class="link" href="{{repo}}" rel="noopener">GitHub</a>, run <code>scar init</code>, correct your agent the next time it slips, and watch whether the lesson holds.</p>
@@ -157,7 +157,7 @@
       <a href="#memory">Memory is local and single-tool</a>
       <a href="#context">More context can make agents worse</a>
       <a href="#careful">What careful people already do</a>
-      <a href="#answer">Scarline's answer</a>
+      <a href="#answer">Scarcheck's answer</a>
       <a href="#not">What we will not build</a>
       <a href="#once">Teach it once</a>
       <a href="#sources">Sources</a>

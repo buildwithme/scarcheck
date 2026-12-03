@@ -14,10 +14,10 @@ import (
 // 1000 lesson files and 8 MB of lessons, and every writer checks for room before it writes.
 
 const (
-	tooManyLessons = ".scarline/lessons cannot be read: it holds more than 1000 lessons"
-	tooBigLessons  = ".scarline/lessons cannot be read: it holds more than 8 MB of lessons"
-	noRoomCount    = "No room for another lesson: .scarline/lessons holds 1000 lessons"
-	noRoomBytes    = "No room for this lesson: .scarline/lessons would pass 8 MB"
+	tooManyLessons = ".scarcheck/lessons cannot be read: it holds more than 1000 lessons"
+	tooBigLessons  = ".scarcheck/lessons cannot be read: it holds more than 8 MB of lessons"
+	noRoomCount    = "No room for another lesson: .scarcheck/lessons holds 1000 lessons"
+	noRoomBytes    = "No room for this lesson: .scarcheck/lessons would pass 8 MB"
 )
 
 // capLesson is a verified lesson file of id L-<n> with a grep check that matches nothing, padded
@@ -30,10 +30,10 @@ func capLesson(n, size int) string {
 	return s
 }
 
-// fillLessons writes the lesson files L-<from> to L-<to> in root's .scarline/lessons, each of size bytes.
+// fillLessons writes the lesson files L-<from> to L-<to> in root's .scarcheck/lessons, each of size bytes.
 func fillLessons(t *testing.T, root string, from, to, size int) {
 	t.Helper()
-	dir := filepath.Join(root, ".scarline", "lessons")
+	dir := filepath.Join(root, ".scarcheck", "lessons")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -44,10 +44,10 @@ func fillLessons(t *testing.T, root string, from, to, size int) {
 	}
 }
 
-// lessonNames is the L-*.md names in root's .scarline/lessons.
+// lessonNames is the L-*.md names in root's .scarcheck/lessons.
 func lessonNames(t *testing.T, root string) []string {
 	t.Helper()
-	m, err := filepath.Glob(filepath.Join(root, ".scarline", "lessons", "L-*.md"))
+	m, err := filepath.Glob(filepath.Join(root, ".scarcheck", "lessons", "L-*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func capHook(t *testing.T, tr *testRepo) int {
 
 // failClosed sets guards.fail = "closed" in tr's config.
 func failClosed(tr *testRepo) {
-	tr.write(".scarline/config.toml", strings.Replace(tr.read(".scarline/config.toml"), `fail = "open"`, `fail = "closed"`, 1))
+	tr.write(".scarcheck/config.toml", strings.Replace(tr.read(".scarcheck/config.toml"), `fail = "open"`, `fail = "closed"`, 1))
 }
 
 // Past either cap, scar check exits 1 with the reader's SC020 and reads no lesson file; a
@@ -161,7 +161,7 @@ func TestLessonCapLearn(t *testing.T) {
 	learn := []string{"learn", "--from-commit", "HEAD", "--rule", "Use dayjs, not moment.", "--check", "grep:moment", "--draft"}
 	fillLessons(t, tr.root, 1, 999, 0)
 	tr.hs(0, append(learn, "--yes")...)
-	if !strings.Contains(tr.read(".scarline/lessons/L-1000.md"), "Use dayjs, not moment.") {
+	if !strings.Contains(tr.read(".scarcheck/lessons/L-1000.md"), "Use dayjs, not moment.") {
 		t.Fatal("positive control: at 999 lessons scar learn did not write L-1000")
 	}
 	for _, args := range [][]string{append(learn, "--yes"), learn} {
@@ -174,7 +174,7 @@ func TestLessonCapLearn(t *testing.T) {
 		}
 	}
 	tr.hs(0, "lessons", "archive", "L-001", "--reason", "Replaced by L-1000")
-	if !strings.Contains(tr.read(".scarline/lessons/L-001.md"), "Replaced by L-1000") {
+	if !strings.Contains(tr.read(".scarcheck/lessons/L-001.md"), "Replaced by L-1000") {
 		t.Error("at 1000 lessons, archiving L-001 did not save it")
 	}
 }
@@ -193,17 +193,17 @@ func TestLessonCapReplaceBytes(t *testing.T) {
 	fillLessons(t, tr.root, 2, 33, 255<<10)
 	rest := maxLessonBytes + 1 - len(l.Marshal()) - 32*(255<<10) // L-034, so the archived L-001 is one byte too many
 	fillLessons(t, tr.root, 34, 34, rest)
-	before := tr.read(".scarline/lessons/L-001.md")
+	before := tr.read(".scarcheck/lessons/L-001.md")
 	_, se := tr.hs(1, "lessons", "archive", "L-001", "--reason", "Replaced")
 	if !strings.Contains(se, noRoomBytes) || !strings.Contains(se, "SC020 · exit 1") || !strings.Contains(se, "archived lessons count too") {
 		t.Errorf("an archive past 8 MB:\n%s", se)
 	}
-	if tr.read(".scarline/lessons/L-001.md") != before {
+	if tr.read(".scarcheck/lessons/L-001.md") != before {
 		t.Error("an archive past 8 MB changed L-001.md")
 	}
 	fillLessons(t, tr.root, 34, 34, rest-1)
 	tr.hs(0, "lessons", "archive", "L-001", "--reason", "Replaced")
-	if got := tr.read(".scarline/lessons/L-001.md"); got != string(l.Marshal()) {
+	if got := tr.read(".scarcheck/lessons/L-001.md"); got != string(l.Marshal()) {
 		t.Errorf("positive control: at exactly 8 MB the archive saved L-001.md as\n%s", got)
 	}
 }
@@ -227,10 +227,10 @@ func TestLessonCapImport(t *testing.T) {
 	}
 }
 
-// pulledFiles is how many of the lessons L-2000 to L-2019 a pull wrote in root's .scarline/lessons.
+// pulledFiles is how many of the lessons L-2000 to L-2019 a pull wrote in root's .scarcheck/lessons.
 func pulledFiles(root string) (n int) {
 	for i := 2000; i < 2020; i++ {
-		if fileExists(filepath.Join(root, ".scarline", "lessons", fmt.Sprintf("L-%d.md", i))) {
+		if fileExists(filepath.Join(root, ".scarcheck", "lessons", fmt.Sprintf("L-%d.md", i))) {
 			n++
 		}
 	}

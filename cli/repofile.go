@@ -25,7 +25,7 @@ type linkRule int
 const (
 	noLinks     linkRule = iota // a link at any part is refused
 	inRepoLinks                 // a relative link that stays in the repo is followed
-	checkRead                   // inRepoLinks, and a path into .scarline is missing (errIntoHS)
+	checkRead                   // inRepoLinks, and a path into .scarcheck is missing (errIntoHS)
 )
 
 // fileRefused is a repo file the layer will not read or write, and why.
@@ -40,8 +40,8 @@ const (
 	reasonLeaves     = "is a link that leaves the repo"
 	reasonBadLink    = "is a link scar cannot read"
 	reasonGit        = "links into the repo's git folder"
-	reasonHS         = "links into .scarline"
-	reasonHSLink     = "is a link, and scar reads and writes .scarline files only where they are"
+	reasonHS         = "links into .scarcheck"
+	reasonHSLink     = "is a link, and scar reads and writes .scarcheck files only where they are"
 	reasonLink       = "is a link"
 	reasonHardLink   = "has more than one name (a hard link)"
 	reasonTooMany    = "has too many parts or links"
@@ -55,7 +55,7 @@ var errSwapped = errors.New(reasonSwapped)
 // errManyNames: a folder listed holds more than maxNames entries, and the rest were not read.
 var errManyNames = errors.New(reasonManyNames)
 
-// errIntoHS: a check read's path leads into .scarline, through a link. Every reader takes it as
+// errIntoHS: a check read's path leads into .scarcheck, through a link. Every reader takes it as
 // missing (fs.ErrNotExist); a check counts it, with reasonHS, for a lesson whose paths name the path.
 var errIntoHS = fmt.Errorf("%s: %w", reasonHS, fs.ErrNotExist)
 
@@ -91,7 +91,7 @@ const (
 	nameChunk = 256   // names a listing reads at a time
 )
 
-// stateIgnoreText is the .gitignore at the top of .scarline/state, as ensureDir writes it.
+// stateIgnoreText is the .gitignore at the top of .scarcheck/state, as ensureDir writes it.
 const stateIgnoreText = "# Local only: prompts, commands and hook logs. Never commit.\n*\n"
 
 // Test seams: nil in production.
@@ -372,7 +372,7 @@ type repoTop struct {
 	path                     string // the top, links resolved by piece 1b
 	fd, commonFd             int
 	top, dotGit, git, common fileID
-	hs                       fileID // .scarline, when it was there at the open
+	hs                       fileID // .scarcheck, when it was there at the open
 	hasHS                    bool
 }
 
@@ -417,7 +417,7 @@ func (r *Repo) files() (*repoDir, error) {
 // homeOpenSeam runs in homeFiles before a borrowed home is opened (a test seam: nil in production).
 var homeOpenSeam func(home string)
 
-// homeFiles is the layer of r's Home, where every reader and writer of a .scarline/ path starts:
+// homeFiles is the layer of r's Home, where every reader and writer of a .scarcheck/ path starts:
 // opened as files() opens Root, and the same handle when Home is Root. A borrowed home is opened by
 // handles from / and its .git, as fstatat shows it, must be the common dir piece 1b checked for
 // Root: a main checkout swapped after openRepo's check is refused, and every call on the layer
@@ -453,11 +453,11 @@ func (r *Repo) homeFiles() (*repoDir, error) {
 }
 
 // checkBorrowed is step 2 of section 1 for a borrowed home h of the worktree r.Root: the person
-// owns the main checkout and its .scarline, as piece 1b requires of a top, and its .git, not
+// owns the main checkout and its .scarcheck, as piece 1b requires of a top, and its .git, not
 // followed, is a folder and the very common dir piece 1b checked for the worktree. The failure is
 // SC002.
 func (r *Repo) checkBorrowed(h pathHome) error {
-	for _, p := range []string{h.home, sub(h.home, ".scarline")} {
+	for _, p := range []string{h.home, sub(h.home, ".scarcheck")} {
 		if why := ownedByYou(p); why != "" {
 			return refuseRepo(why)
 		}
@@ -491,7 +491,7 @@ func (r *Repo) topID() (fileID, error) {
 }
 
 // rootFiles is the layer of a workspace root's top, opened as files() opens a repo's, without
-// .scarline: inside a git repo after piece 1b's check on top, outside git walked from / by handles
+// .scarcheck: inside a git repo after piece 1b's check on top, outside git walked from / by handles
 // (section 3 of docs/specs/workspace.md).
 func rootFiles(top string) (*repoDir, error) {
 	if _, err := gitRepoOf(top); !errors.Is(err, errOutsideRepo) {
@@ -587,7 +587,7 @@ func openPlain(p string) (*repoTop, error) {
 		return nil, err
 	}
 	t := &repoTop{path: p, fd: fd, commonFd: -1, top: idOf(&st), dotGit: noGitID, git: noGitID, common: noGitID}
-	if statAt(fd, ".scarline", &st) == nil && isDirStat(&st) {
+	if statAt(fd, ".scarcheck", &st) == nil && isDirStat(&st) {
 		t.hs, t.hasHS = idOf(&st), true
 	}
 	return t, nil
@@ -600,10 +600,10 @@ func (t *repoTop) ids(g gitRepo) error {
 	}
 	t.top = idOf(&st)
 	if top, ok := checkedTop(g.dotGit); !ok || !sameInode(&st, top) {
-		return refuseRepo(tilde(g.top) + " changed after Scarline checked it")
+		return refuseRepo(tilde(g.top) + " changed after Scarcheck checked it")
 	}
 	if err := statAt(t.fd, ".git", &st); err != nil || !sameInode(&st, g.dotGit) {
-		return refuseRepo(tilde(sub(g.top, ".git")) + " changed after Scarline checked it")
+		return refuseRepo(tilde(sub(g.top, ".git")) + " changed after Scarcheck checked it")
 	}
 	t.dotGit = idOf(&st)
 	var err error
@@ -613,7 +613,7 @@ func (t *repoTop) ids(g gitRepo) error {
 	if t.common, err = t.folder(g.common, true); err != nil {
 		return err
 	}
-	if statAt(t.fd, ".scarline", &st) == nil && isDirStat(&st) {
+	if statAt(t.fd, ".scarcheck", &st) == nil && isDirStat(&st) {
 		t.hs, t.hasHS = idOf(&st), true
 	}
 	return nil
@@ -638,7 +638,7 @@ func (t *repoTop) folder(p string, keep bool) (fileID, error) {
 	}
 	if p == sub(t.path, ".git") && idOf(&st) != t.dotGit {
 		syscall.Close(fd)
-		return fileID{}, refuseRepo(tilde(p) + " changed after Scarline checked it")
+		return fileID{}, refuseRepo(tilde(p) + " changed after Scarcheck checked it")
 	}
 	if keep {
 		t.commonFd = fd
@@ -659,9 +659,9 @@ type frame struct {
 
 const (
 	plainDir = iota
-	hsDir    // .scarline itself
-	inHSDir  // a folder below .scarline, outside state
-	stateDir // .scarline/state, or a folder below it
+	hsDir    // .scarcheck itself
+	inHSDir  // a folder below .scarcheck, outside state
+	stateDir // .scarcheck/state, or a folder below it
 )
 
 // step is one name a walk looks up: a part of rel, of a link's target, or of the hooks folder.
@@ -672,7 +672,7 @@ type step struct {
 
 type walkOpts struct {
 	mk       bool   // make missing folders
-	dirMode  uint32 // their mode; 0755 when 0, and always 0700 under .scarline/state
+	dirMode  uint32 // their mode; 0755 when 0, and always 0700 under .scarcheck/state
 	dirs     bool   // the last name is a folder to enter as well
 	keepLink bool   // a link at the last name is the result itself, neither followed nor refused
 	text     bool   // a missing folder ends the walk, the names below it kept as text
@@ -827,13 +827,13 @@ func (w *walk) run(q []step) error {
 }
 
 // unseen judges by name the names below the missing folder s, which no fstatat can show, before a
-// write makes them or a key names them: a part like .git, .scarline made at the top where the rule
+// write makes them or a key names them: a part like .git, .scarcheck made at the top where the rule
 // refuses entering it, a name too long for the disk, and a folder where a file is asked for.
 func (w *walk) unseen(s step, q []step) error {
 	if w.judged {
 		return nil
 	}
-	if !s.hooks && w.fromTop && len(w.stack) == 1 && likeName(s.name, ".scarline") {
+	if !s.hooks && w.fromTop && len(w.stack) == 1 && likeName(s.name, ".scarcheck") {
 		if err := w.intoHS(s); err != nil {
 			return err
 		}
@@ -854,7 +854,7 @@ func (w *walk) unseen(s step, q []step) error {
 }
 
 func (w *walk) linkReason(cur frame, name string) string {
-	if cur.kind != plainDir || len(w.stack) == 1 && w.fromTop && strings.EqualFold(name, ".scarline") {
+	if cur.kind != plainDir || len(w.stack) == 1 && w.fromTop && strings.EqualFold(name, ".scarcheck") {
 		return reasonHSLink
 	}
 	return reasonLink
@@ -929,16 +929,16 @@ func (w *walk) enter(s step, st *syscall.Stat_t, back bool) error {
 	return nil
 }
 
-// isHS: id is .scarline, as the top held it at its open or holds it now (scar init makes it later).
+// isHS: id is .scarcheck, as the top held it at its open or holds it now (scar init makes it later).
 func (w *walk) isHS(id fileID) bool {
 	if w.t.hasHS && id == w.t.hs {
 		return true
 	}
 	var st syscall.Stat_t
-	return w.fromTop && len(w.stack) == 1 && statAt(w.t.fd, ".scarline", &st) == nil && idOf(&st) == id
+	return w.fromTop && len(w.stack) == 1 && statAt(w.t.fd, ".scarcheck", &st) == nil && idOf(&st) == id
 }
 
-// intoHS is the rule for a walk that enters .scarline; a check read takes it as missing (errIntoHS).
+// intoHS is the rule for a walk that enters .scarcheck; a check read takes it as missing (errIntoHS).
 func (w *walk) intoHS(s step) error {
 	switch {
 	case s.hooks || w.rule == noLinks:
@@ -949,7 +949,7 @@ func (w *walk) intoHS(s step) error {
 	return w.refuse(reasonHS)
 }
 
-// final makes name, which st shows, the result, unless it is the git folder, the top's .git or .scarline.
+// final makes name, which st shows, the result, unless it is the git folder, the top's .git or .scarcheck.
 func (w *walk) final(name string, st *syscall.Stat_t) error {
 	w.name, w.st, w.exists = name, *st, true
 	id := idOf(st)
@@ -985,7 +985,7 @@ func (w *walk) mkdir(cur frame, name string) error {
 	return nil
 }
 
-// stateIgnore drops the "*" .gitignore at the top of .scarline/state, as ensureDir does, so no state file is committed.
+// stateIgnore drops the "*" .gitignore at the top of .scarcheck/state, as ensureDir does, so no state file is committed.
 func (w *walk) stateIgnore(dirfd int) error {
 	var st syscall.Stat_t
 	if statAt(dirfd, ".gitignore", &st) != syscall.ENOENT {
@@ -996,14 +996,14 @@ func (w *walk) stateIgnore(dirfd int) error {
 		return nil
 	}
 	if err != nil {
-		return &fs.PathError{Op: "create", Path: ".scarline/state/.gitignore", Err: err}
+		return &fs.PathError{Op: "create", Path: ".scarcheck/state/.gitignore", Err: err}
 	}
 	err = writeAll(fd, []byte(stateIgnoreText))
 	if cerr := syscall.Close(fd); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return &fs.PathError{Op: "write", Path: ".scarline/state/.gitignore", Err: err}
+		return &fs.PathError{Op: "write", Path: ".scarcheck/state/.gitignore", Err: err}
 	}
 	return nil
 }
@@ -1182,7 +1182,7 @@ func (d *repoDir) readIn(rel string, max int64, rule linkRule) ([]byte, error) {
 }
 
 // readCheck reads rel for a check as readIn does with checkRead, links followed inside the repo and
-// a path into .scarline missing, but first hands open the file's key: the device and inode of the
+// a path into .scarcheck missing, but first hands open the file's key: the device and inode of the
 // walk's last fstatat. When open says no, nothing is opened and the data is nil. Once the file is
 // open and still the one the walk found, size sees its size at the open and can refuse the read
 // with its error.
@@ -1597,7 +1597,7 @@ func (d *repoDir) openLog(rel string, acc int) (int, error) {
 
 // logWalk walks to the state file rel, making the folders that are missing.
 func (d *repoDir) logWalk(rel string) (*walk, error) {
-	if !strings.HasPrefix(rel, ".scarline/state/") {
+	if !strings.HasPrefix(rel, ".scarcheck/state/") {
 		return nil, &fileRefused{rel, reasonOpen(syscall.EINVAL)}
 	}
 	return d.walkIn(rel, noLinks, walkOpts{mk: true})
@@ -1771,7 +1771,7 @@ func (d *repoDir) renameIn(dirRel, oldName, newName string) error {
 	return w.rename(oldName, newName)
 }
 
-// mkdirIn makes the missing folders of rel with mode (0700 under .scarline/state).
+// mkdirIn makes the missing folders of rel with mode (0700 under .scarcheck/state).
 func (d *repoDir) mkdirIn(rel string, mode os.FileMode) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
@@ -2084,7 +2084,7 @@ func statOutside(p string) (fs.FileInfo, error) {
 			return nil, notExist(p)
 		case err != nil:
 			return nil, &fileRefused{p, reasonOpen(err)}
-		case st.Mode&syscall.S_IFMT == syscall.S_IFLNK && strings.EqualFold(name, ".scarline"):
+		case st.Mode&syscall.S_IFMT == syscall.S_IFLNK && strings.EqualFold(name, ".scarcheck"):
 			return nil, &fileRefused{"/" + strings.Join(parts[:i+1], "/"), reasonHSLink} // the link is named
 		case st.Mode&syscall.S_IFMT == syscall.S_IFLNK:
 			return nil, &fileRefused{"/" + strings.Join(parts[:i+1], "/"), reasonLink}
@@ -2105,12 +2105,12 @@ func statOutside(p string) (fs.FileInfo, error) {
 
 // --- workspaces: the home of a path, and the set-up repos below a folder ---
 
-// homeWay is how a work tree gets its Scarline home (section 1 of docs/specs/workspace.md).
+// homeWay is how a work tree gets its Scarcheck home (section 1 of docs/specs/workspace.md).
 type homeWay int
 
 const (
 	noHome       homeWay = iota // the path is not in a set-up repo
-	ownHome                     // the work tree's own .scarline/config.toml
+	ownHome                     // the work tree's own .scarcheck/config.toml
 	borrowedHome                // a linked worktree uses its main checkout's
 	outerHome                   // a candidate: an outer set-up work tree's, kept only when its index tracks the path (step 2)
 )
@@ -2121,16 +2121,16 @@ type pathHome struct {
 	tree     string // T, the work tree the walk ended at; "" when it ended outside any repo
 	treeID   fileID // T's device and inode
 	way      homeWay
-	home     string // the folder that holds .scarline/: T, the main checkout or the outer work tree; "" with noHome
+	home     string // the folder that holds .scarcheck/: T, the main checkout or the outer work tree; "" with noHome
 	homeID   fileID
 	common   string // borrowedHome: the common dir, <home>/.git
 	commonID fileID
 	worktree string   // borrowedHome: the worktree id, the last part of the worktree's git folder <common>/worktrees/<id>
-	noted    []string // the folders the walk passed whose .scarline/ holds config.toml, nearest first
+	noted    []string // the folders the walk passed whose .scarcheck/ holds config.toml, nearest first
 }
 
 // findHome is step 1 of section 1 for the path p: from its deepest existing part up to the work
-// tree that holds it, then that tree's home. It starts no git process. A refused .scarline
+// tree that holds it, then that tree's home. It starts no git process. A refused .scarcheck
 // candidate stops the lookup and is the error, naming it.
 //
 // The walk stops where piece 1b's findRepoFrom stops: a file system boundary, a test-build
@@ -2222,14 +2222,16 @@ func idOfInfo(fi fs.FileInfo) fileID {
 	return fileID{}
 }
 
-// hsCandidate judges d/.scarline as piece 1d's findScarlineRoot did: set when it holds
+// hsCandidate judges d/.scarcheck as piece 1d's findScarcheckRoot did: set when it holds
 // config.toml, walked from / without following a link; any other answer than a missing file is
 // a refused candidate, named in the error.
 func hsCandidate(d string) (set bool, refused error) {
-	if _, err := os.Lstat(sub(d, ".scarline")); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return false, nil
+	if _, err := os.Lstat(sub(d, ".scarcheck")); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		if !movedLegacy(d) {
+			return false, nil
+		}
 	}
-	_, err := statOutside(sub(d, ".scarline/config.toml"))
+	_, err := statOutside(sub(d, ".scarcheck/config.toml"))
 	var fr *fileRefused
 	switch {
 	case err == nil:
@@ -2240,6 +2242,22 @@ func hsCandidate(d string) (set bool, refused error) {
 		return false, &fileRefused{tilde(fr.Rel), fr.Reason}
 	}
 	return false, err
+}
+
+// movedLegacy renames d/.scarline, the folder from before the rename to Scarcheck, to
+// d/.scarcheck when its config.toml is there, read as hsCandidate reads it (no links). The
+// lessons and state move with it in one rename, so nothing is copied or lost. It says so on
+// stderr; when the rename fails the folder stays as it was and the repo reads as not set up.
+func movedLegacy(d string) bool {
+	if _, err := statOutside(sub(d, ".scarline/config.toml")); err != nil {
+		return false
+	}
+	if err := os.Rename(sub(d, ".scarline"), sub(d, ".scarcheck")); err != nil {
+		fmt.Fprintf(os.Stderr, "scarcheck: %s/.scarline was not moved to .scarcheck (%v). Rename it by hand.\n", visible(tilde(d)), err)
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "scarcheck: moved %s/.scarline to .scarcheck (Scarline is now Scarcheck). Commit the move.\n", visible(tilde(d)))
+	return true
 }
 
 // What a folder's .git entry is to step 1.
@@ -2303,7 +2321,7 @@ func isGitDir(g string) bool {
 
 // borrow makes h's work tree borrow its main checkout's home when the tree is a linked worktree
 // (its git folder g is <common>/worktrees/<id>, whose commondir names <common>), the common dir is
-// named .git beside a folder M that holds .scarline/config.toml, and that repo is not bare. A
+// named .git beside a folder M that holds .scarcheck/config.toml, and that repo is not bare. A
 // refused candidate at M is the error. A worktree of a bare repo, of a --separate-git-dir checkout
 // and of a submodule borrow nothing.
 func (h *pathHome) borrow(g string) error {
@@ -2402,7 +2420,7 @@ func gitTrue(v string) bool {
 // treeID the folder the scan opened, which openRepo requires the repo's top to be.
 type scannedRepo struct {
 	pathHome
-	err error // step 1 refused the folder's .scarline candidate: that repo's own row reports it
+	err error // step 1 refused the folder's .scarcheck candidate: that repo's own row reports it
 }
 
 // scanRepos is the scan of section 4: the set-up repos below the folder f (absolute, links
@@ -2413,7 +2431,7 @@ type scannedRepo struct {
 //
 // Each folder below f is opened from f's handle one part at a time, and each entry is judged by
 // fstatat without following: a link, a file or a FIFO is skipped, never opened, and so is a
-// folder on another device than f and one named like .git, .scarline or node_modules. A folder
+// folder on another device than f and one named like .git, .scarcheck or node_modules. A folder
 // that is a repo (its .git counts, or it holds HEAD, objects and refs) is recorded and not
 // entered; it counts when step 1 finds it its own or a borrowed home. Each result's treeID is the
 // folder as fstatat showed it; openScanned requires the repo's top to be that same file.
@@ -2476,7 +2494,7 @@ func scanRepos(f string, hook bool) (found []scannedRepo, stopped bool, err erro
 				}
 				return found, true, nil
 			}
-			if likeGit(n) || likeName(n, ".scarline", "node_modules") {
+			if likeGit(n) || likeName(n, ".scarcheck", ".scarline", "node_modules") {
 				continue
 			}
 			var cst syscall.Stat_t
@@ -2563,13 +2581,13 @@ func namesOf(lfd int) ([]string, error) {
 	}
 }
 
-// lessonCount is the number of lessons in h's home, from a listing of its .scarline/lessons/ with
+// lessonCount is the number of lessons in h's home, from a listing of its .scarcheck/lessons/ with
 // no git process (section 2, session start at a folder with no home).
 func lessonCount(h pathHome) (int, error) {
 	if h.home == "" {
 		return 0, nil
 	}
-	p := sub(h.home, ".scarline/lessons")
+	p := sub(h.home, ".scarcheck/lessons")
 	fd, err := openPath(p)
 	if err == syscall.ENOENT {
 		return 0, nil
@@ -2649,7 +2667,7 @@ func refusalErr(code, name string, err error) *HSError {
 		case reasonGit:
 			msg = " links into the repo's git folder, so it was not changed"
 		case reasonHS:
-			msg = " links into .scarline, so it was not changed"
+			msg = " links into .scarcheck, so it was not changed"
 		}
 		if msg != "" {
 			return &HSError{Code: "SC020", Exit: 1, Message: visible(name) + msg, Why: visible(fr.Error()) + ".", Fix: []string{fix}}
@@ -2715,14 +2733,22 @@ func homePath(k homeKind, rel string) (string, bool) {
 	var base string
 	switch k {
 	case homeConfig:
-		base = filepath.Join(home, ".config", "scarline")
+		base = filepath.Join(home, ".config", "scarcheck")
 		if mac {
-			base = filepath.Join(home, "Library", "Application Support", "scarline")
+			base = filepath.Join(home, "Library", "Application Support", "scarcheck")
+		}
+		// The folder from before the rename to Scarcheck stays in use while it is the only one, so
+		// its allow key, settings and personal lessons keep working.
+		old := filepath.Join(filepath.Dir(base), "scarline")
+		if _, err := os.Lstat(base); errors.Is(err, fs.ErrNotExist) {
+			if fi, err := os.Lstat(old); err == nil && fi.IsDir() {
+				base = old
+			}
 		}
 	case homeCache:
-		base = filepath.Join(home, ".cache", "scarline")
+		base = filepath.Join(home, ".cache", "scarcheck")
 		if mac {
-			base = filepath.Join(home, "Library", "Caches", "scarline")
+			base = filepath.Join(home, "Library", "Caches", "scarcheck")
 		}
 	case homeAgent:
 		base = home

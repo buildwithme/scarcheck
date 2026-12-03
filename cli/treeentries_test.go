@@ -36,8 +36,8 @@ type treeFixtures struct {
 	once                         [3]sync.Once
 }
 
-// treeRepo is a repo at dir/name set up for Scarline with lesson L-001 grepping for grep. The
-// .scarline folder stays untracked, so a tree holds only the entries a test gives it.
+// treeRepo is a repo at dir/name set up for Scarcheck with lesson L-001 grepping for grep. The
+// .scarcheck folder stays untracked, so a tree holds only the entries a test gives it.
 func (fx *treeFixtures) treeRepo(t *testing.T, name, grep string) *testRepo {
 	tr := &testRepo{t: t, root: filepath.Join(fx.dir, name), home: os.Getenv("HOME")}
 	if err := os.MkdirAll(tr.root, 0o755); err != nil {
@@ -243,7 +243,7 @@ func TestTreeEntries(t *testing.T) {
 	// stop at the entry cap within their deadlines, and scar stays under 200 MB.
 	t.Run("fan-out", func(t *testing.T) {
 		tr := fx.fanoutRepo(t)
-		want := "Scarline stopped this check: git listed more than 1000000 entries"
+		want := "Scarcheck stopped this check: git listed more than 1000000 entries"
 		for _, form := range []string{"--all", "--staged"} {
 			r := treeRun(t, tr, 60*time.Second, "check", form)
 			if r.code != 3 || !strings.Contains(r.out, want) || !strings.Contains(r.out, "SC002") || r.took > 30*time.Second {
@@ -251,7 +251,7 @@ func TestTreeEntries(t *testing.T) {
 			}
 		}
 		r := treeRun(t, tr, 60*time.Second, "lessons", "verify", "L-001", "--commit", fx.fanoutFix)
-		replay := "Scarline does not replay this commit: its list of files has more than 1000000 entries"
+		replay := "Scarcheck does not replay this commit: its list of files has more than 1000000 entries"
 		if r.code != 3 || !strings.Contains(r.out, replay) || r.took > 30*time.Second {
 			t.Errorf("scar lessons verify on the fan-out: exit %d in %s, want 3 with %q:\n%s", r.code, r.took, replay, r.out)
 		}
@@ -340,7 +340,7 @@ func TestTreeEntries(t *testing.T) {
 		looked := 0
 		limitSeam(t, &fillLookSeam, func(fillEntry) { looked++ })
 		_, err := fillTree(tr.root, tr.git("rev-parse", "HEAD"))
-		limitErr(t, "a fill of 200001 files", err, "SC002", "Scarline does not replay this commit: more than 200000 files and folders")
+		limitErr(t, "a fill of 200001 files", err, "SC002", "Scarcheck does not replay this commit: more than 200000 files and folders")
 		if *recs > 200001 || looked > 0 {
 			t.Errorf("the fill read %d entries and looked at %d, want at most 200001 and none", *recs, looked)
 		}
@@ -348,7 +348,7 @@ func TestTreeEntries(t *testing.T) {
 		limitSeam(t, &fillMaxCount, 1000)
 		*recs = 0
 		_, err = fillTree(tr.root, tr.git("rev-parse", "HEAD"))
-		limitErr(t, "a fill of 200001 files with room for 1000", err, "SC002", "Scarline does not replay this commit: more than 1000 files and folders")
+		limitErr(t, "a fill of 200001 files with room for 1000", err, "SC002", "Scarcheck does not replay this commit: more than 1000 files and folders")
 		if *recs != 1001 {
 			t.Errorf("with room for 1000 the fill read %d entries, want 1001", *recs)
 		}
@@ -358,7 +358,7 @@ func TestTreeEntries(t *testing.T) {
 		pids := countGitStarts(t)
 		start := time.Now()
 		_, err = commitTree(tr.root, "HEAD")
-		limitErr(t, "a commit past a cap of 10", err, "SC002", "Scarline stopped this check: git listed more than 10 entries")
+		limitErr(t, "a commit past a cap of 10", err, "SC002", "Scarcheck stopped this check: git listed more than 10 entries")
 		if *recs != 11 || time.Since(start) > 5*time.Second {
 			t.Errorf("past a cap of 10 the listing read %d records in %s, want 11", *recs, time.Since(start))
 		}
@@ -377,12 +377,12 @@ func TestTreeEntriesTexts(t *testing.T) {
 		got               *HSError
 		msg, why, refusal string
 	}{
-		{listEntriesErr(), "Scarline stopped this check: git listed more than 1000000 entries",
-			"Scarline keeps at most 1000000 entries of a tree or the index in one check, so a repo cannot make it hold them all in memory.",
-			"Scarline does not replay this commit: its list of files has more than 1000000 entries"},
-		{listPathsErr(), "Scarline stopped this check: git listed more than 100 MB of paths",
-			"Scarline keeps at most 100 MB of paths from one listing in a check, so a repo cannot make it hold them all in memory.",
-			"Scarline does not replay this commit: its list of files has more than 100 MB of paths"},
+		{listEntriesErr(), "Scarcheck stopped this check: git listed more than 1000000 entries",
+			"Scarcheck keeps at most 1000000 entries of a tree or the index in one check, so a repo cannot make it hold them all in memory.",
+			"Scarcheck does not replay this commit: its list of files has more than 1000000 entries"},
+		{listPathsErr(), "Scarcheck stopped this check: git listed more than 100 MB of paths",
+			"Scarcheck keeps at most 100 MB of paths from one listing in a check, so a repo cannot make it hold them all in memory.",
+			"Scarcheck does not replay this commit: its list of files has more than 100 MB of paths"},
 	} {
 		if c.got.Code != "SC002" || c.got.Exit != 3 || c.got.Message != c.msg || c.got.Why != c.why || !slices.Equal(c.got.Fix, fix) {
 			t.Errorf("the cap's error %+v, want SC002 exit 3 %q, %q, %q", c.got, c.msg, c.why, fix)
@@ -440,9 +440,9 @@ func TestTreeEntriesCap(t *testing.T) {
 	} {
 		listMaxEntries = c.count - 3
 		*recs = 0
-		want := fmt.Sprintf("Scarline stopped this check: git listed more than %d entries", c.count-3)
+		want := fmt.Sprintf("Scarcheck stopped this check: git listed more than %d entries", c.count-3)
 		if c.what == "the fill's ls-tree" {
-			want = fmt.Sprintf("Scarline does not replay this commit: its list of files has more than %d entries", c.count-3)
+			want = fmt.Sprintf("Scarcheck does not replay this commit: its list of files has more than %d entries", c.count-3)
 		}
 		limitErr(t, c.what+" past the entry cap", c.list(), "SC002", want)
 		if *recs != c.count-2 {
@@ -457,7 +457,7 @@ func TestTreeEntriesCap(t *testing.T) {
 
 	n := len(zlist(tr, "ls-files", "-z"))
 	limitSeam(t, &listMaxEntries, n-1)
-	want := fmt.Sprintf("Scarline stopped this check: git listed more than %d entries", n-1)
+	want := fmt.Sprintf("Scarcheck stopped this check: git listed more than %d entries", n-1)
 	for _, args := range [][]string{{"--all"}, {"--staged"}, tr.paths("src")} {
 		code, so, se := hsRun(tr.root, append([]string{"check"}, args...)...)
 		if code != 3 || !strings.Contains(se, want) || !strings.Contains(se, "SC002") {
@@ -471,7 +471,7 @@ func TestTreeEntriesCap(t *testing.T) {
 	m := len(zlist(tr, "ls-tree", "-r", "-z", "--full-tree", head))
 	listMaxEntries = m - 1
 	_, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
-	limitErr(t, "the replay past the entry cap", err, "SC002", fmt.Sprintf("Scarline does not replay this commit: its list of files has more than %d entries", m-1))
+	limitErr(t, "the replay past the entry cap", err, "SC002", fmt.Sprintf("Scarcheck does not replay this commit: its list of files has more than %d entries", m-1))
 }
 
 // Each listing at a lowered path cap: one byte past it stops with its SC002; exactly the cap is
@@ -508,9 +508,9 @@ func TestTreeEntriesPathCap(t *testing.T) {
 			t.Errorf("%s past a path cap of 1 byte read %d records, want 1", c.what, *recs)
 		}
 		listMaxPaths = c.bytes - 1
-		want := fmt.Sprintf("Scarline stopped this check: git listed more than %d bytes of paths", c.bytes-1)
+		want := fmt.Sprintf("Scarcheck stopped this check: git listed more than %d bytes of paths", c.bytes-1)
 		if c.what == "the fill's ls-tree" {
-			want = fmt.Sprintf("Scarline does not replay this commit: its list of files has more than %d bytes of paths", c.bytes-1)
+			want = fmt.Sprintf("Scarcheck does not replay this commit: its list of files has more than %d bytes of paths", c.bytes-1)
 		}
 		limitErr(t, c.what+" one byte past the path cap", c.list(), "SC002", want)
 		listMaxPaths = c.bytes
@@ -522,7 +522,7 @@ func TestTreeEntriesPathCap(t *testing.T) {
 
 	n := paths(zlist(tr, "ls-files", "-z"))
 	limitSeam(t, &listMaxPaths, n-1)
-	want := fmt.Sprintf("Scarline stopped this check: git listed more than %d bytes of paths", n-1)
+	want := fmt.Sprintf("Scarcheck stopped this check: git listed more than %d bytes of paths", n-1)
 	for _, args := range [][]string{{"--all"}, {"--staged"}} {
 		code, so, se := hsRun(tr.root, append([]string{"check"}, args...)...)
 		if code != 3 || !strings.Contains(se, want) || !strings.Contains(se, "Check only what changed: scar check, or scar check --base <ref>") {
@@ -531,5 +531,5 @@ func TestTreeEntriesPathCap(t *testing.T) {
 	}
 	listMaxPaths = 10
 	_, err := evalAt(tr.repo(), &Lesson{ID: "L-009", Rule: "No moment."}, []Check{{Grep: `moment\(`}}, head)
-	limitErr(t, "the replay past the path cap", err, "SC002", "Scarline does not replay this commit: its list of files has more than 10 bytes of paths")
+	limitErr(t, "the replay past the path cap", err, "SC002", "Scarcheck does not replay this commit: its list of files has more than 10 bytes of paths")
 }
