@@ -2287,14 +2287,14 @@ func TestHeadMovementIsNotAFix(t *testing.T) {
 	}
 	putFile(t, filepath.Join(dir, "c1.js"), "c1\n")
 	f.git(dir, "add", "c1.js")
-	f.git(dir, "commit", "-qm", "C1")
+	f.git(dir, "commit", "--no-verify", "-qm", "C1")
 	c1 := f.git(dir, "rev-parse", "HEAD")
 	if hookCall("post-tool-use", "session-a") != 0 {
 		t.Fatal("post C1")
 	}
 	putFile(t, filepath.Join(dir, "c2.js"), "c2\n")
 	f.git(dir, "add", "c2.js")
-	f.git(dir, "commit", "-qm", "C2")
+	f.git(dir, "commit", "--no-verify", "-qm", "C2")
 	c2 := f.git(dir, "rev-parse", "HEAD")
 	if hookCall("post-tool-use", "session-a") != 0 {
 		t.Fatal("post C2")
@@ -2355,7 +2355,7 @@ func TestUnrecordedCommitIsNotVerified(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	putFile(t, filepath.Join(dir, "b.js"), "b\n")
 	f.git(dir, "add", "b.js")
-	f.git(dir, "commit", "-qm", "terminal")
+	f.git(dir, "commit", "--no-verify", "-qm", "terminal")
 	code, so, _ := hook("stop", stop)
 	if code != 0 || strings.Contains(so, "fixed it") || !strings.Contains(so, "did not record") || !strings.Contains(so, "scar learn --from-commit") {
 		t.Fatalf("stop after an unrecorded commit: %d %q", code, so)

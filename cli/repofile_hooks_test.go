@@ -423,7 +423,7 @@ func TestAllowanceLogReadsTheLockedFile(t *testing.T) {
 
 // Check 9: touchesState and the edit guard fold names as a disk that ignores letter case does.
 func TestStateNamesFoldAsTheDisk(t *testing.T) {
-	folded := []string{".SCARCHECK/STATE/x", ".ſcarcheck/state/x", ".scarcheck/ﬆate/x", ".scar\u200cline/state/x"}
+	folded := []string{".SCARCHECK/STATE/x", ".ſcarcheck/state/x", ".scarcheck/ﬆate/x", ".scar\u200ccheck/state/x"}
 	for _, n := range folded {
 		if !touchesState("cat " + n) {
 			t.Errorf("touchesState(cat %s) = false", n)

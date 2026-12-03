@@ -249,8 +249,8 @@ func TestCheckCraftedIndex(t *testing.T) {
 	names := map[string]string{"-git/config": ".git/config"}
 	if folds {
 		tr.write(".scarcheck/state/x", "import m from \"moment\"\n")
-		tr.git("update-index", "--add", "--cacheinfo", "100644,"+empty+",.zzcarline/state/x")
-		names[".zzcarline/state/x"] = ".ſcarcheck/state/x"
+		tr.git("update-index", "--add", "--cacheinfo", "100644,"+empty+",.zzcarcheck/state/x")
+		names[".zzcarcheck/state/x"] = ".ſcarcheck/state/x"
 	} else {
 		t.Log("this disk does not fold ſ into s: the .ſcarcheck part is not run")
 	}
