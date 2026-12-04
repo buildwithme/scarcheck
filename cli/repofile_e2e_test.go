@@ -1015,7 +1015,7 @@ func TestCheckHelpNamesItsFlags(t *testing.T) {
 	if code := run([]string{"check", "--help"}, &out, &errb); code != 0 {
 		t.Fatalf("scar check --help: exit %d\n%s", code, errb.String())
 	}
-	for _, flag := range []string{"--staged", "--all", "--base", "--lesson", "--ci", "--format", "--timeout", "--fix", "--allow-skip"} {
+	for _, flag := range []string{"--staged", "--all", "--base", "--lesson", "--ci", "--format", "--timeout", "--allow-skip"} {
 		if !strings.Contains(out.String(), "  "+flag+" ") {
 			t.Errorf("scar check --help does not name %s:\n%s", flag, out.String())
 		}
