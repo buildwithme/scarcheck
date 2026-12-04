@@ -67,8 +67,8 @@ curl -fsSL <span class="t-green">"{{repo}}/releases/latest/download/scarcheck_${
 sudo mv <span class="t-green">"scarcheck_${os}_${arch}/scarcheck"</span> /usr/local/bin/ &amp;&amp; sudo ln -sf scarcheck /usr/local/bin/scar</pre>
       </div>
       <div class="cb">
-        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>Or from source, Go 1.25+<button class="copy-btn" type="button" data-copy="git clone {{repo}} &amp;&amp; cd scarline/cli &amp;&amp; go build -o ~/.local/bin/scar ." aria-label="Copy build from source command"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
-        <pre>git clone {{repo}} &amp;&amp; cd scarline/cli &amp;&amp; go build -o ~/.local/bin/scar .</pre>
+        <div class="cb-hd"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>Or from source, Go 1.25+<button class="copy-btn" type="button" data-copy="git clone {{repo}} &amp;&amp; cd scarcheck/cli &amp;&amp; go build -o ~/.local/bin/scar ." aria-label="Copy build from source command"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+        <pre>git clone {{repo}} &amp;&amp; cd scarcheck/cli &amp;&amp; go build -o ~/.local/bin/scar .</pre>
       </div>
       <p>To see the whole loop first, run <code>bash cli/demo.sh</code> from a clone. It builds <code>scar</code> (Go needed), learns a lesson in a throwaway repo, catches the repeat and writes <code>CLAUDE.md</code>, then deletes the repo. It installs no hooks.</p>
       <p>Check that it worked:</p>

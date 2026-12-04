@@ -120,11 +120,11 @@ The agent hook adds about 20 to 25 ms per tool call with up to 100 lessons. At 1
 ```sh
 # From a release
 os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-curl -fsSL "https://github.com/buildwithme/scarline/releases/latest/download/scarcheck_${os}_${arch}.tar.gz" | tar xz
+curl -fsSL "https://github.com/buildwithme/scarcheck/releases/latest/download/scarcheck_${os}_${arch}.tar.gz" | tar xz
 sudo mv "scarcheck_${os}_${arch}/scarcheck" /usr/local/bin/ && sudo ln -sf scarcheck /usr/local/bin/scar
 
 # Or from source (Go 1.25+)
-git clone https://github.com/buildwithme/scarline && cd scarline/cli && go build -o ~/.local/bin/scar .
+git clone https://github.com/buildwithme/scarcheck && cd scarcheck/cli && go build -o ~/.local/bin/scar .
 ```
 
 **See the whole loop** in a throwaway repo, with no hooks installed:

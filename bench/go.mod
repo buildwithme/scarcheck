@@ -1,3 +1,3 @@
-module github.com/buildwithme/scarline/bench
+module github.com/buildwithme/scarcheck/bench
 
 go 1.25

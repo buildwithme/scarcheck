@@ -362,7 +362,7 @@ func crash(where, msg string, stack []byte) *HSError {
 		why += "\nA report is at " + tilde(p) + ". Nothing was sent."
 	}
 	return &HSError{Code: "SC099", Exit: 10, Message: "Something broke inside scar. This is a bug, not something you did.",
-		Why: why, Fix: []string{"Attach it to an issue: github.com/buildwithme/scarline/issues/new"}}
+		Why: why, Fix: []string{"Attach it to an issue: github.com/buildwithme/scarcheck/issues/new"}}
 }
 
 // closest returns "Did you mean X?" for a near match, else "".

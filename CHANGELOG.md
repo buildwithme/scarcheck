@@ -7,6 +7,8 @@
 - `scar compile` reads the old `scarline:start` and `scarline:end` markers as its own, writes the new ones, and moves `.cursor/rules/scarline.mdc` and `.clinerules/scarline.md` to their new names.
 - Your user folder (`~/.config/scarline`, or `~/Library/Application Support/scarline` on macOS) stays in use while there is no `scarcheck` folder, so your allow key and personal lessons keep working.
 - The `--json` schema is now `scarcheck/v1`.
+- The repo moved to https://github.com/buildwithme/scarcheck. Old links and clones redirect. The Go module path is now `github.com/buildwithme/scarcheck/cli`, and a fresh clone builds from `scarcheck/cli`.
+- `scar --help` lists only what is built: `review`, `config`, `--from-pr`, `--format sarif` and the other planned parts are gone from help until they ship.
 
 ## 0.1.x
 

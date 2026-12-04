@@ -20,6 +20,6 @@ export default {
   author: null,
   organization: { name: 'buildwithme', url: 'https://github.com/buildwithme' },
   // The source repository. Every GitHub link on the site derives from this one value.
-  repoUrl: 'https://github.com/buildwithme/scarline',
+  repoUrl: 'https://github.com/buildwithme/scarcheck',
   ai: { policy: 'allow' },
 };

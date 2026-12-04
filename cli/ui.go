@@ -412,7 +412,7 @@ func (u *UI) PrintJSON(command string, exit int, data any, e *HSError) {
 		for _, f := range e.Fix {
 			fix = append(fix, u.net(f, false))
 		}
-		env.Error = &jsonErr{Code: e.Code, Message: u.net(e.Message, false), Why: u.net(e.Why, true), Fix: fix, Docs: "https://github.com/buildwithme/scarline/blob/main/design/cli/cli.md#10-error-catalogue"}
+		env.Error = &jsonErr{Code: e.Code, Message: u.net(e.Message, false), Why: u.net(e.Why, true), Fix: fix, Docs: "https://github.com/buildwithme/scarcheck/blob/main/design/cli/cli.md#10-error-catalogue"}
 	}
 	b, _ := json.MarshalIndent(env, "", "  ")
 	fmt.Fprintln(u.out, string(b))

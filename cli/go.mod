@@ -1,4 +1,4 @@
-module github.com/buildwithme/scarline/cli
+module github.com/buildwithme/scarcheck/cli
 
 go 1.25
 
