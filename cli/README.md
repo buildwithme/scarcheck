@@ -131,4 +131,4 @@ Each one is marked in the code as `shortcut: <limit>, <when to upgrade>`.
 
 ## License
 
-Apache License 2.0. Copyright 2026 buildwithme. See `LICENSE` and `NOTICE` in this folder.
+Apache License 2.0. Copyright 2026 OPTIMUMTECH FUSION SRL. See `LICENSE` and `NOTICE` in this folder.

@@ -220,4 +220,4 @@ Bug reports, new [benchmark cases](bench/README.md) and real mistakes your agent
 
 ## License
 
-[Apache License 2.0](LICENSE). Copyright 2026 buildwithme. See [NOTICE](NOTICE).
+[Apache License 2.0](LICENSE). Copyright 2026 OPTIMUMTECH FUSION SRL. See [NOTICE](NOTICE).

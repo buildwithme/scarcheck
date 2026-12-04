@@ -18,7 +18,7 @@ export default {
   locales: { default: 'en', all: ['en'] },
   // Public credit (footer, humans.txt, JSON-LD author, meta author). Set to null to drop it everywhere.
   author: null,
-  organization: { name: 'buildwithme', url: 'https://github.com/buildwithme' },
+  organization: { name: 'OPTIMUMTECH FUSION SRL', url: 'https://optimumtechfusion.com' },
   // The source repository. Every GitHub link on the site derives from this one value.
   repoUrl: 'https://github.com/buildwithme/scarcheck',
   ai: { policy: 'allow' },
