@@ -138,7 +138,7 @@ bash cli/demo.sh
 ```sh
 scar init                    # creates .scarcheck/, installs hooks for the agents it finds and pre-commit
 scar learn --from-commit <fix-sha> --rule "Use the http wrapper, not raw fetch." \
-           --check 'grep:\bfetch\(@src/**/*.ts'
+           --check 'grep:\bfetch\(@src/**/*.ts'   # without --rule: the commit subject; without --check: drafted only when the fix deleted a file
 scar compile                 # writes verified lessons into every agent's rules file
 scar check --staged          # what the pre-commit hook runs
 scar doctor --fix            # finds setup problems and applies the safe fixes

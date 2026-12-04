@@ -145,7 +145,7 @@
     </div>
     <ol class="steps" role="list">
       <li class="step reveal" style="--i:0"><div class="num">01 Correct</div><h3>Fix it once</h3><p>Correct the agent like you always do. When this session's shell records the commit, the hook can ask you to verify it. A commit it did not see is not treated as the fix.</p></li>
-      <li class="step reveal" style="--i:1"><div class="num">02 Learn</div><h3>Prove it</h3><p><code>scar learn</code> drafts a rule and a check, then replays history: the check must fail before the fix and pass after. No proof, no lesson.</p></li>
+      <li class="step reveal" style="--i:1"><div class="num">02 Learn</div><h3>Prove it</h3><p><code>scar learn</code> drafts the rule from your fix commit, takes the check you give it (or drafts one when the fix deleted a file), then replays history: the check must fail before the fix and pass after. No proof, no lesson.</p></li>
       <li class="step reveal" style="--i:2"><div class="num">03 Compile</div><h3>Tell every agent</h3><p><code>scar compile</code> writes the lesson natively into CLAUDE.md, AGENTS.md, Cursor, Cline and Copilot rules, inside a block it owns.</p></li>
       <li class="step reveal" style="--i:3"><div class="num">04 Catch</div><h3>Stop the repeat</h3><p>The check runs in pre-commit, CI and agent tool hooks. A repeat is blocked with the lesson and the fix, not a lecture.</p></li>
     </ol>
