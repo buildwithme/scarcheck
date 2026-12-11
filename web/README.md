@@ -36,7 +36,7 @@ scripts/check-links.mjs  the dist link check
 ```
 
 ## Host notes
-The site is served at the host root of scarcheck.tech, so `robots.txt`, `security.txt` and `/.well-known/` work there. No custom headers are set yet; Cloudflare Pages would read them from a `public/_headers` file.
+The site is served at the host root of scarcheck.tech, so `robots.txt`, `security.txt` and `/.well-known/` work there. Security headers (HSTS, CSP, nosniff, framing, referrer, permissions) come from `public/_headers`, which Cloudflare Pages reads. The CSP keeps `'unsafe-inline'` for scripts because the pages carry small inline scripts; hashes would break on every edit.
 
 ## Deliberate differences from the review / design
 - Motion durations are tokens in `src/styles/tokens.css` here; `design/assets/css` still has the literal values.
