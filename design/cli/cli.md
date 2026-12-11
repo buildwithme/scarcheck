@@ -1864,7 +1864,7 @@ $ scar hooks test claude-code --command "pnpm add dayjs"
 |---|---|---|
 | husky | `.husky/pre-commit` | `scar check --staged` |
 | lefthook | `lefthook.yml` | `pre-commit.commands.scarcheck.run: scar check --staged` |
-| pre-commit | `.pre-commit-config.yaml` | repo `https://github.com/buildwithme/scarcheck`, hook `scarcheck-check` |
+| pre-commit | `.pre-commit-config.yaml` | repo `https://github.com/optimumtechfusion/scarcheck`, hook `scarcheck-check` |
 | none | `.git/hooks/pre-commit` | the script below; an existing hook is renamed `pre-commit.local` and runs first |
 
 With no hook manager, the hook goes in the folder git runs hooks from. Without `core.hooksPath` that is the main repo's `.git/hooks`, which must not be a link (a line names it). A `core.hooksPath` from your global or system git config with an absolute or `~/` path is used as it is. Any other `core.hooksPath` (set in the repo, or relative) must lead inside the repo with links resolved, like `.githooks` or `.husky/_`; otherwise install and uninstall write nothing and say "this repo's core.hooksPath points outside the repo; add `scar check --staged` to that hook yourself". A part of that path that is a link to nothing, or a file, is refused the same way, with a line that names it. A `pre-commit` or `pre-commit.local` that is a link is left alone too, with a line that names it, and `scar hooks status` shows that line on its `pre-commit` row; it never reads the hook through a link or waits on a FIFO there. A settings file or hook that status cannot read gets its own row text, "<file> cannot be read: <reason>", such as "<file> cannot be read: is a link that leaves the repo". Writes never follow a link: the hook is written to a temp file in that folder, made executable, and renamed into place.
@@ -1888,7 +1888,7 @@ With no hook manager, install still keeps a hook whose exit status it cannot kno
 ```yaml
 # .pre-commit-config.yaml
 repos:
-  - repo: https://github.com/buildwithme/scarcheck
+  - repo: https://github.com/optimumtechfusion/scarcheck
     rev: v0.9.2
     hooks:
       - id: scarcheck-check
@@ -1929,7 +1929,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # scar check --base needs the merge base
-      - uses: buildwithme/setup-scarcheck@v1
+      - uses: optimumtechfusion/setup-scarcheck@v1
         with:
           version: 0.9.2
       - run: scar compile --check
@@ -2030,7 +2030,7 @@ Errors in JSON keep the same three parts:
     "message": "No lesson L-412 in acme/web",
     "why": "The highest id is L-145. Archived lessons need --state archived.",
     "fix": ["Did you mean L-142? scar lessons show L-142"],
-    "docs": "https://github.com/buildwithme/scarcheck/blob/main/design/cli/cli.md#10-error-catalogue"
+    "docs": "https://github.com/optimumtechfusion/scarcheck/blob/main/design/cli/cli.md#10-error-catalogue"
   }
 }
 ```
@@ -2069,7 +2069,7 @@ $ scar compile
 ✗ Something broke inside scar. This is a bug, not something you did.
   compile/cursor: index out of range [3] with length 3
   A report is at ~/.cache/scarcheck/crash-2026-10-25T140311.txt. Nothing was sent.
-› Attach it to an issue: github.com/buildwithme/scarcheck/issues/new
+› Attach it to an issue: github.com/optimumtechfusion/scarcheck/issues/new
   SC099 · exit 10
 ```
 
@@ -2096,4 +2096,4 @@ $ scar compile
 2. **Claude Code hook chrome.** The "hook blocked this call" line in the mockups is Claude Code's and changes by version. Recheck the exit-2 and `systemMessage` behaviour against current docs at build time.
 3. **Cursor hooks.** Cursor exposes hooks in recent versions. Decide whether `scar hooks install cursor` ships in v1 or later; until then Cursor gets the rules file only.
 4. **Token counting.** Pick the tokenizer per target (one BPE for all, or per vendor) and measure the error against real counts.
-5. **Install names.** `scarcheck.dev/install`, the `scarcheck-cli` npm package and the `buildwithme/setup-scarcheck` action are placeholders until the first release.
+5. **Install names.** `scarcheck.dev/install`, the `scarcheck-cli` npm package and the `optimumtechfusion/setup-scarcheck` action are placeholders until the first release.

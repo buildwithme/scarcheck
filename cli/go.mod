@@ -1,4 +1,4 @@
-module github.com/buildwithme/scarcheck/cli
+module github.com/optimumtechfusion/scarcheck/cli
 
 go 1.25
 

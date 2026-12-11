@@ -5,7 +5,7 @@ Thanks for helping. Scarcheck is small on purpose: a fast, offline CLI with few 
 ## Set up
 
 ```sh
-git clone https://github.com/buildwithme/scarcheck
+git clone https://github.com/optimumtechfusion/scarcheck
 cd scarcheck/cli
 go build -o scar . && ./scar --help
 bash demo.sh          # the whole loop in a throwaway repo

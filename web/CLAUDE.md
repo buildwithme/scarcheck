@@ -1,6 +1,6 @@
 # CLAUDE.md - Scarcheck website (`web/`)
 
-This is the Scarcheck marketing site and docs (`web/` in buildwithme/scarcheck), static files on GitHub Pages at scarcheck.tech. File map and commands: [README.md](README.md). Design source: [`../design/`](../design/README.md); deviations go in [`art/ART.md`](art/ART.md).
+This is the Scarcheck marketing site and docs (`web/` in optimumtechfusion/scarcheck), static files on Cloudflare Pages (company account, project `scarcheck`) at scarcheck.tech. File map and commands: [README.md](README.md). Design source: [`../design/`](../design/README.md); deviations go in [`art/ART.md`](art/ART.md).
 
 ## Rules
 - Node >= 22.12 (`package.json` engines).

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "version": "1.0.0",
-  "description": "Scarcheck marketing site and docs (Astro static, GitHub Pages).",
+  "description": "Scarcheck marketing site and docs (Astro static, Cloudflare Pages).",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=22.23.4"

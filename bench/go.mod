@@ -1,3 +1,3 @@
-module github.com/buildwithme/scarcheck/bench
+module github.com/optimumtechfusion/scarcheck/bench
 
 go 1.25

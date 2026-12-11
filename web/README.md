@@ -1,6 +1,6 @@
 # Scarcheck website
 
-Public marketing site and docs for Scarcheck (lessons for AI coding agents). Plain static files built with Astro from the approved design in [`../design/`](../design/README.md), hosted on GitHub Pages as a project site: https://scarcheck.tech/. No analytics, no forms, no accounts, no server code.
+Public marketing site and docs for Scarcheck (lessons for AI coding agents). Plain static files built with Astro from the approved design in [`../design/`](../design/README.md), hosted on Cloudflare Pages (company account, project `scarcheck`) at https://scarcheck.tech/. No analytics, no forms, no accounts, no server code.
 
 The public credit is one value, `author` in `site.config.mjs` (DSN-017); it feeds the footer, humans.txt, JSON-LD and the author meta. Set it to `null` to drop it everywhere. Every GitHub link derives from `repoUrl` in the same file.
 
@@ -17,11 +17,9 @@ npm run check:links   # after a build: every internal link in dist/ resolves und
 Screenshots: add `?shot=1` (final states, no animation) and `?theme=dark|light`.
 
 ## Deploy
-Run `npm test` and `npm run check:links` here before you push: the workflow runs no tests.
+Run `npm test`, `npm run build` and `npm run check:links` here first, then publish `dist/` from this Mac to the company Cloudflare account: `npx wrangler pages deploy dist --project-name scarcheck --branch main`. A production release follows the release check in the company rules. Every `*.pages.dev` address of the project is behind Google sign-in (Cloudflare Access); only scarcheck.tech and www.scarcheck.tech are public.
 
-`../.github/workflows/pages.yml` runs `npm ci` and `npm run build`, then publishes `dist/` with `actions/upload-pages-artifact` and `actions/deploy-pages` on every push to `main` (and on demand). In the repository settings, Pages > Source must be "GitHub Actions".
-
-The site lives under a path, so `site` and `base` in `site.config.mjs` (and `astro.config.mjs`, which reads them) must match the Pages URL. Content HTML uses root-relative links like `/docs/`; `fill()` in `src/lib/site.ts` puts the base in front, and Astro code uses `url()` from the same file.
+`site` and `base` in `site.config.mjs` (and `astro.config.mjs`, which reads them) must match the site URL. Content HTML uses root-relative links like `/docs/`; `fill()` in `src/lib/site.ts` puts the base in front, and Astro code uses `url()` from the same file.
 
 ## Where things are
 ```
@@ -37,8 +35,8 @@ src/pages/               [...slug].astro renders pages.ts; 404; generated robots
 scripts/check-links.mjs  the dist link check
 ```
 
-## Limits of a project site
-GitHub Pages sets no custom headers (no CSP, HSTS or cache rules), and `robots.txt`, `security.txt` and `/.well-known/` are only honoured at the host root, which this project path does not own. They are still generated so a custom domain picks them up unchanged.
+## Host notes
+The site is served at the host root of scarcheck.tech, so `robots.txt`, `security.txt` and `/.well-known/` work there. No custom headers are set yet; Cloudflare Pages would read them from a `public/_headers` file.
 
 ## Deliberate differences from the review / design
 - Motion durations are tokens in `src/styles/tokens.css` here; `design/assets/css` still has the literal values.

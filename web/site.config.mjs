@@ -4,7 +4,7 @@
 // Page list, titles and descriptions: src/lib/pages.ts.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// GitHub Pages with the custom domain scarcheck.tech: pages live at the root (base '').
+// Cloudflare Pages with the custom domain scarcheck.tech: pages live at the root (base '').
 const SITE = 'https://scarcheck.tech';
 
 export default {
@@ -20,6 +20,6 @@ export default {
   author: null,
   organization: { name: 'OPTIMUMTECH FUSION SRL', url: 'https://optimumtechfusion.com' },
   // The source repository. Every GitHub link on the site derives from this one value.
-  repoUrl: 'https://github.com/buildwithme/scarcheck',
+  repoUrl: 'https://github.com/optimumtechfusion/scarcheck',
   ai: { policy: 'allow' },
 };

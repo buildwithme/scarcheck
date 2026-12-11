@@ -7,7 +7,7 @@
 - `scar compile` reads the old `scarline:start` and `scarline:end` markers as its own, writes the new ones, and moves `.cursor/rules/scarline.mdc` and `.clinerules/scarline.md` to their new names.
 - Your user folder (`~/.config/scarline`, or `~/Library/Application Support/scarline` on macOS) stays in use while there is no `scarcheck` folder, so your allow key and personal lessons keep working.
 - The `--json` schema is now `scarcheck/v1`.
-- The repo moved to https://github.com/buildwithme/scarcheck. Old links and clones redirect. The Go module path is now `github.com/buildwithme/scarcheck/cli`, and a fresh clone builds from `scarcheck/cli`.
+- The repo moved to https://github.com/optimumtechfusion/scarcheck. Old links and clones redirect. The Go module path is now `github.com/optimumtechfusion/scarcheck/cli`, and a fresh clone builds from `scarcheck/cli`. The website is served by Cloudflare Pages instead of GitHub Pages; the address stays https://scarcheck.tech.
 - `scar --help` lists only what is built: `review`, `config`, `--from-pr`, `--format sarif` and the other planned parts are gone from help until they ship.
 - Docs match the code: the Codex section shows `~/.codex/hooks.json` (it named an old `config.toml` setup), the Claude Code `PreToolUse` matcher is `Bash|Write|Edit|MultiEdit`, the GitLab example no longer uses `--format junit` (not built), and CI checks are shown as working today, with only the workflow installer planned.
 

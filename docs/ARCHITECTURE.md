@@ -15,12 +15,12 @@ Session transcripts and the repository's files never leave the developer's machi
 | Path | What | Status |
 |---|---|---|
 | `cli/` | `scar`, the local CLI: learn, check, compile, hooks | chunk 1, built |
-| `web/` | Website and docs (Astro, static, on GitHub Pages) | built |
+| `web/` | Website and docs (Astro, static, on Cloudflare Pages) | built |
 | `design/cli/`, `docs/` | CLI spec, architecture | |
 
 ## Tech choices
 
-- **CLI in Go** (module `github.com/buildwithme/scarcheck/cli`, package `main`). Agent hooks run on every tool call. The `scar` binary starts in about 2 ms and a PreToolUse hook takes about 3 ms (p50, measured on the box). A Node CLI would spend 40 ms or more just starting up. Go also ships one static binary per OS for brew, npm wrapper and curl installs, and its standard library covers regexp, JSON, exec, globs and timeouts.
+- **CLI in Go** (module `github.com/optimumtechfusion/scarcheck/cli`, package `main`). Agent hooks run on every tool call. The `scar` binary starts in about 2 ms and a PreToolUse hook takes about 3 ms (p50, measured on the box). A Node CLI would spend 40 ms or more just starting up. Go also ships one static binary per OS for brew, npm wrapper and curl installs, and its standard library covers regexp, JSON, exec, globs and timeouts.
 - **Dependencies:** `gopkg.in/yaml.v3` for lesson front matter and `github.com/BurntSushi/toml` for `config.toml`. Both are stdlib-grade with no transitive dependencies. There is no CLI framework: flags are parsed by hand so they appear anywhere, as the spec requires.
 - **Git through the `git` binary**, not a library. Every user has it, it handles worktrees and config correctly, and `git grep`, `git show` and `git log` give us history replay for free.
 - **No database locally.** Lessons are Markdown files and runtime state is JSONL under `.scarcheck/state/` (gitignored). These are diffable, mergeable and reviewable in PRs.
